@@ -50,6 +50,16 @@ pkgs.testers.runNixOSTest {
     fw.wait_for_unit("sentinel-boot.service")
     client.wait_for_unit("multi-user.target")
 
+    # The locale archive is a backport too (glibc-locales 2.42-113): it must be
+    # the one the system points at, and it must load, not fall back to C.
+    # NixOS writes it into every unit's Environment= (systemd.globalEnvironment).
+    archive = fw.succeed(
+        "systemctl show sshd.service -p Environment --value | tr ' ' '\\n' | sed -n 's/^LOCALE_ARCHIVE=//p'"
+    ).strip()
+    assert "-glibc-locales-2.42-113/" in archive, archive
+    charmap = fw.succeed(f"LOCALE_ARCHIVE={archive} LC_ALL=en_US.UTF-8 locale charmap").strip()
+    assert charmap == "UTF-8", charmap
+
     lines = [
         "set interface eth1 zone lan",
         "set firewall global default-action accept",
