@@ -1042,18 +1042,28 @@ impl ServiceControl for SystemServiceControl {
         // Read-only startup observation, never a retry of candidate mutation.
         // A final probe can add at most 3s (root) / 4s (sudo monitor) to this
         // 15s observation window, apart from OS scheduling/teardown delays.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        loop {
-            match self.ready(unit) {
-                Ok(()) => return Ok(()),
-                Err(error)
-                    if !readiness_socket_starting(&error)
-                        || std::time::Instant::now() >= deadline =>
-                {
-                    return Err(error);
-                }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        wait_until_ready(|| self.ready(unit), READINESS_WINDOW)
+    }
+}
+
+/// How long a commit waits for a restarted or reloaded service to be ready.
+const READINESS_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Ask `probe` until it answers ready, fails for real, or `window` has passed.
+/// A pending answer (see `readiness_pending`) is asked again 50 ms later. Once
+/// the window has passed, the last answer stands, so a commit fails closed.
+fn wait_until_ready(
+    mut probe: impl FnMut() -> Result<()>,
+    window: std::time::Duration,
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + window;
+    loop {
+        match probe() {
+            Ok(()) => return Ok(()),
+            Err(error) if !readiness_pending(&error) || std::time::Instant::now() >= deadline => {
+                return Err(error);
             }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
     }
 }
@@ -1094,6 +1104,21 @@ impl std::error::Error for ReadinessSocketStarting {
         Some(&self.0)
     }
 }
+
+/// A readiness probe that ran out of its own time budget. On a CPU-starved
+/// host the probe itself (sudo, the helper's exec, systemctl, the socket round
+/// trip) can outlast that budget while the service is fine, so this is pending
+/// (`readiness_pending`), not a failure.
+#[derive(Debug)]
+struct ReadinessTimedOut;
+
+impl std::fmt::Display for ReadinessTimedOut {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("readiness probe timed out")
+    }
+}
+
+impl std::error::Error for ReadinessTimedOut {}
 
 fn readiness_connect_error(error: std::io::Error) -> anyhow::Error {
     if matches!(
@@ -1142,11 +1167,18 @@ fn service_ready(unit: &str) -> Result<()> {
         &mut command,
         std::time::Instant::now() + std::time::Duration::from_secs(4),
     )?;
-    match output.as_slice() {
+    readiness_reply(service, &output)
+}
+
+/// The caller's reading of the privileged helper's token (`readiness_token`).
+/// The helper is this same binary (`sentinel-self`), so both read one table.
+fn readiness_reply(service: ReadinessService, output: &[u8]) -> Result<()> {
+    match output {
         b"ready\n" => Ok(()),
         b"starting\n" => {
             Err(ReadinessSocketStarting(std::io::Error::from(std::io::ErrorKind::NotFound)).into())
         }
+        b"timeout\n" => Err(ReadinessTimedOut.into()),
         b"failed\n" => anyhow::bail!("{} readiness probe failed", service.unit()),
         _ => anyhow::bail!("invalid privileged readiness response"),
     }
@@ -1164,15 +1196,18 @@ pub(crate) fn dataplane_ready() -> Result<()> {
 pub(crate) fn service_readiness(unit: &str) -> Result<()> {
     let service = ReadinessService::from_unit(unit)?;
     anyhow::ensure!(system::is_root(), "service readiness helper requires root");
-    println!(
-        "{}",
-        match service_ready_root(service) {
-            Ok(()) => "ready",
-            Err(error) if readiness_socket_starting(&error) => "starting",
-            Err(_) => "failed",
-        }
-    );
+    println!("{}", readiness_token(&service_ready_root(service)));
     Ok(())
+}
+
+/// The token the privileged helper prints for one root probe.
+fn readiness_token(result: &Result<()>) -> &'static str {
+    match result {
+        Ok(()) => "ready",
+        Err(error) if readiness_socket_starting(error) => "starting",
+        Err(error) if error.downcast_ref::<ReadinessTimedOut>().is_some() => "timeout",
+        Err(_) => "failed",
+    }
 }
 
 fn service_ready_root(service: ReadinessService) -> Result<()> {
@@ -1252,10 +1287,9 @@ fn readiness_process(
         let mut output = Vec::new();
         let mut eof = false;
         loop {
-            anyhow::ensure!(
-                std::time::Instant::now() < deadline,
-                "readiness probe timed out"
-            );
+            if std::time::Instant::now() >= deadline {
+                return Err(ReadinessTimedOut.into());
+            }
             let mut bytes = [0u8; 4096];
             match stdout.read(&mut bytes) {
                 Ok(0) => eof = true,
@@ -1308,7 +1342,9 @@ fn readiness_wait_fd(
 ) -> Result<()> {
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        anyhow::ensure!(!remaining.is_zero(), "readiness probe timed out");
+        if remaining.is_zero() {
+            return Err(ReadinessTimedOut.into());
+        }
         let mut poll = libc::pollfd {
             fd,
             events,
@@ -1439,10 +1475,20 @@ fn readiness_query(path: &Path, request: &str, deadline: std::time::Instant) -> 
 }
 
 fn readiness_socket_starting(error: &anyhow::Error) -> bool {
-    // Only an absent/not-yet-listening startup socket is pending. An actual
-    // Failed reply, a stalled query, an inactive unit or a malformed response
-    // is a failure, never polled until it happens to look healthy.
+    // An absent/not-yet-listening startup socket. An actual Failed reply, an
+    // inactive unit or a malformed response is a failure, never polled until
+    // it happens to look healthy.
     error.downcast_ref::<ReadinessSocketStarting>().is_some()
+}
+
+/// Whether a failed probe only means "not ready yet", worth asking again
+/// within the readiness window: the startup socket is not listening yet, or
+/// the probe ran out of its own time budget. A starved host can stretch sudo,
+/// the helper's exec and systemctl past that budget while the service is
+/// fine. A service that never answers in time still fails, once the window
+/// has passed.
+fn readiness_pending(error: &anyhow::Error) -> bool {
+    readiness_socket_starting(error) || error.downcast_ref::<ReadinessTimedOut>().is_some()
 }
 
 /// Match the boot-readiness gate's central routing-task response, not merely
@@ -7140,11 +7186,144 @@ mod tests {
             );
             match mode {
                 "ready" => assert_eq!(result.unwrap(), "Ready\n"),
-                "stall" => assert!(result.unwrap_err().to_string().contains("timed out")),
+                "stall" => {
+                    let error = result.unwrap_err();
+                    assert!(error.to_string().contains("timed out"), "{error:#}");
+                    assert!(readiness_pending(&error), "{error:#}");
+                }
                 _ => assert!(result.unwrap_err().to_string().contains("output limit")),
             }
             server.join().unwrap();
         }
+    }
+
+    /// On a CPU-starved host the probe itself can outlast its budget while the
+    /// service is fine: a timed-out probe is pending, through any context. A
+    /// unit that is not active, a reply that is not Ready, or a timeout from
+    /// anything but the probe's own deadline is a failure.
+    #[test]
+    fn service_recovery_a_timed_out_probe_is_pending_and_a_real_failure_is_not() {
+        let mut stalled = std::process::Command::new("sh");
+        stalled.args(["-c", "sleep 30 & wait"]);
+        let timed_out = readiness_process(
+            &mut stalled,
+            std::time::Instant::now() + std::time::Duration::from_millis(50),
+        )
+        .context("checking service active state")
+        .unwrap_err();
+        assert!(readiness_pending(&timed_out), "{timed_out:#}");
+        assert!(
+            format!("{timed_out:#}").contains("readiness probe timed out"),
+            "{timed_out:#}"
+        );
+        // `systemctl is-active --quiet` exits 3 for an inactive or failed unit.
+        let mut inactive = std::process::Command::new("sh");
+        inactive.args(["-c", "exit 3"]);
+        let failed = readiness_process(
+            &mut inactive,
+            std::time::Instant::now() + std::time::Duration::from_secs(3),
+        )
+        .context("checking service active state")
+        .unwrap_err();
+        assert!(!readiness_pending(&failed), "{failed:#}");
+        for error in [
+            anyhow!("dataplane configuration is not Ready"),
+            anyhow!("routing control response is not ready"),
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+        ] {
+            assert!(!readiness_pending(&error), "{error:#}");
+        }
+    }
+
+    /// The sudo path carries each root verdict through one token, and a probe
+    /// that timed out inside the privileged helper stays retryable.
+    #[test]
+    fn service_recovery_helper_tokens_keep_a_timed_out_probe_retryable() {
+        let service = ReadinessService::Dataplane;
+        let starting = readiness_connect_error(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let timed_out =
+            anyhow::Error::from(ReadinessTimedOut).context("checking service active state");
+        let cases = [
+            (Ok(()), "ready", None),
+            (Err(starting), "starting", Some(true)),
+            (Err(timed_out), "timeout", Some(true)),
+            (
+                Err(anyhow!("dataplane configuration is not Ready")),
+                "failed",
+                Some(false),
+            ),
+        ];
+        for (result, token, pending) in cases {
+            assert_eq!(readiness_token(&result), token);
+            let reply = readiness_reply(service, format!("{token}\n").as_bytes());
+            match pending {
+                None => reply.unwrap(),
+                Some(pending) => {
+                    let error = reply.unwrap_err();
+                    assert_eq!(readiness_pending(&error), pending, "{token}: {error:#}");
+                }
+            }
+        }
+        let malformed = readiness_reply(service, b"Ready\n").unwrap_err();
+        assert!(!readiness_pending(&malformed), "{malformed:#}");
+    }
+
+    /// A commit's readiness wait asks again after a timed-out probe, fails at
+    /// once on a real failure, and still fails closed once its window passed.
+    #[test]
+    fn service_recovery_wait_retries_a_timed_out_probe_and_still_fails_closed() {
+        let mut answers = vec![
+            Err(anyhow::Error::from(ReadinessTimedOut).context("checking service active state")),
+            Err(anyhow::Error::from(ReadinessTimedOut)),
+            Err(readiness_connect_error(std::io::Error::from(
+                std::io::ErrorKind::ConnectionRefused,
+            ))),
+            Ok(()),
+        ]
+        .into_iter();
+        let mut asked = 0;
+        wait_until_ready(
+            || {
+                asked += 1;
+                answers.next().unwrap()
+            },
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(asked, 4);
+
+        let mut asked = 0;
+        let error = wait_until_ready(
+            || {
+                asked += 1;
+                Err(anyhow!("dataplane configuration is not Ready"))
+            },
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(asked, 1, "a real failure must not be retried: {error:#}");
+
+        let window = std::time::Duration::from_millis(200);
+        let start = std::time::Instant::now();
+        let mut asked = 0;
+        let error = wait_until_ready(
+            || {
+                asked += 1;
+                Err(anyhow::Error::from(ReadinessTimedOut))
+            },
+            window,
+        )
+        .unwrap_err();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= window && elapsed < std::time::Duration::from_secs(2),
+            "{elapsed:?}"
+        );
+        assert!(asked > 1, "asked {asked} times");
+        assert!(
+            format!("{error:#}").contains("readiness probe timed out"),
+            "{error:#}"
+        );
     }
 
     #[test]
