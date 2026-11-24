@@ -1,5 +1,6 @@
 # The appliance kernel: nixpkgs' own linux_6_12 recipe (configuration,
-# patches, toolchain) at a newer 6.12.y stable release than the pin carries.
+# patches, toolchain) at a newer 6.12.y stable release than the pin carries,
+# with the subsystems the appliance never uses left out.
 #
 # Only the source moves. Advancing the whole nixpkgs pin for a kernel release
 # would also move the userspace package set (meson, LLVM, ... between the pin
@@ -9,26 +10,77 @@
 # fragment and publication tests) runs this one, through the overlay in
 # flake.nix and the appliance module's boot.kernelPackages.
 #
-# Remove this file when the pin reaches the version below. The assertion
-# names the pin's version, so a pin bump fails evaluation here instead of
-# silently keeping or dropping the override.
+# When the pin reaches the version below, drop the source override but keep
+# the configuration. The assertion names the pin's version, so a pin bump
+# fails evaluation here instead of silently keeping or dropping the override.
 pkgs:
 let
+  inherit (pkgs) lib;
+  inherit (lib.kernel) no unset;
   version = "6.12.118";
   base = pkgs.linux_6_12;
+  # Dropped after the 1.0.0 CVE triage: no Sentinel feature or check uses
+  # them, and their code carried open High/Critical CVEs (nix/kernel-config.json
+  # names each; checks.image-security-floor proves they stay out). Options
+  # nixpkgs' common config sets below a dropped one are unset with it, or the
+  # config generator would refuse them as unused. 9p, netfs, nftables,
+  # cfg80211, mt76, md and KVM_GUEST stay: the image or its checks need them.
+  trimmed = lib.mapAttrs (_: lib.mkForce) {
+    NFSD = no;
+    NFSD_V3_ACL = unset;
+    NFSD_V4 = unset;
+    NFSD_V4_SECURITY_LABEL = unset;
+    NFS_LOCALIO = unset; # needs NFSD
+    SMB_SERVER = no;
+    CIFS = no;
+    CIFS_XATTR = unset;
+    CIFS_POSIX = unset;
+    CIFS_FSCACHE = unset;
+    CIFS_UPCALL = unset;
+    CIFS_DFS_UPCALL = unset;
+    F2FS_FS = no;
+    F2FS_FS_SECURITY = unset;
+    F2FS_FS_COMPRESSION = unset;
+    BT = no;
+    BT_HCIBTUSB_AUTOSUSPEND = unset;
+    BT_HCIBTUSB_MTK = unset;
+    BT_HCIUART = unset;
+    BT_HCIUART_BCM = unset;
+    BT_HCIUART_BCSP = unset;
+    BT_HCIUART_H4 = unset;
+    BT_HCIUART_LL = unset;
+    BT_HCIUART_QCA = unset;
+    BT_HCIUART_SERDEV = unset;
+    BT_QCA = unset;
+    BT_RFCOMM_TTY = unset;
+    NVIDIA_SHIELD_FF = unset; # depends on BT
+    KVM = no;
+    KVM_AMD_SEV = unset;
+    KVM_ASYNC_PF = unset;
+    KVM_GENERIC_DIRTYLOG_READ_PROTECT = unset;
+    KVM_MMIO = unset;
+    KVM_VFIO = unset;
+    X86_SGX_KVM = unset;
+    DRM_I915_GVT = unset; # GPU virtualisation for KVM guests
+    DRM_I915_GVT_KVMGT = unset;
+    I3C = no;
+    INFINIBAND = no;
+    INFINIBAND_IPOIB = unset;
+    INFINIBAND_IPOIB_CM = unset;
+    DRM_XE = no;
+  };
 in
-assert pkgs.lib.elem base.version [ "6.12.117" version ];
-if base.version == version then
-  pkgs.linuxPackages_6_12
-else
-  pkgs.linuxPackagesFor (base.override {
-    argsOverride = {
-      inherit version;
-      modDirVersion = version;
-      # nixos-26.05 ab5c18f, pkgs/os-specific/linux/kernel/kernels-org.json.
-      src = pkgs.fetchurl {
-        url = "mirror://kernel/linux/kernel/v6.x/linux-${version}.tar.xz";
-        hash = "sha256:19d5w74ixfhpv3bnwl0kszd1pn0wmv3y6asvfk02m18f69h88c08";
-      };
+assert lib.elem base.version [ "6.12.117" version ];
+pkgs.linuxPackagesFor (base.override {
+  argsOverride = {
+    structuredExtraConfig = trimmed;
+  } // lib.optionalAttrs (base.version != version) {
+    inherit version;
+    modDirVersion = version;
+    # nixos-26.05 ab5c18f, pkgs/os-specific/linux/kernel/kernels-org.json.
+    src = pkgs.fetchurl {
+      url = "mirror://kernel/linux/kernel/v6.x/linux-${version}.tar.xz";
+      hash = "sha256:19d5w74ixfhpv3bnwl0kszd1pn0wmv3y6asvfk02m18f69h88c08";
     };
-  })
+  };
+})

@@ -2000,6 +2000,10 @@
           cp ${./nix/security-floor.json} nix/security-floor.json
           cp ${./tests/test_security_floor.py} tests/test_security_floor.py
           python3 -B -m unittest discover -s tests -p 'test_security_floor.py' -v
+          cp ${./scripts/check_kernel_config.py} scripts/check_kernel_config.py
+          cp ${./nix/kernel-config.json} nix/kernel-config.json
+          cp ${./tests/test_kernel_config.py} tests/test_kernel_config.py
+          python3 -B -m unittest discover -s tests -p 'test_kernel_config.py' -v
           touch $out
         '';
         # The security fixes ship: the image closure meets every version floor
@@ -2025,6 +2029,11 @@
               --replacements ${replacements} \
               --forbid-program sqlite3 --forbid-program ocspcheck \
               ${pkgs.closureInfo { rootPaths = [ image.system.build.toplevel ]; }}/store-paths
+            # The subsystems nix/kernel.nix drops stay dropped, and trimming
+            # never takes away what the image or its checks need.
+            cp ${./scripts/check_kernel_config.py} scripts/check_kernel_config.py
+            python3 -B scripts/check_kernel_config.py --policy ${./nix/kernel-config.json} \
+              ${image.boot.kernelPackages.kernel.configfile}
             touch $out
           '';
         # PROV-01 seeding tool, end to end against real e2fsprogs.

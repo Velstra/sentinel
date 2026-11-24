@@ -1,0 +1,27 @@
+{
+  "schema": "velstra-kernel-config/1",
+  "note": "Checked against the shipped image kernel's generated .config by checks.image-security-floor. 'absent' options were dropped in nix/kernel.nix because no Sentinel feature or check uses them and their code carried open High/Critical CVEs in the 1.0.0 triage; 'present' options must stay, so trimming cannot take away what the appliance or its checks need.",
+  "absent": [
+    {"option": "NFSD", "reason": "Sentinel serves no NFS (CVE-2026-89675)"},
+    {"option": "SMB_SERVER", "reason": "no in-kernel SMB server, ksmbd (CVE-2026-98115)"},
+    {"option": "CIFS", "reason": "no SMB/CIFS mounts (CVE-2026-89632, CVE-2026-89639)"},
+    {"option": "F2FS_FS", "reason": "data is ext4, the store erofs (CVE-2026-63819)"},
+    {"option": "BT", "reason": "no Bluetooth feature (CVE-2026-80721)"},
+    {"option": "KVM", "reason": "the appliance hosts no virtual machines (CVE-2026-98471)"},
+    {"option": "I3C", "reason": "no I3C devices on a firewall (CVE-2026-72454)"},
+    {"option": "INFINIBAND", "reason": "no RDMA; Ethernet drivers such as ice do not need it (CVE-2026-93154)"},
+    {"option": "DRM_XE", "reason": "the local console uses simpledrm/efifb (CVE-2026-98999)"}
+  ],
+  "present": [
+    {"option": "9P_FS", "reason": "nixosTest VMs boot this kernel and mount /nix/store over 9p"},
+    {"option": "NET_9P_VIRTIO", "reason": "the virtio transport of that 9p mount"},
+    {"option": "NF_TABLES", "reason": "Sentinel programs nftables (MSS clamp, masquerade)"},
+    {"option": "NF_CONNTRACK", "reason": "nftables connection tracking"},
+    {"option": "CFG80211", "reason": "the wireless/AP feature"},
+    {"option": "MT76_CORE", "reason": "MediaTek radios for the wireless feature (kept by decision)"},
+    {"option": "BLK_DEV_MD", "reason": "the installer offers software RAID"},
+    {"option": "KVM_GUEST", "reason": "paravirtual guest support: the appliance runs as a VM"},
+    {"option": "BPF_SYSCALL", "reason": "the eBPF datapath"},
+    {"option": "INTEL_IOMMU", "reason": "DMA protection"}
+  ]
+}
