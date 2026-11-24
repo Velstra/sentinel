@@ -18,10 +18,12 @@ const FACILITY_USER: u8 = 1 << 3;
 /// has stopped being one.
 const MAX_MESSAGE: usize = 4096;
 
-/// How loud the line is. Only errors are logged today.
+/// How loud the line is: an error, or an informational line that explains
+/// what an operation did along the way (a readiness retry on a starved box).
 #[derive(Clone, Copy)]
 pub(crate) enum Severity {
     Error = 3,
+    Info = 6,
 }
 
 /// One syslog datagram: `<PRI>TAG[PID]: MESSAGE`, with control characters
@@ -69,5 +71,12 @@ mod tests {
         assert!(line.starts_with("<11>sentinel-commit["), "{line}");
         assert!(line.ends_with("]: refused\\nforged: line"), "{line}");
         assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn an_informational_line_has_the_info_priority() {
+        let line =
+            String::from_utf8(datagram(Severity::Info, "sentinel-commit", "retrying")).unwrap();
+        assert!(line.starts_with("<14>sentinel-commit["), "{line}");
     }
 }
