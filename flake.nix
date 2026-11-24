@@ -2021,7 +2021,19 @@
             replacements = pkgs.writeText "sentinel-security-replacements.json" (builtins.toJSON (map
               (r: { old = "${r.oldDependency}"; new = "${r.newDependency}"; })
               image.system.replaceDependencies.replacements));
+            # The checks boot the kernel the image ships: the appliance
+            # module's default under this flake's package set (what every
+            # nixosTest node gets) and the overlaid linuxPackages_6_18 must be
+            # the image kernel itself, not a sibling build of the recipe.
+            shipped = image.boot.kernelPackages.kernel;
+            tested = {
+              "the appliance module default" = (sentinelKernel pkgs).kernel;
+              "pkgs.linuxPackages_6_18" = pkgs.linuxPackages_6_18.kernel;
+            };
+            differing = lib.filterAttrs (_: k: k.drvPath != shipped.drvPath) tested;
           in
+          assert lib.assertMsg (differing == { }) ("checks would not boot the image kernel ${shipped.version}: "
+            + lib.concatStringsSep ", " (lib.mapAttrsToList (n: k: "${n} is ${k.version}") differing));
           pkgs.runCommand "sentinel-image-security-floor" { nativeBuildInputs = [ pkgs.python3 ]; } ''
             mkdir -p scripts
             cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py

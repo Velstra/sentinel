@@ -70,19 +70,25 @@ let
     INFINIBAND_IPOIB_CM = unset;
     DRM_XE = no;
   };
+  kernel = base.override {
+    argsOverride = {
+      structuredExtraConfig = trimmed;
+    } // lib.optionalAttrs (base.version != version) {
+      inherit version;
+      modDirVersion = version;
+      # kernel.org, 2026-11-23 (linux-6.18.65.tar.xz, sha256 checked against
+      # kernel.org's sha256sums.asc).
+      src = pkgs.fetchurl {
+        url = "mirror://kernel/linux/kernel/v6.x/linux-${version}.tar.xz";
+        hash = "sha256:07c0jpy8rb6iz2bxwiqnv9xf5z33czlgjahfb85wb7ghavwhc9n9";
+      };
+    };
+  } // { velstraApplianceKernel = true; };
 in
 assert lib.elem base.version [ "6.18.63" version ];
-pkgs.linuxPackagesFor (base.override {
-  argsOverride = {
-    structuredExtraConfig = trimmed;
-  } // lib.optionalAttrs (base.version != version) {
-    inherit version;
-    modDirVersion = version;
-    # kernel.org, 2026-11-23 (linux-6.18.65.tar.xz, sha256 checked against
-    # kernel.org's sha256sums.asc).
-    src = pkgs.fetchurl {
-      url = "mirror://kernel/linux/kernel/v6.x/linux-${version}.tar.xz";
-      hash = "sha256:07c0jpy8rb6iz2bxwiqnv9xf5z33czlgjahfb85wb7ghavwhc9n9";
-    };
-  };
-})
+# Called with the flake's package set (the overlay has already put this kernel
+# in place of linux_6_18), return it as it is. Overriding it again would
+# replace argsOverride and silently fall back to the pin's 6.18.63 source,
+# so nixosTest nodes would boot a sibling build instead of the image kernel
+# (checks.image-security-floor compares the two).
+pkgs.linuxPackagesFor (if base.velstraApplianceKernel or false then base else kernel)
