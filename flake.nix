@@ -76,11 +76,11 @@
       };
 
       # The appliance kernel (nix/kernel.nix). The overlay makes every check
-      # that asks for pkgs.linuxPackages_6_12 boot the kernel the image ships.
+      # that asks for pkgs.linuxPackages_6_18 boot the kernel the image ships.
       sentinelKernel = import ./nix/kernel.nix;
       kernelOverlay = final: prev: {
-        linuxPackages_6_12 = sentinelKernel prev;
-        linux_6_12 = (sentinelKernel prev).kernel;
+        linuxPackages_6_18 = sentinelKernel prev;
+        linux_6_18 = (sentinelKernel prev).kernel;
       } // replaceOverlay final prev;
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so
@@ -674,7 +674,7 @@
         {
           # Retain the appliance's LTS kernel ABI across base upgrades. The
           # separate three-kernel verifier matrix does not change the image ABI.
-          # nix/kernel.nix: the pin's 6.12 recipe at a newer stable release.
+          # nix/kernel.nix: the pin's 6.18 recipe at a newer stable release.
           boot.kernelPackages = lib.mkDefault (sentinelKernel pkgs);
           fileSystems."/sys/fs/bpf" = { device = "bpffs"; fsType = "bpf"; options = [ "nosuid" "nodev" "noexec" ]; };
           imports = [
@@ -1870,16 +1870,18 @@
           inherit pkgs self;
           counts = [ 1 64 12000 15000 16000 17000 20000 ];
         };
-        # The image's own kernel, not a look-alike: the object must load on
-        # exactly what ships.
+        # The previous longterm series, nixpkgs' own build: the object keeps
+        # loading on 6.12 for anyone still running it.
         ebpf-verifier-6-12 = import ./nix/ebpf-verifier-test.nix {
           inherit pkgs self;
-          kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
+          kernelPackages = pkgs.linuxPackages_6_12;
           label = "6-12";
         };
+        # The image's own kernel, not a look-alike: the object must load on
+        # exactly what ships.
         ebpf-verifier-6-18 = import ./nix/ebpf-verifier-test.nix {
           inherit pkgs self;
-          kernelPackages = pkgs.linuxPackages_6_18;
+          kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
           label = "6-18";
         };
         ota-stage = import ./nix/ota-stage-test.nix { inherit pkgs self; };

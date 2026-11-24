@@ -80,7 +80,7 @@ let
         print(out.decode(), end="")
   '';
   node = address: {
-    boot.kernelPackages = pkgs.linuxPackages_6_12;
+    boot.kernelPackages = pkgs.linuxPackages_6_18;
     virtualisation = { vlans = [ 1 ]; memorySize = 2048; cores = 2; };
     networking = {
       useDHCP = false;

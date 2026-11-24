@@ -1,14 +1,15 @@
-# The appliance kernel: nixpkgs' own linux_6_12 recipe (configuration,
-# patches, toolchain) at a newer 6.12.y stable release than the pin carries,
+# The appliance kernel: nixpkgs' own linux_6_18 recipe (configuration,
+# patches, toolchain) at a newer 6.18.y stable release than the pin carries,
 # with the subsystems the appliance never uses left out.
 #
 # Only the source moves. Advancing the whole nixpkgs pin for a kernel release
 # would also move the userspace package set (meson, LLVM, ... between the pin
 # and the nixos-26.05 head), and the kernel recipe itself is unchanged there:
-# that branch differs only in kernels-org.json, whose 6.12 entry is copied
-# below. Every check that boots "the 6.12 kernel" (ebpf-verifier-6-12, the
-# fragment and publication tests) runs this one, through the overlay in
-# flake.nix and the appliance module's boot.kernelPackages.
+# that branch differs only in kernels-org.json. Every check that boots "the
+# 6.18 kernel" (ebpf-verifier-6-18, the agent restart tests) runs this one,
+# through the overlay in flake.nix and the appliance module's
+# boot.kernelPackages. 6.18 is a longterm series (kernel.org EOL Dec 2028,
+# like 6.12) with about half of 6.12's open CNA CVEs at 6.18.65.
 #
 # When the pin reaches the version below, drop the source override but keep
 # the configuration. The assertion names the pin's version, so a pin bump
@@ -17,8 +18,8 @@ pkgs:
 let
   inherit (pkgs) lib;
   inherit (lib.kernel) no unset;
-  version = "6.12.118";
-  base = pkgs.linux_6_12;
+  version = "6.18.65";
+  base = pkgs.linux_6_18;
   # Dropped after the 1.0.0 CVE triage: no Sentinel feature or check uses
   # them, and their code carried open High/Critical CVEs (nix/kernel-config.json
   # names each; checks.image-security-floor proves they stay out). Options
@@ -70,17 +71,18 @@ let
     DRM_XE = no;
   };
 in
-assert lib.elem base.version [ "6.12.117" version ];
+assert lib.elem base.version [ "6.18.63" version ];
 pkgs.linuxPackagesFor (base.override {
   argsOverride = {
     structuredExtraConfig = trimmed;
   } // lib.optionalAttrs (base.version != version) {
     inherit version;
     modDirVersion = version;
-    # nixos-26.05 ab5c18f, pkgs/os-specific/linux/kernel/kernels-org.json.
+    # kernel.org, 2026-11-23 (linux-6.18.65.tar.xz, sha256 checked against
+    # kernel.org's sha256sums.asc).
     src = pkgs.fetchurl {
       url = "mirror://kernel/linux/kernel/v6.x/linux-${version}.tar.xz";
-      hash = "sha256:19d5w74ixfhpv3bnwl0kszd1pn0wmv3y6asvfk02m18f69h88c08";
+      hash = "sha256:07c0jpy8rb6iz2bxwiqnv9xf5z33czlgjahfb85wb7ghavwhc9n9";
     };
   };
 })
