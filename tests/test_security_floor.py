@@ -76,6 +76,15 @@ class Floors(unittest.TestCase):
         floors = floor.load_floors(json.loads(MANIFEST.read_text()))
         self.assertTrue(next(f for f in floors if f["package"] == "glibc").get("family"))
 
+    def test_shipped_kernel_floor_is_the_6_18_series(self):
+        # 1.0.1 ships linux 6.18.65; the 1.0.0 kernel (6.12.118) and the
+        # pin's own 6.18.63 must both fail the shipped floor.
+        floors = [f for f in floor.load_floors(json.loads(MANIFEST.read_text())) if f["package"] == "linux"]
+        self.assertEqual(floor.floor_failures([A + "linux-6.18.65", A + "linux-6.18.65-modules"], floors), [])
+        for old in ("6.12.118", "6.18.63"):
+            with self.subTest(old=old):
+                self.assertEqual(len(floor.floor_failures([A + "linux-" + old], floors)), 1)
+
     def test_manifest_validation(self):
         with self.assertRaises(ValueError):
             floor.load_floors({"schema": "wrong", "floors": KERNEL})
