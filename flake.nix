@@ -1870,11 +1870,6 @@
           inherit pkgs self;
           counts = [ 1 64 12000 15000 16000 17000 20000 ];
         };
-        ebpf-verifier-6-6 = import ./nix/ebpf-verifier-test.nix {
-          inherit pkgs self;
-          kernelPackages = pkgs.linuxPackages_6_6;
-          label = "6-6";
-        };
         # The image's own kernel, not a look-alike: the object must load on
         # exactly what ships.
         ebpf-verifier-6-12 = import ./nix/ebpf-verifier-test.nix {

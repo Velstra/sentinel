@@ -273,6 +273,20 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release.time, "time", return_value=186401), self.assertRaises(ValueError):
             release.validate_checks(safety + [receipt], safety_names + ["first"], "a" * 40, "42-1")
 
+    def test_verifier_checks_cover_exactly_the_supported_kernels(self):
+        # 6.12 ships, 6.18 is the 1.1 target; 6.6 is no longer supported.
+        self.assertEqual(release.VERIFIED_KERNELS, ("6-12", "6-18"))
+        verifiers = {name for name in release.REQUIRED_SAFETY_CHECKS if name.startswith("ebpf-verifier-")}
+        self.assertEqual(verifiers, {f"ebpf-verifier-{kernel}" for kernel in release.VERIFIED_KERNELS})
+
+    def test_public_ci_verifies_the_same_kernels(self):
+        workflow = (Path(release.ROOT) / ".github/workflows/ci-public.yml").read_text()
+        matrix = [line.split(":", 1)[1].strip() for line in workflow.splitlines()
+                  if line.strip().startswith("kernel: [")]
+        self.assertEqual(len(matrix), 1, matrix)
+        kernels = tuple(k.strip(" '\"") for k in matrix[0].strip("[]").split(","))
+        self.assertEqual(kernels, release.VERIFIED_KERNELS)
+
     def test_known_release_blockers_cannot_disappear_from_the_plan_or_receipts(self):
         self.assertTrue({"ha-pair", "ha-two-node", "ha-two-node-flow", "ha-napt-mixed-version"}
                         <= release.REQUIRED_SAFETY_CHECKS)
