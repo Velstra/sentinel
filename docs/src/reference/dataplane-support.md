@@ -17,7 +17,7 @@ flowchart LR
 |---|---|---|
 | **Connections** | `nat-capacity-pressure`, `nat-pressure-reference` | The gate opens 20,000 masqueraded connections and requires every one to answer a later held-connection probe; the reference runs the same load through netfilter as the oracle. Not a hardware throughput or connections-per-second figure; see *Conntrack capacity* below. |
 | **Differential conformance** | `dataplane-conformance`, `firewall-policy-conformance`, `tcp-reset-validation` | Sentinel compared with netfilter on identical topologies, fragmented UDP and echo through SNAT included; policy matching across families; out-of-window, inexact and checksum-corrupt resets leave live connections alone. |
-| **Verifier** | `ebpf-verifier-6-12`, `-6-18` | Every shipped program loads on 6.12 (the image's own kernel) and 6.18 and on the CI runner's 7.0 kernel, from one object. |
+| **Verifier** | `ebpf-verifier-6-18`, `-6-12` | Every shipped program loads on 6.18 (the image's own kernel), on nixpkgs' 6.12 and on the CI runner's 7.0 kernel, from one object. |
 | **Restart and reconfigure** | `agent-restart-persist`, `agent-reconfigure-stall` | Keeps enforcing and keeps NAT state across an agent restart; bounds the traffic gate of a commit on a 120,000-entry blocklist. |
 
 ## Current boundaries
@@ -39,7 +39,7 @@ flowchart LR
 | XDP redirects | Fabric has explicit IPv4 FIB, load-balancer and overlay redirect paths. Those do **not** establish an established-flow fast path for the Sentinel router/NAT configuration. |
 | Generic/SKB XDP | Driver fallback, not native-XDP performance. Native mode and each NIC driver require separate qualification. |
 | HA | Experimental. The `ha-*`, `conntracksync` and `vrrp` checks cover witness and two-node election, failover with state, masquerade and SYN proxy failover; that is not clearance for every partition or witness-loss case. Rolling upgrades across a policy-digest change are not hitless (see the [1.0.0 release notes](../release-notes-1.0.0.md)). |
-| Kernel compatibility | 6.12 is the appliance kernel; 6.18 is the target for 1.1. The 6.12 and 6.18 checks load the same object on real guest kernels. 6.6 is no longer a supported kernel (since 1.0.1). |
+| Kernel compatibility | The appliance kernel is 6.18 (6.18.65 in 1.0.1; 1.0.0 shipped 6.12). The 6.18 check loads the object on the image's own kernel, the 6.12 check on nixpkgs' 6.12 for hosts that still run it. 6.6 is no longer a supported kernel (since 1.0.1). |
 
 An unsupported case is an open bug, not a silent success: the differential gate has no `xfail` list. No Mpps-per-core figures exist for a Sentinel established-flow redirect path.
 

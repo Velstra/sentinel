@@ -4,9 +4,23 @@
 
 ### Changed
 
+- The appliance kernel is Linux 6.18 (6.18.65), the other longterm series
+  (kernel.org end of life Dec 2028, like 6.12); 1.0.0 shipped 6.12.118. Against
+  the kernel CNA's records 6.18.65 has 92 open CVEs that reach the shipped
+  configuration, 6.12.119 has 133, and Grype's version matching drops from 543
+  kernel matches to 268. `checks.ebpf-verifier-6-18` now verifies the image's
+  own kernel; `checks.ebpf-verifier-6-12` keeps the data plane loading on
+  nixpkgs' 6.12 for hosts that still run it. The security floor requires
+  linux >= 6.18.65.
+- The kernel leaves out subsystems the appliance never uses and whose code
+  carried open High/Critical CVEs: the NFS server, ksmbd, the SMB client, F2FS,
+  Bluetooth, KVM, I3C, InfiniBand and the Intel Xe GPU driver.
+  `checks.image-security-floor` holds the generated configuration to
+  `nix/kernel-config.json`, which also lists what must stay (9p for the test
+  VMs, nftables, cfg80211, mt76, md, KVM guest support, BPF, the Intel IOMMU).
 - Linux 6.6 is no longer a verified kernel: `checks.ebpf-verifier-6-6` is
-  removed. The release's required checks name 6.12 (the appliance kernel)
-  and 6.18 (the target for 1.1) from one list, `VERIFIED_KERNELS` in
+  removed. The release's required checks name 6.18 (the appliance kernel)
+  and 6.12 from one list, `VERIFIED_KERNELS` in
   `scripts/community_release.py`, and a test holds the public CI kernel
   matrix to the same list.
 
