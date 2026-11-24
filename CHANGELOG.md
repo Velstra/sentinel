@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Linux 6.6 is no longer a verified kernel: `checks.ebpf-verifier-6-6` is
+  removed. The release's required checks name 6.12 (the appliance kernel)
+  and 6.18 (the target for 1.1) from one list, `VERIFIED_KERNELS` in
+  `scripts/community_release.py`, and a test holds the public CI kernel
+  matrix to the same list.
+
 ## [1.0.0]
 
 The first release with a stable configuration language. The release date is

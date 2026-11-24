@@ -24,11 +24,15 @@ EFI = ["/EFI/BOOT/BOOTX64.EFI", "/EFI/systemd/systemd-bootx64.efi",
        "/EFI/Linux/sentinel-a+3.efi"]
 EXCLUSIONS = {"SHA256SUMS", "SHA256SUMS.gpg"}
 ASSET_LIMIT = 2 * 1024**3
+# The kernels the shipped eBPF object is verified on: 6.12 ships, 6.18 is
+# the 1.1 target. 6.6 is no longer supported (1.0.1). The public CI matrix
+# (.github/workflows/ci-public.yml) must name the same kernels.
+VERIFIED_KERNELS = ("6-12", "6-18")
 # Export discovery must not silently shrink away the known release blockers.
 # This is a floor, not the whole catalog: every other exported check still runs.
 REQUIRED_SAFETY_CHECKS = frozenset({
     "dataplane-conformance", "nat-capacity-pressure", "tcp-reset-validation",
-    "ebpf-verifier-6-6", "ebpf-verifier-6-12", "ebpf-verifier-6-18",
+    *(f"ebpf-verifier-{kernel}" for kernel in VERIFIED_KERNELS),
     "login-lifecycle", "auth-bounds", "observe-readonly", "wren-static-reload", "apply-ordering",
     "nat", "hairpin", "reject", "commit", "ntp", "bootfallback", "boothealth",
     "ipsec", "vti",
