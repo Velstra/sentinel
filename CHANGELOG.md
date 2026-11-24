@@ -23,6 +23,12 @@
   and 6.12 from one list, `VERIFIED_KERNELS` in
   `scripts/community_release.py`, and a test holds the public CI kernel
   matrix to the same list.
+- The release CVE gate's kernel baseline is the per-CVE CNA triage of
+  6.18.65 (`scripts/cve-waivers.json`): of the 93 High/Critical kernel matches
+  on the 1.0.1 image, 44 are fixed on 6.18.y, 31 affect 6.18 with no 6.18.y
+  fix yet (CVE-2026-74533 among them, in Bluetooth, which the kernel no longer
+  builds) and 18 have no kernel.org CNA record. It needs the owner's review
+  before a release.
 
 ## [1.0.0]
 
