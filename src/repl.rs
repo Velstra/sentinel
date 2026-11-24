@@ -1042,7 +1042,12 @@ impl ServiceControl for SystemServiceControl {
         // Read-only startup observation, never a retry of candidate mutation.
         // A final probe can add at most 3s (root) / 4s (sudo monitor) to this
         // 15s observation window, apart from OS scheduling/teardown delays.
-        wait_until_ready(|| self.ready(unit), READINESS_WINDOW)
+        wait_until_ready(
+            unit,
+            || self.ready(unit),
+            READINESS_WINDOW,
+            |line| crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line),
+        )
     }
 }
 
@@ -1052,18 +1057,35 @@ const READINESS_WINDOW: std::time::Duration = std::time::Duration::from_secs(15)
 /// Ask `probe` until it answers ready, fails for real, or `window` has passed.
 /// A pending answer (see `readiness_pending`) is asked again 50 ms later. Once
 /// the window has passed, the last answer stands, so a commit fails closed.
+/// `note` receives one line per retry after a probe timeout.
 fn wait_until_ready(
+    unit: &str,
     mut probe: impl FnMut() -> Result<()>,
     window: std::time::Duration,
+    mut note: impl FnMut(&str),
 ) -> Result<()> {
     let deadline = std::time::Instant::now() + window;
+    let mut attempt = 1;
     loop {
         match probe() {
             Ok(()) => return Ok(()),
             Err(error) if !readiness_pending(&error) || std::time::Instant::now() >= deadline => {
                 return Err(error);
             }
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(error) => {
+                attempt += 1;
+                // A probe that ran out of time is the retry an operator needs
+                // to find afterwards: it means a starved box. A socket that is
+                // not listening yet is ordinary start-up and stays quiet.
+                if error.downcast_ref::<ReadinessTimedOut>().is_some() {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    note(&format!(
+                        "{unit} readiness probe timed out, retrying (attempt {attempt}, {:.1} s left)",
+                        left.as_secs_f64()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
     }
 }
@@ -7268,8 +7290,9 @@ mod tests {
         assert!(!readiness_pending(&malformed), "{malformed:#}");
     }
 
-    /// A commit's readiness wait asks again after a timed-out probe, fails at
-    /// once on a real failure, and still fails closed once its window passed.
+    /// A commit's readiness wait asks again after a timed-out probe and notes
+    /// each such retry, fails at once on a real failure, and still fails closed
+    /// once its window has passed.
     #[test]
     fn service_recovery_wait_retries_a_timed_out_probe_and_still_fails_closed() {
         let mut answers = vec![
@@ -7282,36 +7305,57 @@ mod tests {
         ]
         .into_iter();
         let mut asked = 0;
+        let mut notes = Vec::new();
         wait_until_ready(
+            "velstra.service",
             || {
                 asked += 1;
                 answers.next().unwrap()
             },
             std::time::Duration::from_secs(5),
+            |line| notes.push(line.to_string()),
         )
         .unwrap();
         assert_eq!(asked, 4);
+        // One line per retry after a timeout. A socket that is not listening
+        // yet is ordinary start-up, retried without a line.
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        for (line, attempt) in notes.iter().zip([2, 3]) {
+            let prefix =
+                format!("velstra.service readiness probe timed out, retrying (attempt {attempt}, ");
+            assert!(
+                line.starts_with(&prefix) && line.ends_with(" s left)"),
+                "{line}"
+            );
+        }
 
         let mut asked = 0;
+        let mut notes = Vec::new();
         let error = wait_until_ready(
+            "velstra.service",
             || {
                 asked += 1;
                 Err(anyhow!("dataplane configuration is not Ready"))
             },
             std::time::Duration::from_secs(5),
+            |line| notes.push(line.to_string()),
         )
         .unwrap_err();
         assert_eq!(asked, 1, "a real failure must not be retried: {error:#}");
+        assert!(notes.is_empty(), "{notes:?}");
 
         let window = std::time::Duration::from_millis(200);
         let start = std::time::Instant::now();
         let mut asked = 0;
+        let mut notes = Vec::new();
         let error = wait_until_ready(
+            "wren.service",
             || {
                 asked += 1;
                 Err(anyhow::Error::from(ReadinessTimedOut))
             },
             window,
+            |line| notes.push(line.to_string()),
         )
         .unwrap_err();
         let elapsed = start.elapsed();
@@ -7323,6 +7367,12 @@ mod tests {
         assert!(
             format!("{error:#}").contains("readiness probe timed out"),
             "{error:#}"
+        );
+        // Every retry is noted; the last probe, after the window, is the error.
+        assert_eq!(notes.len(), asked - 1, "{notes:?}");
+        assert!(
+            notes.iter().all(|line| line.starts_with("wren.service ")),
+            "{notes:?}"
         );
     }
 
