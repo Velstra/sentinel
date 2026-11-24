@@ -56,6 +56,26 @@ class Floors(unittest.TestCase):
         paths = [A + "linux-6.12.118", A + "linux-firmware-20261101", A + "linux-headers-static-6.12"]
         self.assertEqual(floor.floor_failures(paths, KERNEL), [])
 
+    def test_family_floor_covers_every_package_named_after_it(self):
+        family = [{"package": "glibc", "minimum": "2.42-113", "fixes": "release/2.42 head", "family": True}]
+        paths = [A + "glibc-2.42-113", A + "glibc-2.42-113-bin", B + "getent-glibc-2.42-103",
+                 B + "glibc-locales-2.42-103", A + "libglibcompat-1.0"]
+        failures = floor.floor_failures(paths, family)
+        self.assertEqual(len(failures), 2, failures)
+        self.assertTrue(any("getent-glibc-2.42-103" in f for f in failures))
+        self.assertTrue(any("glibc-locales-2.42-103" in f for f in failures))
+        fixed = [A + "glibc-2.42-113", B + "getent-glibc-2.42-113", B + "glibc-locales-2.42-113"]
+        self.assertEqual(floor.floor_failures(fixed, family), [])
+
+    def test_exact_floor_ignores_the_family(self):
+        self.assertEqual(floor.floor_failures(
+            [A + "glibc-2.42-113", B + "glibc-locales-2.42-103"],
+            [{"package": "glibc", "minimum": "2.42-113", "fixes": "x"}]), [])
+
+    def test_shipped_glibc_floor_is_a_family_floor(self):
+        floors = floor.load_floors(json.loads(MANIFEST.read_text()))
+        self.assertTrue(next(f for f in floors if f["package"] == "glibc").get("family"))
+
     def test_manifest_validation(self):
         with self.assertRaises(ValueError):
             floor.load_floors({"schema": "wrong", "floors": KERNEL})

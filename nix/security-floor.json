@@ -15,7 +15,8 @@
   {
    "package": "glibc",
    "minimum": "2.42-113",
-   "fixes": "CVE-2026-84243, CVE-2026-100290, CVE-2026-115819, CVE-2026-121758 (release/2.42 head)"
+   "family": true,
+   "fixes": "CVE-2026-84243, CVE-2026-100290, CVE-2026-115819, CVE-2026-121758 (release/2.42 head); family: getent-glibc and glibc-locales too"
   },
   {
    "package": "gzip",

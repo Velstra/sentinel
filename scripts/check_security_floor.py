@@ -51,11 +51,23 @@ def load_floors(document):
         for key in ("package", "minimum", "fixes"):
             if not floor.get(key):
                 raise ValueError(f"floor {floor!r} lacks {key}")
+        if not isinstance(floor.get("family", False), bool):
+            raise ValueError(f"floor {floor['package']!r}: family must be true or false")
         if floor["package"] in seen:
             raise ValueError(f"duplicate floor for {floor['package']!r}")
         seen.add(floor["package"])
         version_key(floor["minimum"])
     return floors
+
+
+def covered(floor, pname):
+    """An exact floor names one pname. A family floor also covers every
+    package built from the same source and named after it, as a hyphen-
+    separated word: glibc covers getent-glibc and glibc-locales, which carry
+    glibc's version and are scanned as glibc, but not libglibcompat."""
+    if pname == floor["package"]:
+        return True
+    return bool(floor.get("family")) and floor["package"] in pname.split("-")
 
 
 def floor_failures(paths, floors):
@@ -66,7 +78,7 @@ def floor_failures(paths, floors):
         by_name.setdefault(pname, []).append((path, version))
     failures = []
     for floor in floors:
-        found = by_name.get(floor["package"], [])
+        found = [entry for pname, entries in by_name.items() if covered(floor, pname) for entry in entries]
         if not found:
             failures.append(f"floor {floor['package']} >= {floor['minimum']}: package not in the closure")
             continue
