@@ -29,6 +29,10 @@
   fix yet (CVE-2026-74533 among them, in Bluetooth, which the kernel no longer
   builds) and 18 have no kernel.org CNA record. It needs the owner's review
   before a release.
+- The data plane is fabric 2e515a8: the agent verifies its eBPF programs on
+  several threads at start-up, which shortens every agent (re)start. On 6.18
+  the verifier does more work for the same object than on 6.12, and a serial
+  load made HA pairing and the IPsec restart checks run past their limits.
 
 ## [1.0.0]
 
