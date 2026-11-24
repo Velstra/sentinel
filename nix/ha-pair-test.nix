@@ -57,6 +57,12 @@ let
       z-data={name="eth1";vlan=1;};
     };
     virtualisation.memorySize=2048;
+    # Sentinel needs at least two cores, and the members get what a supported
+    # box has. The agent verifies its eBPF programs on every core it may use, so
+    # on a single vCPU each agent restart during pairing takes several seconds
+    # longer than on any supported appliance, and the 30 s bound below would
+    # measure hardware Sentinel does not run on.
+    virtualisation.cores=2;
     networking.firewall.enable=lib.mkForce false;
     services.velstra.interface=lib.mkForce "eth1";
     services.velstra.appliance=lib.mkForce (seed node
