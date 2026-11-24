@@ -37,6 +37,8 @@ let
     exec ${legacyPackage}/bin/velstra "''${args[@]}"
   '';
   legacyPath = if legacyPackage == null then "" else toString legacyAgent;
+  # The kernel series the legacy agent shipped with (see member below).
+  legacyKernel = pkgs.linuxPackages_6_12;
   secret = "3fc09889bc23d47751124c1e3841bd6140e4a4759d174eb8922ae47746b67f1a";
   cluster = "two-node-flow-cluster-0123456789";
   appliance = node: (pkgs.formats.toml {}).generate "two-node-flow-member.toml" {
@@ -109,6 +111,13 @@ let
     services.velstra.appliance = lib.mkForce (appliance node);
     services.velstra.package = lib.mkIf (node == legacyNode && legacyPackage != null)
       (lib.mkForce legacyAgent);
+    # The old agent only ever runs with its own image's kernel: an upgrade
+    # window pairs an old image (agent and 6.12 kernel) with a new one, and an
+    # A/B rollback boots both old. Its object was verified for 6.12; on the
+    # current image kernel (6.18) the verifier rejects velstra_egress_v6 at the
+    # 1M-instruction limit, a combination no box can run.
+    boot.kernelPackages = lib.mkIf (node == legacyNode && legacyPackage != null)
+      (lib.mkForce legacyKernel);
     environment.systemPackages = [ pkgs.python3 pkgs.bpftools pkgs.tcpdump ];
     systemd.services.wren.environment.RUST_LOG = "wren::vrrp=debug";
     systemd.services.velstra.environment.RUST_LOG = "velstra::conntrack_sync=debug,velstra::ha=debug,velstra::firewall=info";
@@ -373,6 +382,10 @@ in pkgs.testers.runNixOSTest {
             assert "${legacyPath}/bin/velstra" in old_command, old_command
             assert "${self.packages.x86_64-linux.velstra}/bin/velstra" in new_command, new_command
             assert "${legacyPath}" != "${self.packages.x86_64-linux.velstra}"
+            old_kernel = old_node.succeed("uname -r").strip()
+            new_kernel = new_node.succeed("uname -r").strip()
+            assert old_kernel == "${legacyKernel.kernel.modDirVersion}", old_kernel
+            assert new_kernel != old_kernel, new_kernel
             if ${toString legacyNode} == 1:
                 assert translated["port"] == 47009, translated
         owner = json.loads(primary.succeed("cat /run/velstra/ha/role.json"))["authority"]
