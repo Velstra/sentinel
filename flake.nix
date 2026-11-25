@@ -5931,8 +5931,21 @@
                 "systemd-run --unit=agent-a --collect velstra run "
                 "--iface tap0 --iface eth1 --config /run/srv6-n1.toml --stats-interval 2"
             )
+            def wait_live(m, unit):
+                """Block until the agent forwards, not merely until it runs.
+
+                `systemctl is-active` holds as soon as the process starts. The
+                agent verifies every program before it attaches any of them, so
+                traffic sent before "Velstra is live." leaves the tap with no
+                program on it and is never counted.
+                """
+                m.wait_until_succeeds(
+                    f"journalctl -u {unit} --no-pager -o cat | grep -qF 'Velstra is live.'",
+                    timeout=90,
+                )
+
             for m, unit in ((n1, "agent-a"), (n2, "agent-b")):
-                m.wait_until_succeeds(f"systemctl is-active {unit}", timeout=30)
+                wait_live(m, unit)
 
             def counters(m, unit):
                 """The agent's latest stats table, as a dict.
@@ -6065,7 +6078,7 @@
                     "systemd-run --unit=agent-b2 --collect "
                     "velstra run --iface eth1 --config /run/srv6-n2.toml --stats-interval 2"
                 )
-                n2.wait_until_succeeds("systemctl is-active agent-b2", timeout=30)
+                wait_live(n2, "agent-b2")
                 n1.execute("ip netns exec tenant ping -c3 -W1 192.168.100.2")
                 got = wait_counter(n2, "agent-b2", "srv6_drop_untrusted", 1)
                 assert got.get("srv6_decap", 0) == 0, (
