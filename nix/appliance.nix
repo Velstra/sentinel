@@ -135,6 +135,51 @@
   # Both consumers must wait for the real mount, including a nofail mount.
   systemd.services.sshd.unitConfig.RequiresMountsFor = "/var/lib/sentinel";
   systemd.services.sshd-keygen.unitConfig.RequiresMountsFor = "/var/lib/sentinel";
+  # Crash-safe host keys. The stock unit runs ssh-keygen in place with no
+  # flush: a power cut seconds after the first boot left a zero-length private
+  # key (ext4 delayed allocation), and it only checked for an EMPTY key, so a
+  # damaged one was kept and sshd could not load it. Every boot now validates
+  # each key; a missing, empty or unreadable one is generated in a staging
+  # directory on the same filesystem, flushed and renamed into place (the
+  # public half first, so a cut between the two renames leaves a damaged
+  # private key, which the next boot regenerates). A valid key is never
+  # replaced: the host identity is what operators pin (see hostKeys above).
+  systemd.services.sshd-keygen.unitConfig.ConditionFileNotEmpty = lib.mkForce [ ];
+  systemd.services.sshd-keygen.script = lib.mkForce (
+    ''
+      set -eu
+    ''
+    + lib.concatMapStrings (k: ''
+      key=${lib.escapeShellArg k.path}
+      dir=$(dirname "$key")
+      mkdir -p "$dir"
+      chmod 0700 "$dir"
+      rm -rf "$dir"/.keygen.*
+      if [ -h "$key" ]; then
+        :
+      elif [ -s "$key" ] && ssh-keygen -y -f "$key" > /dev/null 2>&1; then
+        if ! [ -s "$key.pub" ] || [ "$(cut -d' ' -f1,2 "$key.pub")" != "$(ssh-keygen -y -f "$key" | cut -d' ' -f1,2)" ]; then
+          stage=$(mktemp -d "$dir/.keygen.XXXXXX")
+          ssh-keygen -y -f "$key" > "$stage/key.pub"
+          chmod 0644 "$stage/key.pub"
+          sync "$stage/key.pub"
+          mv -f "$stage/key.pub" "$key.pub"
+          rmdir "$stage"
+          sync "$dir"
+        fi
+      else
+        echo "generating SSH host key $key (missing, empty or unreadable)"
+        stage=$(mktemp -d "$dir/.keygen.XXXXXX")
+        ssh-keygen -q -t ${lib.escapeShellArg k.type} ${lib.optionalString (k ? bits) "-b ${toString k.bits}"} \
+          -N "" -f "$stage/key"
+        sync "$stage/key" "$stage/key.pub"
+        mv -f "$stage/key.pub" "$key.pub"
+        mv -f "$stage/key" "$key"
+        rmdir "$stage"
+        sync "$dir"
+      fi
+    '') config.services.openssh.hostKeys
+  );
 
   users.users.admin = {
     isNormalUser = true;
