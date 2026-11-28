@@ -32,6 +32,7 @@ mod confirm;
 mod diff;
 mod domain;
 mod escalate;
+mod factory_seed;
 mod feed;
 mod fieldcheck;
 mod fleet;
@@ -433,6 +434,18 @@ enum Command {
         /// since boot, else the saved config.
         #[arg(long)]
         config: Option<PathBuf>,
+    },
+    /// Seed the editable config from the image's factory default, crash-safe:
+    /// only when it is absent or empty (an interrupted first-boot seed). Used
+    /// by the sentinel-boot service before `apply-boot`.
+    #[command(hide = true)]
+    SeedFactory {
+        /// The image's factory default configuration.
+        #[arg(long)]
+        factory: PathBuf,
+        /// The editable configuration to seed.
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
     },
     /// Protect persisted revision credentials before management/login starts.
     #[command(hide = true)]
@@ -928,6 +941,7 @@ async fn main() -> Result<()> {
             wren_out,
         } => apply_boot(&config, &out, &wren_out),
         Command::ApplyBootLate { config } => apply_boot_late(config.as_deref()),
+        Command::SeedFactory { factory, config } => factory_seed::run(&factory, &config),
         Command::ProtectArchives { config, create } => archive::protect_archives(&config, create),
         Command::OwnedFileProbe { path } => {
             print!("{}", system::owned_file_probe(&path)?);
