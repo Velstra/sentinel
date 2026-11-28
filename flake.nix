@@ -4564,6 +4564,23 @@
           fw.succeed(f"test -s {key}")
           fw.succeed(f"grep -q 'BEGIN CERTIFICATE' {crt}")
           fw.fail("ls -A /var/lib/sentinel/pki/certs/web-cert | grep -F .new")
+          # The frontends above were applied from the saved file through
+          # boot-late, never committed, so the commit's running baseline (and
+          # its save) does not carry them. Put them back and take the same
+          # boot-late path a reboot does, which builds the bundle from the
+          # regenerated leaf.
+          if "[[services.reverse-proxy]]" not in fw.succeed("cat /var/lib/sentinel/appliance.toml"):
+              fw.succeed(
+                  "cat >> /var/lib/sentinel/appliance.toml <<'EOF'\n"
+                  "[[services.reverse-proxy]]\n"
+                  "name = \"web\"\n"
+                  "port = 443\n"
+                  "certificate = \"web-cert\"\n"
+                  "backends = [\"10.0.0.3:8080\", \"10.0.0.3:8081\"]\n"
+                  "EOF"
+              )
+          fw.succeed("sentinel apply-boot-late --config /var/lib/sentinel/appliance.toml")
+          fw.succeed("haproxy -c -f /run/sentinel/haproxy/haproxy.cfg")
           client.wait_until_succeeds(
               "curl -sk https://10.0.0.1:443/ | grep -qE 'BACKEND-[AB]'", timeout=60
           )
