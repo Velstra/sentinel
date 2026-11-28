@@ -1847,6 +1847,8 @@
         wren-static-reload = import ./nix/sentinel-wren-adapter-test.nix { inherit pkgs self; };
         apply-ordering = import ./nix/apply-ordering-test.nix { inherit pkgs self; };
         config-fallback = import ./nix/config-fallback-test.nix { inherit pkgs self; };
+        # A power cut after the first-boot seed must not keep later boots dark.
+        seed-crash = import ./nix/seed-crash-test.nix { inherit pkgs self; };
         data-status-readonly = import ./nix/data-status-readonly-test.nix { inherit pkgs self; };
         # Known failures remain hard release gates, never expected-pass smoke tests.
         dataplane-conformance = import ./nix/dataplane-conformance.nix { inherit pkgs self; };
