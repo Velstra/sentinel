@@ -1847,6 +1847,8 @@
         wren-static-reload = import ./nix/sentinel-wren-adapter-test.nix { inherit pkgs self; };
         apply-ordering = import ./nix/apply-ordering-test.nix { inherit pkgs self; };
         config-fallback = import ./nix/config-fallback-test.nix { inherit pkgs self; };
+        # A power cut after the first-boot seed must not keep later boots dark.
+        seed-crash = import ./nix/seed-crash-test.nix { inherit pkgs self; };
         data-status-readonly = import ./nix/data-status-readonly-test.nix { inherit pkgs self; };
         # Known failures remain hard release gates, never expected-pass smoke tests.
         dataplane-conformance = import ./nix/dataplane-conformance.nix { inherit pkgs self; };
@@ -4546,6 +4548,42 @@
               "echo \"$OUT\" | grep -q BACKEND-A && echo \"$OUT\" | grep -q BACKEND-B",
               timeout=60,
           )
+
+          # A power cut soon after the leaf was generated left it empty (openssl
+          # wrote it in place, unflushed) and the existence check kept it, so
+          # every later commit failed the proxy's TLS bundle. It is regenerated
+          # instead, and the proxy keeps serving TLS.
+          key = "/var/lib/sentinel/pki/certs/web-cert/cert.key"
+          fw.succeed(f"truncate -s 0 {crt} {key} && sync")
+          fw.succeed(
+              "su admin -c \"printf '%s\\n' "
+              "'set system hostname proxy-fw' "
+              "commit save exit "
+              "| sentinel configure\""
+          )
+          fw.succeed(f"test -s {key}")
+          fw.succeed(f"grep -q 'BEGIN CERTIFICATE' {crt}")
+          fw.fail("ls -A /var/lib/sentinel/pki/certs/web-cert | grep -F .new")
+          # The frontends above were applied from the saved file through
+          # boot-late, never committed, so the commit's running baseline (and
+          # its save) does not carry them. Put them back and take the same
+          # boot-late path a reboot does, which builds the bundle from the
+          # regenerated leaf.
+          if "[[services.reverse-proxy]]" not in fw.succeed("cat /var/lib/sentinel/appliance.toml"):
+              fw.succeed(
+                  "cat >> /var/lib/sentinel/appliance.toml <<'EOF'\n"
+                  "[[services.reverse-proxy]]\n"
+                  "name = \"web\"\n"
+                  "port = 443\n"
+                  "certificate = \"web-cert\"\n"
+                  "backends = [\"10.0.0.3:8080\", \"10.0.0.3:8081\"]\n"
+                  "EOF"
+              )
+          fw.succeed("sentinel apply-boot-late --config /var/lib/sentinel/appliance.toml")
+          fw.succeed("haproxy -c -f /run/sentinel/haproxy/haproxy.cfg")
+          client.wait_until_succeeds(
+              "curl -sk https://10.0.0.1:443/ | grep -qE 'BACKEND-[AB]'", timeout=60
+          )
         '';
       };
 
@@ -5164,6 +5202,21 @@
               # tell where a certificate came from.
               assert "certificate web" in out and "expires" in out, out
               assert "acme renewal: scheduled" in out, out
+
+          with subtest("a certificate emptied by a power cut is obtained again, not renewed for ever"):
+              # lego's own copy and the installed one, as a cut right after a
+              # write leaves them: the files survive, their contents do not.
+              fw.succeed(
+                  "truncate -s 0 /var/lib/sentinel/pki/acme/lego/certificates/fw.crt "
+                  "/var/lib/sentinel/pki/certs/web/cert.crt /var/lib/sentinel/pki/certs/web/cert.key && sync"
+              )
+              fw.succeed("systemctl start sentinel-acme.service")
+              fw.succeed("openssl x509 -in /var/lib/sentinel/pki/certs/web/cert.crt -noout")
+              fw.succeed("openssl pkey -in /var/lib/sentinel/pki/certs/web/cert.key -noout")
+              mode = fw.succeed(
+                  "stat -c %a /var/lib/sentinel/pki/certs/web/cert.key"
+              ).strip()
+              assert mode == "600", "key mode is " + mode
 
           with subtest("removing it stops the renewal"):
               apply("delete pki certificate web")
