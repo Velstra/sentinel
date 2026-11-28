@@ -4666,6 +4666,10 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     // ModemManager has probed it, and its address comes from DHCP like any
     // other uplink's.
     crate::wwan::apply(appliance)?;
+    // ACME before the proxy that may terminate with its certificate: a proxy
+    // refusal (an emptied certificate, say) must not keep the run that
+    // re-installs it, or the renewal timer only this starts, from happening.
+    crate::acme::apply(appliance)?;
     // L7 reverse proxy / load balancer (roadmap C22) — rendered haproxy.cfg +
     // per-frontend TLS bundles, then the haproxy unit (re)started, after the WAN
     // it binds is up and after the PKI leaf it terminates with was minted by
@@ -4675,7 +4679,6 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     // networkd, since AF_PACKET needs the interface to exist before it can bind.
     crate::ids::apply(appliance)?;
     crate::relay::apply(appliance)?;
-    crate::acme::apply(appliance)?;
     // Box services (roadmap C18) — LLDP/SNMP/mDNS/dyndns/DHCP-relay, each a
     // Sentinel-owned daemon (re)started after networkd so the link-scoped ones
     // (LLDP/mDNS/relay) see their interfaces up.
