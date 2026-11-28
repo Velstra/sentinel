@@ -11,7 +11,9 @@
 #    then the second boot must come up healthy on the factory default.
 # 2. The on-disk state an affected box already has (an empty saved file) is
 #    repaired on the next boot.
-# 3. A saved configuration is never re-seeded.
+#    The SSH host keys are covered alike: a missing, empty or unreadable key
+#    is regenerated, a valid one is kept.
+# 3. A saved configuration and valid host keys are never replaced.
 { pkgs, self }:
 let
   crashParam = "sentinel.qa-power-cut-after-seed";
@@ -34,6 +36,18 @@ pkgs.testers.runNixOSTest {
 
     factory = "${nodes.machine.services.velstra.appliance}"
     saved = "/var/lib/sentinel/appliance.toml"
+    keygen = "${pkgs.openssh}/bin/ssh-keygen"
+    host_keys = [f"/var/lib/sentinel/ssh/ssh_host_{kind}_key" for kind in ("ed25519", "rsa")]
+
+    def host_identity():
+        return [machine.succeed(f"{keygen} -lf {key}.pub").split()[1] for key in host_keys]
+
+    def require_valid_host_keys():
+        for key in host_keys:
+            # The private key loads and its public half matches it.
+            machine.succeed(f"test -s {key}.pub && test \"$({keygen} -y -f {key} | cut -d' ' -f1,2)\" = "
+                            f"\"$(cut -d' ' -f1,2 {key}.pub)\"")
+        machine.fail("ls -A /var/lib/sentinel/ssh | grep -F .keygen.")
 
     def require_healthy_boot():
         machine.wait_until_succeeds(
@@ -50,6 +64,7 @@ pkgs.testers.runNixOSTest {
         assert failed == "", failed
         # The atomic seed leaves no staging file behind.
         machine.fail("ls -A /var/lib/sentinel | grep -F .sentinel-config-")
+        require_valid_host_keys()
 
     with subtest("a power cut right after the first-boot seed does not keep the next boot dark"):
         os.environ["QEMU_KERNEL_PARAMS"] = "${crashParam}"
@@ -59,19 +74,25 @@ pkgs.testers.runNixOSTest {
         machine.start()
         require_healthy_boot()
 
-    with subtest("an empty saved configuration left by such a power cut is repaired"):
-        machine.succeed(f"truncate -s 0 {saved} && sync")
+    with subtest("an empty saved configuration and damaged host keys left by a power cut are repaired"):
+        machine.succeed(f"truncate -s 0 {saved} {host_keys[0]} && printf damaged > {host_keys[1]} && sync")
         machine.crash()
         machine.start()
         require_healthy_boot()
         machine.succeed("journalctl -b -u sentinel-boot.service | grep -F 'restored the factory default'")
+        for key in host_keys:
+            machine.succeed(f"journalctl -b -u sshd-keygen.service | grep -F 'generating SSH host key {key}'")
 
-    with subtest("a saved configuration is never re-seeded"):
+    with subtest("a saved configuration and valid host keys are never replaced"):
         machine.succeed(f"printf '\\n# operator note\\n' >> {saved}")
         before = machine.succeed(f"sha256sum {saved}")
+        identity = host_identity()
         machine.shutdown()
         machine.start()
         machine.wait_for_unit("sentinel-boot.service")
+        machine.wait_for_unit("sshd.service")
         assert machine.succeed(f"sha256sum {saved}") == before
+        assert host_identity() == identity, (host_identity(), identity)
+        require_valid_host_keys()
   '';
 }
