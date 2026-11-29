@@ -1364,6 +1364,16 @@ pub fn install_ha_secret(path: &Path, contents: &str) -> Result<()> {
     install_owned_atomic(path, contents, true)
 }
 fn install_owned_atomic(path: &Path, contents: &str, private: bool) -> Result<()> {
+    install_owned_atomic_grouped(path, contents, private, wheel_gid())
+}
+/// [`install_owned_atomic`] with the shared group passed in, so a test can name
+/// a group the caller cannot assign.
+fn install_owned_atomic_grouped(
+    path: &Path,
+    contents: &str,
+    private: bool,
+    wheel: Option<u32>,
+) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::AsRawFd;
@@ -1383,7 +1393,13 @@ fn install_owned_atomic(path: &Path, contents: &str, private: bool) -> Result<()
     if std::fs::metadata(parent)?.uid() == unsafe { libc::geteuid() } {
         match PrivateStage::create(parent, if private { 0o600 } else { 0o640 }) {
             Ok(mut stage) => {
-                if let Some(gid) = (!private).then(wheel_gid).flatten() {
+                // Only root can hand the file to `wheel`. Anyone else owns the
+                // directory as well (checked above), so this is an off-box save
+                // the shared group means nothing for — and fchown to a group
+                // the caller is not in fails (EPERM; EINVAL for a group a
+                // rootless namespace does not map).
+                let root = unsafe { libc::geteuid() } == 0;
+                if let Some(gid) = (!private && root).then_some(wheel).flatten() {
                     anyhow::ensure!(
                         unsafe { libc::fchown(stage.file.as_raw_fd(), !0, gid) } == 0,
                         std::io::Error::last_os_error()
@@ -3810,7 +3826,7 @@ mod tests {
                 assert_eq!(secret.mode() & 0o7777, 0o600);
                 assert_eq!(configuration.uid(), unsafe { libc::geteuid() });
                 assert_eq!(secret.uid(), configuration.uid());
-                if let Some(wheel) = wheel_gid() {
+                if let Some(wheel) = wheel_gid().filter(|_| unsafe { libc::geteuid() } == 0) {
                     assert_eq!(configuration.gid(), wheel);
                 }
                 assert_eq!(
@@ -3921,6 +3937,35 @@ mod tests {
             "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// A caller that owns the directory but is not root cannot hand the file
+    /// to `wheel` (EPERM outside, EINVAL for an unmapped group inside a
+    /// rootless sandbox). Off-box saves must not fail on that: only root
+    /// assigns the shared group.
+    #[test]
+    fn an_unprivileged_save_does_not_assign_the_shared_group() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root may assign any group");
+            return;
+        }
+        let directory = std::env::temp_dir().join(format!(
+            "sentinel-unprivileged-group-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("appliance.toml");
+        // No unprivileged process is a member of this group, and no rootless
+        // namespace maps it: fchown to it fails with EPERM or EINVAL.
+        let foreign = 4_000_000_000;
+        install_owned_atomic_grouped(&target, "offline", false, Some(foreign))
+            .expect("an off-box save must not need the shared group");
+        let metadata = std::fs::metadata(&target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "offline");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
+        assert_ne!(metadata.gid(), foreign);
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
