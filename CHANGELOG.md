@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Security
+
+- **Firewall: `to <zone>` fails closed** (audit 2026-11-27, P0-2). An accept that
+  the compiler would have widened toward every zone is refused instead of
+  warned about: `to` beside `source`/`source-group` (`to firewall` included), `to`
+  a zone with no static address (DHCP, PPPoE), `to` on a rule without `proto`,
+  and a destination on a `source-mac-group` accept. With WAN on DHCP,
+  `from dmz to wan … accept` had let the DMZ reach the LAN. A saved
+  configuration holding such a rule still boots exactly as 1.0.0 enforced it.
+  The compiled policy is byte-identical, so no connectivity is lost and HA
+  upgrades stay warm. The boot journal, `show system`, the `configure` banner
+  and `/api/v1/status` name each such rule, and `commit`/`save` refuse it until
+  it is fixed. Two drop/reject rules on one data-plane key now keep both
+  `family`/`direction` scopes. See the
+  [1.0.1 release notes](docs/src/release-notes-1.0.1.md), including the
+  residual exposure.
+
 ## [1.0.0]
 
 The first release with a stable configuration language. The release date is

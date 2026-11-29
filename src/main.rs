@@ -1204,6 +1204,11 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
     {
         eprintln!("{}", ui::red(&status.describe()));
     }
+    if act.enabled
+        && let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy())
+    {
+        eprintln!("{}", ui::red(&text));
+    }
 
     if std::io::stdin().is_terminal() {
         eprintln!("{}", ui::bold("Sentinel configuration mode"));
@@ -1449,10 +1454,15 @@ fn apply_boot(
     let resolve = |candidate: &Appliance| {
         identity::with_resolved(&feed::with_fetched(&domain::with_resolved(candidate)))
     };
-    let (selected, fallback) = boot_fallback::select_seed(
-        Appliance::load_lenient(config),
-        boot_fallback::read_last_good(config),
-        |candidate| {
+    // What the lenient load ran differently from how it is written (rules this
+    // version refuses), published below when the saved configuration is the
+    // one that boots.
+    let (saved, legacy) = match Appliance::load_lenient_noted(config) {
+        Ok((appliance, legacy)) => (Ok(appliance), legacy),
+        Err(error) => (Err(error), Vec::new()),
+    };
+    let (selected, fallback) =
+        boot_fallback::select_seed(saved, boot_fallback::read_last_good(config), |candidate| {
             // Every refusal of the boot configuration lands here, including
             // Sentinel-side capacity checks of the RESOLVED config (a feed that
             // grew), so each one takes the fallback rather than failing boot.
@@ -1462,8 +1472,7 @@ fn apply_boot(
                 .to_toml()
                 .context("compiling firewall config")?;
             agent_contract::check_rendered(&rendered, &[candidate]).map(drop)
-        },
-    )?;
+        })?;
     let appliance = resolve(&selected);
 
     // Compile BOTH configs before writing either, so a compile error can't leave
@@ -1504,6 +1513,8 @@ fn apply_boot(
     if let Some(status) = fallback {
         let running = (status.applied != boot_fallback::Applied::Nothing).then_some(&selected);
         boot_fallback::publish(running, &status)?;
+    } else {
+        boot_fallback::publish_legacy(&legacy)?;
     }
     Ok(())
 }
@@ -2819,6 +2830,9 @@ fn show_op(args: &[String]) -> Result<()> {
             println!("hostname:   {}", system::current_hostname());
             if let Some(status) = boot_fallback::read_status() {
                 println!("config:     {}", ui::red(&status.describe()));
+            }
+            if let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy()) {
+                println!("config:     {}", ui::red(&text));
             }
             print!("firewall:   ");
             run_show(&system::bin("systemctl"), &["is-active", "velstra.service"])?;

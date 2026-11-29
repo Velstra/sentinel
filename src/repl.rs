@@ -268,6 +268,7 @@ pub fn exec_line(session: &mut Session, act: &Apply, ctx: &mut Vec<String>, line
             saved.map(|p| {
                 if act.enabled && to.is_none() {
                     crate::boot_fallback::clear_status();
+                    crate::boot_fallback::clear_legacy();
                 }
                 eprintln!(
                     "{} saved {} (persists across reboot)",
@@ -667,6 +668,10 @@ fn commit_admitted(
         note_refusal();
         return false;
     }
+    // This session showed every rule the boot ran as the previous version
+    // enforced it the way it is written, and the commit validated: each one
+    // was fixed or deleted, so what is running no longer holds any of them.
+    crate::boot_fallback::clear_legacy();
     if appliance.system.hostname != old_host {
         eprintln!("  hostname: {old_host} -> {}", appliance.system.hostname);
     }

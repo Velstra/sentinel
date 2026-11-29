@@ -102,9 +102,9 @@ set firewall rule mgmt-ssh action accept
 
 So `from wan proto tcp port 25 action drop` keeps SMTP out without stopping LAN hosts from sending mail.
 
-**A rule without `proto` is a zone default**, not a data-plane rule: `from lan action accept` sets zone `lan`'s default to accept. It cannot be narrowed (`source`, `destination`, groups, `family`, `direction` and `log` on it are refused), and it is refused itself when the zone sets `default-action` explicitly.
+**A rule without `proto` is a zone default**, not a data-plane rule: `from lan action accept` sets zone `lan`'s default to accept. It cannot be narrowed (`to`, `source`, `destination`, groups, `family`, `direction` and `log` on it are refused), and it is refused itself when the zone sets `default-action` explicitly.
 
-**Overlapping rules** on the same zone, protocol, port and address hold one verdict: the stricter wins (`reject`, then `drop`, then `accept`), in either order, and `sentinel trace` reports that rule. Where the winner's `family` or `direction` does not cover the other's, `config check` says which part is not enforced.
+**Overlapping rules** on the same zone, protocol, port and address hold one verdict: the stricter wins (`reject`, then `drop`, then `accept`), in either order, and `sentinel trace` reports that rule. Where the winner's `family` or `direction` does not cover the other's, `config check` says which part is not enforced; between two drop/reject rules the one entry covers both scopes instead, so what either denies stays denied.
 
 <details><summary>Zone policy IDs and upgrades</summary>
 
@@ -118,13 +118,36 @@ A **local** zone matches the addresses the appliance holds at run time: static a
 
 Any other destination zone binds its configured connected prefixes, not the eventual outgoing interface; routed prefixes behind it are not automatically included.
 
-<details><summary>When a <code>to</code> zone is not enforced</summary>
+**`to` never makes an accept reach further than it says.** The data plane matches one address end per rule, so where `to <zone>` cannot be compiled as that zone's subnets, an `accept` is refused (`config check`, `commit`, the API, config-sync) instead of being compiled toward every zone:
 
-A source-constrained port rule matches one address end, so its `to` label is not also enforced; broad rules set ingress posture, not a destination restriction. Read every advisory and verify the actual destination match.
+| The accept names `to <zone>` and… | Why it cannot be enforced | Write instead |
+|---|---|---|
+| `source` or `source-group` | the source takes the rule's one address end | keep one end: drop `source` (the whole `from` zone toward the zone's subnets), or drop `to` (that source toward every zone) |
+| the zone has no static address (DHCP, PPPoE, none) | there is no subnet to match | `destination`/`destination-group`, or drop `to` and add a drop rule for the same port per subnet that must stay closed (below) |
+| no `proto` (a broad accept) | it sets the `from` zone's default, which applies toward every zone | drop `to`, or give the rule a proto and port |
+| `source-mac-group` (also `destination`) | a device verdict has no destination | remove them |
+
+To let a DMZ reach the Internet on a port but not the LAN, admit toward every zone and close the LAN by destination — the more specific destination wins:
+
+```text
+set firewall rule dmz-web from dmz
+set firewall rule dmz-web proto tcp
+set firewall rule dmz-web port 8080
+set firewall rule dmz-web action accept
+set firewall rule dmz-not-lan from dmz
+set firewall rule dmz-not-lan destination 10.240.10.0/24
+set firewall rule dmz-not-lan proto tcp
+set firewall rule dmz-not-lan port 8080
+set firewall rule dmz-not-lan action drop
+```
+
+<details><summary>When a <code>to</code> zone is narrower than it reads</summary>
+
+`to <zone>` on a statically addressed zone matches that zone's own segments. On a static uplink (`to wan` with a /29 and a default route) that is the transit segment, not the Internet behind it: an accept then admits less than meant, never more, so it stays valid and `config check` names the prefixes it really matches. Use `destination`, or no `to`, for routed networks. A drop/reject toward a non-local zone would miss those networks, so admission refuses every new or changed one at commit. A deny that binds `source`, or names a zone without a static address, applies toward every zone, wider than written; that stays a warning.
 
 </details>
 
-> **Warning:** a zone label is not an egress ACL. Admission refuses new or changed unsafe destination-zone deny rules, but this does not retroactively make unchanged legacy policy safe, and accept-rule advisories stay nonfatal. Use explicit destination matches for management isolation.
+> **Warning:** a zone label is not an egress ACL. Use explicit destination matches for management isolation.
 
 ### Rate limits
 
