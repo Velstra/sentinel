@@ -6,9 +6,12 @@
 # the shipped command line keeps the kernel's own line off the console, so
 # the gate proves Secure Boot by the vars it boots under plus this refusal.
 #
-# A copy of the exact disk has its first-boot UKI's Authenticode signature
-# removed; everything else, the vars included, is what the gate boots. The
-# firmware must stop it before any kernel output. Run once per package job.
+# A copy of the exact disk has the Authenticode signature of EVERY UKI in
+# its ESP (/EFI/Linux, the A and any B entry) removed, so systemd-boot has no
+# signed entry to fall back to; the signed boot loader and everything else,
+# the vars included, are what the gate boots. The firmware must refuse it
+# with a printed refusal (silence or a hang is not a pass) and no kernel may
+# start. Run once per package job.
 { pkgs, self, signedImage, expectedSha256, pkCert, kekCert, dbCert }:
 let
   lib = pkgs.lib;
@@ -79,6 +82,7 @@ pkgs.testers.runNixOSTest {
     output.mkdir(parents=True, exist_ok=True)
     sfdisk = "${pkgs.util-linux}/bin/sfdisk"
     mcopy = "${pkgs.mtools}/bin/mcopy"
+    mdir = "${pkgs.mtools}/bin/mdir"
     sbattach = "${pkgs.sbsigntool}/bin/sbattach"
     sbverify = "${pkgs.sbsigntool}/bin/sbverify"
     report = {"scope": "unsigned first-boot UKI of the exact signed Community disk under the release vars",
@@ -95,13 +99,22 @@ pkgs.testers.runNixOSTest {
                    if p.get("name") == "esp" and p.get("type", "").lower() == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"]
             assert len(esp) == 1, esp
             image = f"{disk}@@{esp[0]['start'] * table.get('sectorsize', 512)}"
-            uki = Path(scratch, "uki.efi")
-            subprocess.run([mcopy, "-i", image, "::/EFI/Linux/sentinel-a+3.efi", str(uki)], check=True)
-            subprocess.run([sbverify, "--cert", "${publicDb}", str(uki)], check=True)
-            subprocess.run([sbattach, "--remove", str(uki)], check=True)
-            assert subprocess.run([sbverify, "--cert", "${publicDb}", str(uki)]).returncode != 0, "signature still present"
-            subprocess.run([mcopy, "-o", "-i", image, str(uki), "::/EFI/Linux/sentinel-a+3.efi"], check=True)
-            report["unsigned_uki_sha256"] = hash_file(uki)
+            listing = subprocess.check_output([mdir, "-b", "-i", image, "::/EFI/Linux/"], text=True)
+            ukis = sorted(line.strip().rsplit("/", 1)[-1] for line in listing.splitlines()
+                          if line.strip().lower().endswith(".efi"))
+            assert ukis, ("no UKI in the ESP", listing)
+            stripped = {}
+            for name in ukis:
+                uki = Path(scratch, name)
+                subprocess.run([mcopy, "-i", image, f"::/EFI/Linux/{name}", str(uki)], check=True)
+                subprocess.run([sbverify, "--cert", "${publicDb}", str(uki)], check=True)
+                subprocess.run([sbattach, "--remove", str(uki)], check=True)
+                assert subprocess.run([sbverify, "--cert", "${publicDb}", str(uki)]).returncode != 0, ("signature still present", name)
+                subprocess.run([mcopy, "-o", "-i", image, str(uki), f"::/EFI/Linux/{name}"], check=True)
+                stripped[name] = hash_file(uki)
+            report["unsigned_ukis"] = stripped
+            report["unsigned_uki_sha256"] = stripped.get("sentinel-a+3.efi")
+            assert report["unsigned_uki_sha256"], ("the first-boot UKI is missing", ukis)
             os.environ["NIX_DISK_IMAGE"] = str(disk)
             os.environ["NIX_EFI_VARS"] = str(Path(scratch, "firmware-vars.fd"))
             machine.shell_path.unlink(missing_ok=True)
