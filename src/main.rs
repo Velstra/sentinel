@@ -50,6 +50,7 @@ mod installer_tui;
 mod ipsec;
 mod ipsec_guards;
 mod journal;
+mod link_names;
 mod lockout;
 mod lookup;
 mod metrics;
@@ -1464,6 +1465,9 @@ fn apply_boot(
             agent_contract::check_rendered(&rendered, &[candidate]).map(drop)
         },
     )?;
+    // `hw-id` names first: everything below (the agent's uplink, presence
+    // warnings, the rendered units networkd matches by name) reads them.
+    link_names::apply_at_boot(&selected);
     let appliance = resolve(&selected);
 
     // Compile BOTH configs before writing either, so a compile error can't leave
