@@ -1,5 +1,6 @@
 """Host-side boot-gate contracts; these tests do not boot or certify an image."""
 import ast
+import base64
 import hashlib
 from pathlib import Path
 import re
@@ -14,9 +15,10 @@ SCRIPT = textwrap.dedent(NIX.split("  testScript = { nodes, ... }: ''\n", 1)[1].
 # Nix interpolation is confined to Python string constants. Parsing the whole
 # rendered shape catches syntax errors while tests execute the exact helpers.
 TREE = ast.parse(re.sub(r"\$\{[^}]+\}", "NIX_VALUE", SCRIPT))
-HELPERS = {"hash_file", "require_digest", "entry_names", "require_entry", "record_marker", "require_markers"}
+HELPERS = {"hash_file", "require_digest", "entry_names", "require_entry", "record_marker", "require_markers",
+           "certificate_hex", "require_secure_boot_vars"}
 FUNCTIONS = ast.Module(body=[node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name in HELPERS], type_ignores=[])
-ENV = {"Path": Path, "hashlib": hashlib, "re": re}
+ENV = {"Path": Path, "hashlib": hashlib, "re": re, "base64": base64}
 exec(compile(FUNCTIONS, str(SOURCE), "exec"), ENV)
 
 
@@ -54,7 +56,7 @@ class ReleaseImageBootContracts(unittest.TestCase):
                 ENV["require_entry"](entries, True)
 
     def milestones(self, blessed=True):
-        lines = ["EFI stub: UEFI Secure Boot is enabled", "sentinel-fw login:",
+        lines = ["sentinel-fw login:",
                  "Reached target Multi-User System",
                  "boot health: saved config, services, links and XDP are ready"]
         if blessed:
@@ -66,7 +68,7 @@ class ReleaseImageBootContracts(unittest.TestCase):
 
     def test_first_boot_requires_health_and_bless_not_just_login(self):
         observed = self.milestones()
-        self.assertEqual(len(ENV["require_markers"](observed, True)), 5)
+        self.assertEqual(len(ENV["require_markers"](observed, True)), 4)
         for missing in observed:
             reduced = {name: value for name, value in observed.items() if name != missing}
             with self.subTest(missing=missing), self.assertRaisesRegex(AssertionError, "missing boot"):
@@ -75,7 +77,7 @@ class ReleaseImageBootContracts(unittest.TestCase):
     def test_permanent_second_boot_does_not_schedule_another_assessment(self):
         observed = self.milestones(False)
         del observed["product-health"]
-        self.assertEqual(len(ENV["require_markers"](observed, False)), 3)
+        self.assertEqual(len(ENV["require_markers"](observed, False)), 2)
         del observed["multi-user"]
         with self.assertRaisesRegex(AssertionError, "missing boot"):
             ENV["require_markers"](observed, False)
@@ -92,16 +94,48 @@ class ReleaseImageBootContracts(unittest.TestCase):
         with self.assertRaises(AssertionError):
             ENV["require_markers"](observed, True)
 
-    def test_secure_boot_must_precede_health(self):
+    def test_a_stub_secure_boot_line_when_printed_must_precede_health(self):
+        # Linux <= 6.12 prints it; 6.18's stub no longer does (efi_loglevel
+        # NOTICE), so it is optional, but never after the system started.
         observed = self.milestones()
-        observed["secure-boot"] = 9
+        observed["efi-stub"] = 9
         with self.assertRaises(AssertionError):
             ENV["require_markers"](observed, True)
+        observed["efi-stub"] = 0
+        self.assertEqual(len(ENV["require_markers"](observed, True)), 4)
+
+    def test_a_disabled_secure_boot_line_fails_the_boot(self):
+        with self.assertRaisesRegex(AssertionError, "Secure Boot is disabled"):
+            ENV["record_marker"]("EFI stub: UEFI Secure Boot is disabled", {}, 1)
 
     def test_unexpected_reboot_is_not_combined_into_one_success(self):
-        observed = self.milestones()
-        with self.assertRaisesRegex(AssertionError, "unexpected reboot"):
-            ENV["record_marker"]("EFI stub: UEFI Secure Boot is enabled", observed, 5)
+        for line in ("EFI stub: UEFI Secure Boot is enabled", "[  OK  ] Reached target Multi-User System."):
+            observed = self.milestones()
+            observed.setdefault("efi-stub", 0)
+            with self.subTest(line=line), self.assertRaisesRegex(AssertionError, "unexpected reboot"):
+                ENV["record_marker"](line, observed, 5)
+
+    # The firmware variable store the gate boots under, as virt-fw-vars
+    # --output-json renders it: an EFI_SIGNATURE_LIST holding each DER cert.
+    PEM = {name: "-----BEGIN CERTIFICATE-----\n" + base64.b64encode(der).decode() + "\n-----END CERTIFICATE-----\n"
+           for name, der in (("PK", b"pk-der-bytes"), ("KEK", b"kek-der-bytes"), ("db", b"db-der-bytes"))}
+
+    def vars_document(self, **override):
+        lists = {name: "a159c0a5" + "00" * 20 + ENV["certificate_hex"](pem) for name, pem in self.PEM.items()}
+        variables = {"SecureBootEnable": "01", "CustomMode": "00", **lists, **override}
+        return {"version": 2, "variables": [{"name": n, "guid": "g", "attr": 7, "data": d}
+                                             for n, d in variables.items() if d is not None]}
+
+    def test_boot_vars_must_hold_the_release_certificates_in_user_mode(self):
+        result = ENV["require_secure_boot_vars"](self.vars_document(), self.PEM)
+        self.assertEqual(result, {"SecureBootEnable": True, "CustomMode": False, "PK": True, "KEK": True, "db": True})
+
+    def test_boot_vars_refuse_every_way_secure_boot_could_be_off(self):
+        other = ENV["certificate_hex"](self.PEM["PK"]).replace("706b", "7878")
+        for override in ({"SecureBootEnable": "00"}, {"SecureBootEnable": None}, {"CustomMode": "01"},
+                         {"PK": None}, {"PK": "a159c0a5" + other}, {"db": None}, {"KEK": "a159c0a5"}):
+            with self.subTest(override=override), self.assertRaises(AssertionError):
+                ENV["require_secure_boot_vars"](self.vars_document(**override), self.PEM)
 
     def test_ansi_and_repeated_getty_prompts_are_handled(self):
         observed = {}
@@ -143,7 +177,7 @@ class ReleaseImageBootContracts(unittest.TestCase):
                 observed = {}
                 for number, line in enumerate(lines, 1):
                     ENV["record_marker"](line, observed, number)
-                self.assertEqual(len(ENV["require_markers"](observed, require_bless)), 5 if require_bless else 3)
+                self.assertEqual(len(ENV["require_markers"](observed, require_bless)), 4 if require_bless else 2)
                 self.assertLess(observed["multi-user"], observed["login-prompt"])
 
     def test_issue_line_counts_only_when_agetty_expanded_it_for_ttyS0(self):
@@ -157,15 +191,16 @@ class ReleaseImageBootContracts(unittest.TestCase):
                 ENV["record_marker"](line, observed, 1)
                 self.assertNotIn("login-prompt", observed)
 
-    def test_login_prompt_must_follow_secure_boot(self):
+    def test_login_prompt_must_follow_the_stub_line_when_printed(self):
         observed = self.milestones()
+        observed["efi-stub"] = 1
         observed["login-prompt"] = 0
         with self.assertRaises(AssertionError):
             ENV["require_markers"](observed, True)
 
     def test_other_hostname_and_failure_logs_are_not_health_success(self):
         observed = {}
-        for line in ("another-node login:", "EFI stub: UEFI Secure Boot is disabled"):
+        for line in ("another-node login:", "EFI stub: UEFI Secure Boot is unknown"):
             ENV["record_marker"](line, observed, 1)
         self.assertEqual(observed, {})
 
@@ -178,6 +213,9 @@ class ReleaseImageBootContracts(unittest.TestCase):
         self.assertIn('report["source_sha256_before"] = require_digest(source, expected)', SCRIPT)
         self.assertIn('report["source_sha256_after"] = require_digest(source, expected)', SCRIPT)
         self.assertIn('os.environ["NIX_EFI_VARS"]', SCRIPT)
+        # Every boot is followed by a read of the vars it booted under.
+        self.assertIn("require_secure_boot_vars(json.loads(", SCRIPT)
+        self.assertIn("vars_path", SCRIPT)
         for forbidden in ("machine.succeed", "machine.execute", "machine.send_chars", "peer.send", "machine.shutdown"):
             self.assertNotIn(forbidden, SCRIPT)
 

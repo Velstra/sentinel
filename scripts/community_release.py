@@ -64,7 +64,7 @@ STALL_SECONDS = 30 * 60
 STALL_RETRIES = 1
 # The long release builds, watched like the checks, as image-evidence.json
 # records them.
-BUILD_STAGES = ("image-build", "installer-iso", "boot-gate")
+BUILD_STAGES = ("image-build", "installer-iso", "boot-gate", "boot-refusal")
 
 # Where the regression checks run. `github` keeps them on GitHub's runners;
 # a label of this form selects self-hosted ephemeral runners for them, and
@@ -453,15 +453,39 @@ def package(args):
                        ("expected_sha256", "source_sha256_before", "source_sha256_after"))):
             raise ValueError("exact-disk boot evidence is incomplete or mismatched")
         shutil.copyfile(gate / "release-image-boot.json", args.output / "release-image-boot.json")
+        # The negative control, once per package job: the same disk with its
+        # first-boot UKI unsigned must not start under the vars the gate booted
+        # it under (nix/release-image-refusal.nix). Linux 6.18's stub no longer
+        # prints that Secure Boot is on, so the gate proves it this way.
+        refusal_dir, refusal_stalls = build(SELF + '''pkgs = self.nixosConfigurations.appliance.pkgs;
+          test = import (self.outPath + "/nix/release-image-refusal.nix") {
+            inherit self pkgs; signedImage = builtins.storePath (builtins.getEnv "SENTINEL_SIGNED_IMAGE");
+            expectedSha256 = builtins.getEnv "SENTINEL_RAW_SHA256";
+            pkCert = builtins.toPath (builtins.getEnv "SENTINEL_PK_CERT");
+            kekCert = builtins.toPath (builtins.getEnv "SENTINEL_KEK_CERT");
+            dbCert = builtins.toPath (builtins.getEnv "SENTINEL_DB_CERT");
+          }; in test.overrideTestDerivation (_: { SENTINEL_RELEASE_RUN =
+            builtins.getEnv "SENTINEL_RELEASE_RUN"; })''', "boot refusal",
+          SENTINEL_RELEASE_RUN=os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"],
+          SENTINEL_SIGNED_IMAGE=store, SENTINEL_RAW_SHA256=receipt["raw_sha256"],
+          SENTINEL_PK_CERT=str(identity / "PK.crt"), SENTINEL_KEK_CERT=str(identity / "KEK.crt"),
+          SENTINEL_DB_CERT=str(identity / "db.crt"))
+        refusal = json.loads((refusal_dir / "release-image-refusal.json").read_text())
+        require_refusal(refusal, receipt["raw_sha256"])
+        if digest(image) != receipt["raw_sha256"]:
+            raise ValueError("qualification mutated the original disk")
     shutil.copyfile(args.input / "signed.raw.zst", args.output / f"{prefix}.raw.zst")
     for name in ("PK", "KEK", "db"):
         shutil.copyfile(identity / f"{name}.crt", args.output / f"{name}.crt")
     document(args.output / "image-evidence.json", receipt | {
         "boot_test_output": str(gate), "tested_at": int(time.time()),
         "disk_secure_boot": True, "installer_secure_boot": False,
+        "secure_boot_refusal": {k: refusal[k] for k in
+                                ("refused", "refusal", "expected_sha256", "source_sha256_after", "unsigned_uki_sha256")},
         "qcow2_byte_equivalent": True, "iso_embedded_raw_verified": True,
         "stall_retries": {"image-build": stall_retries({"stall_retries": receipt.get("build_stall_retries", 0)}),
-                          "installer-iso": iso_stalls, "boot-gate": gate_stalls},
+                          "installer-iso": iso_stalls, "boot-gate": gate_stalls,
+                          "boot-refusal": refusal_stalls},
         "scope": "exact-disk-secure-boot-and-blessing; source-regressions-are-separate"})
     (args.output / "INSTALL.txt").write_text(
         "Verify SHA256SUMS.gpg with the independently obtained release key, then SHA256SUMS.\n"
@@ -498,6 +522,16 @@ def verify_bundle(directory):
     validate_bundle(directory)
 
 
+def require_refusal(refusal, raw_sha256):
+    """The negative control's record: the unsigned copy of this exact disk
+    was refused by the firmware."""
+    if (not isinstance(refusal, dict) or refusal.get("refused") is not True
+            or not isinstance(refusal.get("refusal"), str) or not refusal["refusal"].strip()
+            or refusal.get("expected_sha256") != raw_sha256 or refusal.get("source_sha256_after") != raw_sha256):
+        raise ValueError("no Secure Boot refusal of an unsigned UKI on this disk")
+    return refusal
+
+
 def validate_bundle(directory):
     """Check unsigned content/evidence before the attestation key is loaded."""
     paths = files(directory)
@@ -516,6 +550,7 @@ def validate_bundle(directory):
             or evidence.get("qcow2_byte_equivalent") is not True or evidence.get("iso_embedded_raw_verified") is not True
             or digest(directory / f"{prefix}.raw.zst") != evidence.get("compressed_sha256")):
         raise ValueError("incomplete image/format verification")
+    require_refusal(evidence.get("secure_boot_refusal"), evidence.get("raw_sha256"))
     build_stalls(evidence)
     boot = json.loads((directory / "release-image-boot.json").read_text())
     if (boot.get("complete") is not True or len(boot.get("boots", [])) != 2

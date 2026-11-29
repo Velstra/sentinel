@@ -74,7 +74,8 @@ def stall_statement(directory):
 
 
 # How the release body names each long release build.
-BUILD_NAMES = {"image-build": "image build", "installer-iso": "installer ISO", "boot-gate": "boot gate"}
+BUILD_NAMES = {"image-build": "image build", "installer-iso": "installer ISO", "boot-gate": "boot gate",
+               "boot-refusal": "boot refusal"}
 
 
 def build_stall_statement(directory):

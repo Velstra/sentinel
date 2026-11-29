@@ -458,8 +458,8 @@ class StallWatchdogTests(unittest.TestCase):
         for bad in (2, -1, True, "1", None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 release.stall_retries({"stall_retries": bad})
-        self.assertEqual(release.BUILD_STAGES, ("image-build", "installer-iso", "boot-gate"))
-        good = {"image-build": 0, "installer-iso": 1, "boot-gate": 0}
+        self.assertEqual(release.BUILD_STAGES, ("image-build", "installer-iso", "boot-gate", "boot-refusal"))
+        good = {"image-build": 0, "installer-iso": 1, "boot-gate": 0, "boot-refusal": 0}
         self.assertEqual(release.build_stalls({"stall_retries": good}), good)
         for bad in (None, {}, {"image-build": 0}, good | {"boot-gate": 2}, good | {"boot-gate": True},
                     good | {"sign": 0}, [0, 1, 0]):
@@ -1157,7 +1157,9 @@ class RealSignatureTests(unittest.TestCase):
                     "raw_sha256": "b" * 64, "compressed_sha256": release.digest(bundle / f"{prefix}.raw.zst"),
                     "disk_secure_boot": True, "installer_secure_boot": False,
                     "qcow2_byte_equivalent": True, "iso_embedded_raw_verified": True,
-                    "stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 1}})
+                    "secure_boot_refusal": {"refused": True, "refusal": "Access Denied",
+                                            "expected_sha256": "b" * 64, "source_sha256_after": "b" * 64},
+                    "stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 1, "boot-refusal": 0}})
                 release.document(bundle / "release-image-boot.json", {
                     "complete": True, "boots": [{"number": 1}, {"number": 2}],
                     "expected_sha256": "b" * 64, "source_sha256_before": "b" * 64, "source_sha256_after": "b" * 64,
@@ -1174,6 +1176,22 @@ class RealSignatureTests(unittest.TestCase):
                     with patch.dict(os.environ, {"RELEASE_REGRESSION_RUNNER": "velstra-rel-a1b2c3d4"}), \
                             self.assertRaisesRegex(ValueError, "runner"):
                         release.validate_bundle(bundle)
+                    # The disk must have been refused unsigned under the vars it booted under.
+                    good = json.loads((bundle / "image-evidence.json").read_text())
+                    for refusal in (None, {"refused": False, "refusal": "x", "expected_sha256": "b" * 64,
+                                           "source_sha256_after": "b" * 64},
+                                    {"refused": True, "refusal": "", "expected_sha256": "b" * 64,
+                                     "source_sha256_after": "b" * 64},
+                                    {"refused": True, "refusal": "x", "expected_sha256": "c" * 64,
+                                     "source_sha256_after": "b" * 64}):
+                        bad = dict(good)
+                        bad.pop("secure_boot_refusal")
+                        if refusal is not None:
+                            bad["secure_boot_refusal"] = refusal
+                        (bundle / "image-evidence.json").write_text(json.dumps(bad))
+                        with self.subTest(refusal=refusal), self.assertRaisesRegex(ValueError, "refusal"):
+                            release.validate_bundle(bundle)
+                    (bundle / "image-evidence.json").write_text(json.dumps(good))
                     rerun = {"first_failure": "x", "first_job": "y", "failed_in": 1, "attempts": [2], "runs": 1}
                     with patch.object(attempts, "current", return_value={
                             "attempt": 2, "checks": {"image-closure": rerun}, "jobs": {}, "runs": {},
@@ -1293,12 +1311,12 @@ class PublicationContracts(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, directory)
         self.assertEqual(publisher.build_stall_statement(directory), "")
         (directory / "image-evidence.json").write_text(json.dumps(
-            {"stall_retries": {"image-build": 1, "installer-iso": 0, "boot-gate": 1}}))
+            {"stall_retries": {"image-build": 1, "installer-iso": 0, "boot-gate": 1, "boot-refusal": 1}}))
         self.assertEqual(publisher.build_stall_statement(directory),
                          "Release builds retried once after a stalled build (no output for 30 min; "
-                         "a failing build is never retried): image build, boot gate.")
+                         "a failing build is never retried): image build, boot gate, boot refusal.")
         (directory / "image-evidence.json").write_text(json.dumps(
-            {"stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 0}}))
+            {"stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 0, "boot-refusal": 0}}))
         self.assertEqual(publisher.build_stall_statement(directory), "")
 
     def test_release_body_names_checks_retried_after_a_stall(self):
