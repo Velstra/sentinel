@@ -1978,6 +1978,35 @@
         legacy-hash-login = import ./nix/legacy-hash-login-test.nix { inherit pkgs self; };
         image-first-boot = import ./nix/image-first-boot-test.nix { inherit pkgs self; seedImage = seedImage; };
         image-first-boot-mke2fs = import ./nix/image-first-boot-test.nix { inherit pkgs self; seeding = "mke2fs"; };
+        # Regression VM tests that existed under nix/ but no check imported, so
+        # neither CI nor a release ever ran them (1.0.1 inert-test audit).
+        # Stale or superseded ones are quarantined, with the reason, in
+        # scripts/check_test_registry.py, which test-registry runs.
+        api-management-bind = import ./nix/api-management-bind-test.nix { inherit pkgs self; };
+        management-ingress = import ./nix/management-ingress-test.nix { inherit pkgs self; };
+        ssh-listen-boot = import ./nix/ssh-listen-boot-test.nix { inherit pkgs self; };
+        radius-interop = import ./nix/radius-interop-test.nix { inherit pkgs self; };
+        commit-confirm = import ./nix/commit-confirm-test.nix { inherit pkgs self; };
+        confirm-boot-journal = import ./nix/confirm-boot-journal-test.nix { inherit pkgs self; };
+        confirm-boot-late = import ./nix/confirm-boot-late-test.nix { inherit pkgs self; };
+        confirm-crash = import ./nix/confirm-crash-test.nix { inherit pkgs self; };
+        confirm-diagnostics = import ./nix/confirm-diagnostics-test.nix { inherit pkgs self; };
+        confirm-failed-recovery = import ./nix/confirm-failed-recovery-test.nix { inherit pkgs self; };
+        confirm-refresh = import ./nix/confirm-refresh-test.nix { inherit pkgs self; };
+        confirm-special-entrypoints = import ./nix/confirm-special-entrypoints-test.nix { inherit pkgs self; };
+        ha-rejoin = import ./nix/ha-rejoin-test.nix { inherit pkgs self; };
+        nat-admission-collision = import ./nix/nat-admission-collision-test.nix { inherit pkgs self; };
+        # Isolated kernel fragment primitives: no product NAT, policy or HA.
+        fragment-handoff = import ./nix/fragment-handoff-test.nix { inherit pkgs; };
+        fragment-reassembly = import ./nix/fragment-reassembly-test.nix { inherit pkgs; };
+        fragment-reassembly-tcx = import ./nix/fragment-reassembly-tcx-test.nix { inherit pkgs; };
+        # Every test definition is reached by a gate.
+        test-registry = pkgs.runCommand "sentinel-test-registry" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          cp -r ${./.} source && chmod -R u+w source && cd source
+          python3 -B -m unittest discover -s tests -p 'test_check_test_registry.py' -v
+          python3 -B scripts/check_test_registry.py
+          touch "$out"
+        '';
         # IMG-06: no compiler, binutils, kernel headers or -dev output may ship.
         image-closure = pkgs.runCommand "sentinel-image-closure" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           # The one reviewed exception: every NixOS setuid wrapper (sudo, su,
@@ -2249,6 +2278,23 @@
         console-ux = self.checks.${system}.console.overrideAttrs (_: {
           name = "sentinel-console-ux";
           CONSOLE_TEST_FILE = "ux.test.mjs";
+        });
+        # The rest of the README's complete browser set, which no check ran.
+        console-layout = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-layout";
+          CONSOLE_TEST_FILE = "layout.test.mjs";
+        });
+        console-react = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-react";
+          CONSOLE_TEST_FILE = "react.test.mjs";
+        });
+        console-health = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-health";
+          CONSOLE_TEST_FILE = "health.test.mjs";
+        });
+        console-ha-mode = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-ha-mode";
+          CONSOLE_TEST_FILE = "ha-mode.test.mjs";
         });
 
         # The seam between this repository and the data plane's.
