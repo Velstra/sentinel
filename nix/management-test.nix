@@ -142,6 +142,29 @@ pkgs.testers.runNixOSTest {
         assert fw.succeed("cat " + config) == baseline
         fw.succeed("hostname | grep -x fw")
 
+    with subtest("an idle box starts no recovery unit"):
+        # The recovery watcher is started by the transaction journal, not by
+        # a one-second timer (audit 2026-11-27 §5.1: 86,400 starts a day).
+        fw.succeed("test ! -f " + pending)
+        fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=30)
+        before = fw.succeed("systemctl show -P InvocationID sentinel-apply-recovery.service").strip()
+        time.sleep(10)
+        after = fw.succeed("systemctl show -P InvocationID sentinel-apply-recovery.service").strip()
+        assert before == after, "the recovery unit ran on an idle box"
+        fw.fail("systemctl list-timers --all --no-legend | grep -q sentinel-apply-recovery")
+        # ...and the watch that starts it is armed.
+        fw.succeed("systemctl is-active sentinel-apply-recovery.path")
+
+    with subtest("recovery survives a killed recovery watcher"):
+        request("config/document", candidate("watcher-dies"))
+        fw.succeed("hostname | grep -x watcher-dies")
+        fw.succeed("systemctl is-active sentinel-apply-recovery.service")
+        fw.succeed("systemctl kill --signal=KILL sentinel-apply-recovery.service")
+        fw.wait_until_succeeds("test ! -f " + pending, timeout=40)
+        assert fw.succeed("cat " + config) == baseline
+        fw.succeed("hostname | grep -x fw")
+        fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=30)
+
     with subtest("confirmation is explicit and survives the expiry window"):
         result = request("config/document", candidate("confirmed"))
         request("config/confirm", dict(id=result["pending"]["id"]))

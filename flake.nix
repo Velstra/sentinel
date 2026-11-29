@@ -956,25 +956,46 @@
           # through the same path a CLI `commit` uses; binds localhost only (widen
           # via ExecStart's `--listen`). The bearer token is minted 0600 into the
           # persistent state dir on first start.
-          systemd.timers.sentinel-apply-recovery = {
-            wantedBy = [ "timers.target" ];
-            timerConfig = { OnBootSec = "1s"; OnUnitInactiveSec = "1s"; AccuracySec = "100ms"; };
+          # Recovery of a management transaction (an API change awaiting its
+          # confirmation): once its deadline passes, the previous network comes
+          # back. Event-driven: writing or removing the transaction journal
+          # starts the watcher, which looks once a second while a transaction is
+          # open and exits when none is. It also runs once per boot, after
+          # sentinel-boot (which recovers a previous boot's journal itself), so
+          # a journal written before this path unit started is not missed. It
+          # used to be a one-second timer: 86,400 unit starts a day, idle.
+          systemd.paths.sentinel-apply-recovery = {
+            wantedBy = [ "paths.target" ];
+            unitConfig.RequiresMountsFor = [ "/var/lib/sentinel" ];
+            pathConfig = {
+              PathChanged = "/var/lib/sentinel/.appliance.toml.pending.json";
+              Unit = "sentinel-apply-recovery.service";
+              # A burst of journal writes must never put the watch into a
+              # failed state: that would silently disarm every later rollback.
+              TriggerLimitIntervalSec = 0;
+            };
           };
           systemd.services.sentinel-apply-recovery = {
             description = "Recover expired Sentinel management transactions";
+            wantedBy = [ "multi-user.target" ];
             after = [ "sentinel-boot.service" ];
             unitConfig.StartLimitIntervalSec = 0;
-            # The timer fires every second, but the unit fails exactly once: when
-            # recovery gives up after its bounded retries (an attempt on the way
-            # logs and succeeds). That one failure is an incident nothing else
-            # announces — writes stay blocked until an administrator accepts the
-            # live network — so it alerts statically rather than through the
+            # The unit fails exactly once: when recovery gives up after its
+            # bounded retries (an attempt on the way logs and the watch goes
+            # on). That one failure is an incident nothing else announces —
+            # writes stay blocked until an administrator accepts the live
+            # network — so it alerts statically rather than through the
             # config-driven drop-ins; with no `[services.alerts]` the handler is
             # a no-op.
             onFailure = [ "sentinel-alert@%n.service" ];
             serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${sentinel}/bin/sentinel apply-recovery --config /var/lib/sentinel/appliance.toml";
+              Type = "exec";
+              ExecStart = "${sentinel}/bin/sentinel apply-recovery --watch --config /var/lib/sentinel/appliance.toml";
+              # A watcher killed mid-transaction (OOM, a stray signal) must come
+              # back before the deadline it was watching. A clean failure — the
+              # give-up above — is not restarted, so it alerts once.
+              Restart = "on-abnormal";
+              RestartSec = "1s";
             };
           };
           systemd.services.sentinel-api = {
@@ -983,7 +1004,7 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            requires = [ "sentinel-boot.service" "sentinel-apply-recovery.timer" ];
+            requires = [ "sentinel-boot.service" "sentinel-apply-recovery.path" ];
             # The listen address defaults to localhost, but HA config sync
             # (roadmap C21) widens it to receive pushes: `apply_configsync` writes
             # /run/sentinel/api.env with SENTINEL_API_LISTEN=0.0.0.0:8080 and

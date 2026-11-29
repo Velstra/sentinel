@@ -605,6 +605,10 @@ enum Command {
     ApplyRecovery {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
+        /// Keep looking once a second while a transaction is open; exit when
+        /// none is (the path-activated service).
+        #[arg(long)]
+        watch: bool,
     },
     /// Revert a provisional management revision or the running CLI configuration.
     ConfirmRollback {
@@ -977,7 +981,11 @@ async fn main() -> Result<()> {
             safe_apply::apply_pending(&config, &id, &live_apply(true))
         }
         Command::BootVerify { config } => boot_fallback::verify(&config, &live_apply(true)),
-        Command::ApplyRecovery { config } => {
+        Command::ApplyRecovery {
+            config,
+            watch: true,
+        } => safe_apply::watch(&config, &live_apply(true)),
+        Command::ApplyRecovery { config, .. } => {
             match safe_apply::recover(&config, &live_apply(true), false, false) {
                 // One failed attempt on the way to the bound is logged, not a
                 // failed unit: the unit's OnFailure= alert is for giving up.
