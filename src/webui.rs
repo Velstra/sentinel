@@ -1034,7 +1034,7 @@ pub fn page() -> String {
     background: var(--surface-sunken);
     border-left: 3px solid var(--border-strong);
   }}
-  #write-boundary, #stack-sync-note {{ padding: var(--space-3) var(--space-4); margin: 0 0 var(--space-4); }}
+  #write-boundary, #stack-sync-note, #bootwarn {{ padding: var(--space-3) var(--space-4); margin: 0 0 var(--space-4); }}
   .ok {{ color: var(--status-up); }}
 
   dialog {{
@@ -1816,6 +1816,11 @@ pub fn page() -> String {
     <p class="note hidden" id="write-boundary" role="status"></p>
 
     <div id="view-dashboard">
+      <!-- Saved rules this version refuses, which the boot ran the way 1.0.0
+           enforced them (GET /api/v1/status boot_warnings). Outside the
+           collapsible details: the CLI says it in `show system` and the
+           `configure` banner, and the console's landing page says it too. -->
+      <div class="err hidden" id="bootwarn" role="alert"></div>
       <!-- What the box is, in numbers, before any chart. An operator opening a
            router console wants to know the size of the thing they are looking
            at -- how many links, how many routes, how many rules -- and a page
@@ -3281,20 +3286,42 @@ function dashboardDetailsVisible() {{
     document.visibilityState === "visible";
 }}
 
+// Saved rules the boot ran as the previous version enforced them (audit
+// 2026-11-27 P0-2): the same sentence `show system` prints, until a commit
+// that fixes them clears it. Anything but a list of strings shows nothing.
+let bootWarningsRead = false;
+function renderBootWarnings(warnings) {{
+  bootWarningsRead = true;
+  const bar = $("bootwarn");
+  const lines = Array.isArray(warnings) ? warnings.filter((w) => typeof w === "string" && w) : [];
+  bar.textContent = lines.length
+    ? "Saved firewall rules this version refuses; the boot ran them as the previous version did:\n" +
+      lines.map((w) => "- " + w).join("\n") +
+      "\nFix each rule and commit. Until then commit and save refuse them."
+    : "";
+  bar.className = "err" + (lines.length ? "" : " hidden");
+}}
+
 async function refreshDashboard() {{
   const details = document.querySelector(".dashboard-details");
   // This compatibility disclosure combines local account/status and several
   // independent show calls. Never label its local status as peer diagnostics;
   // selected-member measurements and health are owned by React above it.
   if (details) details.hidden = !!target;
+  const bootwarn = $("bootwarn");
   if (target) {{
+    // The warning is this box's; a selected member's status is not read here.
+    bootwarn.className = "err hidden";
     if (permission === "unknown") learnPermission();
     return;
   }}
   const detailed = dashboardDetailsVisible();
   // Collapsed, the one thing still worth asking is who is signed in (and the
-  // box's name for the rail), and only until the appliance has said.
-  if (!detailed && permission !== "unknown") return;
+  // box's name for the rail), and only until the appliance has said. The boot
+  // warnings are asked once per sign-in even so -- a password sign-in already
+  // knows the permission -- and again while one shows, until it is fixed.
+  if (!detailed && permission !== "unknown" && bootWarningsRead &&
+      bootwarn.classList.contains("hidden")) return;
   // Services first: a red unit explains every strange number below it.
   try {{
     const s = await (await api("/api/v1/status")).json();
@@ -3309,6 +3336,7 @@ async function refreshDashboard() {{
       permission = s.you.permission || "unknown";
       renderWho();
     }}
+    renderBootWarnings(s.boot_warnings);
     const out = $("services");
     out.textContent = "";
     for (const [name, state] of Object.entries(s.services || {{}})) {{
@@ -10607,6 +10635,7 @@ function signOut(message) {{
 }}
 
 function signedIn() {{
+  bootWarningsRead = false;
   renderWho();
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
