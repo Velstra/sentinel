@@ -608,6 +608,12 @@
         (r: { old = "${r.oldDependency}"; new = "${r.newDependency}"; })
         self.nixosConfigurations.sentinel-image.config.system.replaceDependencies.replacements));
       securityFloorTools = [ pkgs.python3 pkgs.binutils pkgs.zstd pkgs.cpio ];
+      # The installer ISO file the release publishes.
+      shippedIso =
+        let
+          iso = self.nixosConfigurations.sentinel-iso.config;
+        in
+        "${iso.system.build.isoImage}/iso/${iso.image.fileName}";
       securityFloorSetup = ''
         mkdir -p scripts
         cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
@@ -2083,18 +2089,43 @@
         # The installer ISO and its initrd run the image's patched set: no
         # replaced path, no package below its floor (1.0.0's shipped glibc
         # 2.42-103, Linux 6.18.63, krb5 1.22.2, SQLite 3.53.3, libcap 2.77).
+        # Read from the ISO file the release publishes: its squashfs store and
+        # the initrd its boot menu loads.
         iso-security-floor =
-          let
-            iso = self.nixosConfigurations.sentinel-iso.config;
-          in
-          pkgs.runCommand "sentinel-iso-security-floor" { nativeBuildInputs = securityFloorTools; } ''
+          pkgs.runCommand "sentinel-iso-security-floor" {
+            nativeBuildInputs = securityFloorTools ++ [ pkgs.xorriso pkgs.squashfsTools ];
+          } ''
             ${securityFloorSetup}
+            xorriso -osirrox on -indev ${shippedIso} -extract / iso >/dev/null 2>&1
+            unsquashfs -l -d "" iso/nix-store.squashfs \
+              | sed -n 's|^/\([0-9a-df-np-sv-z]\{32\}-[^/]*\)$|/nix/store/\1|p' | sort -u > iso.paths
+            test -s iso.paths
             python3 -B scripts/check_security_floor.py --partial \
-              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} \
-              ${pkgs.closureInfo { rootPaths = [ iso.system.build.toplevel ]; }}/store-paths
-            initrdStorePaths ${iso.system.build.initialRamdisk}/${iso.system.boot.loader.initrdFile} > iso-initrd.paths
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} iso.paths
+            initrd=$(sed -n 's|^[[:space:]]*initrd[[:space:]]*/\([^[:space:]]*\).*|\1|p' iso/EFI/BOOT/grub.cfg | head -1)
+            initrdStorePaths "iso/$initrd" > iso-initrd.paths
             python3 -B scripts/check_security_floor.py --partial \
               --floors ${./nix/security-floor.json} --replacements ${securityReplacements} iso-initrd.paths
+            touch $out
+          '';
+        # Boots the ISO file the release publishes (not nix/iso.nix imported
+        # into a test VM, as install-iso and the wizard checks do) up to the
+        # installer's root prompt, and checks that it runs the image's kernel
+        # from its own squashfs (nix/iso-boot-check.py; KVM only).
+        iso-boot =
+          let
+            imageKernel = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages.kernel;
+            isoKernel = self.nixosConfigurations.sentinel-iso.config.boot.kernelPackages.kernel;
+          in
+          assert lib.assertMsg (isoKernel.drvPath == imageKernel.drvPath)
+            "the installer ISO boots ${isoKernel.name}, the image ships ${imageKernel.name}";
+          pkgs.runCommand "sentinel-iso-boot" {
+            nativeBuildInputs = [ pkgs.python3 pkgs.xorriso pkgs.qemu_kvm ];
+            requiredSystemFeatures = [ "kvm" ];
+          } ''
+            mkdir iso
+            xorriso -osirrox on -indev ${shippedIso} -extract /boot iso/boot -extract /EFI iso/EFI
+            python3 -B ${./nix/iso-boot-check.py} iso ${shippedIso} ${imageKernel.modDirVersion}
             touch $out
           '';
         # PROV-01 seeding tool, end to end against real e2fsprogs.
