@@ -203,14 +203,15 @@ in pkgs.testers.runNixOSTest {
             capture(node,label,interface)
         nonce = secrets.token_hex(16)
         client.succeed("systemd-run --unit=qa-rejoin-client ${command} client --nonce "+nonce+" --seconds 180")
-        client.wait_until_succeeds("test -s /run/qa-ha-rejoin/stream.json",timeout=8)
+        client.wait_until_succeeds("test -s /run/qa-ha-rejoin/stream.json",timeout=30)
         time.sleep(5)
         secondary.wait_until_succeeds("sentinel show firewall flows | grep '10.2.0.10:41000' | grep -q '10.1.0.10:8443'",timeout=15)
         secondary.succeed("systemd-run --unit=qa-rejoin-observer --setenv=PATH=${observerPath} ${command} observe --reader ${reader} --seconds 180")
         # A role row alone does not prove that BPF/tool collection works.
         # Fail before crashing anything if the observer cannot collect a real
         # complete map record, or has already recorded a collection failure.
-        secondary.wait_until_succeeds(py('import json; rows=[json.loads(line) for line in open("/run/qa-ha-rejoin/observer.jsonl")]; assert any(r["kind"]=="maps" and r["nat"]["complete"] is True for r in rows) and not any(r["kind"]=="collection-error" for r in rows)'),timeout=8)
+        # Readiness, not a timing claim: a loaded builder took 8.4 s.
+        secondary.wait_until_succeeds(py('import json; rows=[json.loads(line) for line in open("/run/qa-ha-rejoin/observer.jsonl")]; assert any(r["kind"]=="maps" and r["nat"]["complete"] is True for r in rows) and not any(r["kind"]=="collection-error" for r in rows)'),timeout=30)
         set_phase("failover")
         failure_at = time.monotonic()
         primary.crash()

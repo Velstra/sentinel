@@ -16822,7 +16822,10 @@
               # A commit queued just as a worker exits, or a worker that ended
               # with a push queued, gets a new worker: SIGTERM is a clean exit
               # that Restart= does not undo; only the re-check starts it.
-              primary.succeed("kill -TERM $(systemctl show -P MainPID sentinel-configsync.service)")
+              # Never `kill $(MainPID)` unguarded: 0 would signal the shell's
+              # own process group, the test backdoor included.
+              worker = primary.wait_until_succeeds("p=$(systemctl show -P MainPID sentinel-configsync.service); test \"$p\" -gt 0 && echo $p", timeout=30).strip()
+              primary.succeed("kill -TERM " + worker)
               primary.wait_until_succeeds(
                   "test \"$(systemctl show -P InvocationID sentinel-configsync.service)\" != " + invocation
                   + " && systemctl is-active --quiet sentinel-configsync.service", timeout=20)
