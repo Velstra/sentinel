@@ -207,13 +207,22 @@ pkgs.testers.runNixOSTest {
             # once and deliberately retained across both cold boots.
             vars_path = Path(scratch, "firmware-vars.fd")
             os.environ["NIX_EFI_VARS"] = str(vars_path)
+            report["vars_fixture_sha256"] = hash_file("${vars}")
+
+            def vars_state(path, label):
+                document = Path(scratch, f"vars-{label}.json")
+                subprocess.run([virt_fw_vars, "-i", str(path), "--output-json", str(document)],
+                               check=True, stdout=subprocess.DEVNULL)
+                return require_secure_boot_vars(json.loads(document.read_text()), certificates)
+
             for number in (1, 2):
                 serial_log = output / f"boot-{number}.serial.log"
+                # Before each boot: the vars it is about to run under enforce.
+                # The driver copies the fixture on the first start and keeps
+                # the copy across both cold boots.
+                vars_state(vars_path if vars_path.exists() else Path("${vars}"), f"before-{number}")
                 milestones = boot_once(machine, require_bless=number == 1, log=serial_log)
-                vars_json = Path(scratch, f"vars-{number}.json")
-                subprocess.run([virt_fw_vars, "-i", str(vars_path), "--output-json", str(vars_json)],
-                               check=True, stdout=subprocess.DEVNULL)
-                secure_boot = require_secure_boot_vars(json.loads(vars_json.read_text()), certificates)
+                secure_boot = vars_state(vars_path, f"after-{number}")
                 subprocess.run([qemu_img, "convert", "-O", "raw", str(overlay), str(inspection)], check=True)
                 permanent = require_entry(entries(inspection), permanent=True)
                 boot_records.append({"number": number, "milestones": milestones, "secure_boot_vars": secure_boot,

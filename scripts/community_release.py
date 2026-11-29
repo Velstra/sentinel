@@ -472,6 +472,9 @@ def package(args):
           SENTINEL_DB_CERT=str(identity / "db.crt"))
         refusal = json.loads((refusal_dir / "release-image-refusal.json").read_text())
         require_refusal(refusal, receipt["raw_sha256"])
+        # The refusal is evidence about the gate's boots only under the same vars.
+        if refusal.get("vars_fixture_sha256") != boot.get("vars_fixture_sha256") or not boot.get("vars_fixture_sha256"):
+            raise ValueError("the refusal ran under other firmware vars than the boot gate")
         if digest(image) != receipt["raw_sha256"]:
             raise ValueError("qualification mutated the original disk")
     shutil.copyfile(args.input / "signed.raw.zst", args.output / f"{prefix}.raw.zst")

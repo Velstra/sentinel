@@ -216,6 +216,8 @@ class ReleaseImageBootContracts(unittest.TestCase):
         # Every boot is followed by a read of the vars it booted under.
         self.assertIn("require_secure_boot_vars(json.loads(", SCRIPT)
         self.assertIn("vars_path", SCRIPT)
+        # ...and a read of the vars it is about to boot under, before it starts.
+        self.assertLess(SCRIPT.index('vars_state(vars_path if vars_path.exists()'), SCRIPT.index("milestones = boot_once("))
         for forbidden in ("machine.succeed", "machine.execute", "machine.send_chars", "peer.send", "machine.shutdown"):
             self.assertNotIn(forbidden, SCRIPT)
 

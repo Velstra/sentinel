@@ -84,6 +84,7 @@ pkgs.testers.runNixOSTest {
     report = {"scope": "unsigned first-boot UKI of the exact signed Community disk under the release vars",
               "expected_sha256": expected, "refused": False}
     assert hash_file(source) == expected, "release image hash mismatch"
+    report["vars_fixture_sha256"] = hash_file("${vars}")
     try:
         with tempfile.TemporaryDirectory(prefix="release-image-refusal-", dir=os.getcwd()) as scratch:
             disk = Path(scratch, "unsigned.raw")
