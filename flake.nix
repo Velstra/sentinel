@@ -1981,6 +1981,9 @@
         # P0-1 (audit 2026-11-27): hw-id names on Q35/UEFI, 4 NICs, across a reboot.
         hwid-boot = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; };
         hwid-boot-kernel-names = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; naming = "kernel"; };
+        # Audit 2026-11-27 §2.3: first-boot import from a local NoCloud seed / config drive.
+        cidata-boot-nocloud = import ./nix/cidata-boot-test.nix { inherit pkgs self; medium = "nocloud"; };
+        cidata-boot-configdrive = import ./nix/cidata-boot-test.nix { inherit pkgs self; medium = "configdrive"; };
         # IMG-06: no compiler, binutils, kernel headers or -dev output may ship.
         image-closure = pkgs.runCommand "sentinel-image-closure" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           # The one reviewed exception: every NixOS setuid wrapper (sudo, su,
