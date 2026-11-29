@@ -11590,8 +11590,10 @@ mod tests {
             .split_once("async function refreshDashboard() {")
             .map(|(_, rest)| rest)
             .expect("refreshDashboard");
+        // Collapsed, only the first status read of a sign-in (who, and the
+        // boot warnings) and the reads while a boot warning shows pass.
         let gate = refresh
-            .find("if (!detailed && permission !== \"unknown\") return;")
+            .find("if (!detailed && permission !== \"unknown\" && bootWarningsRead &&\n      bootwarn.classList.contains(\"hidden\")) return;")
             .expect("refreshDashboard must return early while the details are hidden");
         let first_request = refresh.find("api(").expect("status request");
         assert!(
