@@ -171,7 +171,12 @@ pub fn exec_line(session: &mut Session, act: &Apply, ctx: &mut Vec<String>, line
         "set" => {
             let full = with_ctx(rest);
             let view: Vec<&str> = full.iter().map(String::as_str).collect();
-            session.set(&view)
+            let result = session.set(&view);
+            // A key or seed `generate` just minted: the one time it is shown.
+            for line in crate::session::take_generated() {
+                println!("{line}");
+            }
+            result
         }
         "delete" | "del" => {
             let full = with_ctx(rest);

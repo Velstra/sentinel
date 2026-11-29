@@ -2690,6 +2690,8 @@ async fn post_configure(
         if state.apply.enabled && body.lines().any(|line| line.trim() == "commit") {
             prefetch_configure_groups(&state, &body);
         }
+        // Nothing minted by an earlier request on this worker thread is ours.
+        let _ = session::take_generated();
         let _transaction = system::apply_lock().map_err(ApiError::internal)?;
         let _file = system::lock_config_at(&state.config_path.with_extension("configure.lock")).map_err(ApiError::internal)?;
         let mut candidate = if state.apply.enabled {
@@ -2722,6 +2724,10 @@ async fn post_configure(
                 return Err(ApiError::bad_request(anyhow!("line {} refused: {error:#}", index + 1)));
             }
         }
+        // A key or seed `generate` minted for this batch. Returned once, and
+        // only by the response that committed it: a validation run's values
+        // are never stored, so handing them out would hand out nothing.
+        let generated = session::take_generated();
         let appliance = match candidate.commit() {
             Ok(value) => value,
             Err(error) => return Err(ApiError::bad_request(error)),
@@ -2733,6 +2739,9 @@ async fn post_configure(
         let warnings = configuration_advisories(&appliance);
         let mut response = if commit { management_replace(&state, &caller, appliance)?.0 } else { json!({}) };
         response["ok"] = json!(true);
+        if commit && !generated.is_empty() {
+            response["generated"] = json!(generated);
+        }
         response["output"] = json!(if response.get("pending").is_some() { "commit ok; provisional application started; confirmation required" } else if commit { "commit ok; configuration applied and saved" } else { "validation ok; nothing applied" });
         Ok(Json(with_configuration_advisories(response, &warnings)))
     }).await.map_err(|e|ApiError::internal(anyhow!("configuration task: {e}")))?

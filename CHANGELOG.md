@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+### Security (audit 2026-11-27, API stream)
+
+- **Secrets survive a read-then-write.** `GET /api/v1/config` returns every
+  secret as `__redacted__`; `PUT /api/v1/config` stored that word as the new
+  secret. Every write door now reads the marker as "keep the secret that is
+  there" (list entries matched by name, address, server or public key), a
+  marker with no secret behind it is refused with its path, and no commit is
+  admitted while any secret reads as the marker — including one 1.0.0 already
+  saved: set that secret again before the next change (P0-5a).
+- **Accounts see no secrets.** Read-write accounts (local, RADIUS, TACACS+,
+  LDAP) were shown every secret except the machine credential — other
+  administrators' TOTP seeds and password hashes, VPN, AAA and routing keys —
+  in the configuration document, `show configuration` and the console. Every
+  account now reads every secret as `__redacted__`; only the machine
+  credential sees cleartext. Editing is unaffected (P0-5b).
+- **A generated secret is shown once.** A WireGuard pre-shared key or TOTP
+  seed made with `generate` is returned once, in the response of the commit
+  that made it (the console shows it with a "copy now" note; the CLI prints
+  it), and never again — no later read shows it. It is no longer printed into
+  the API's journal.
+- **LDAP sign-in race.** Concurrent LDAP sign-ins shared one bind-password
+  file, so a sign-in with a wrong password could bind with another sign-in's
+  correct one. Each bind now has its own exclusive 0600 file (P0-5c).
+- **IPS auto-block cannot be aimed at your own peers.** With `block-on-alert`
+  on, a forged alert source could blackhole the default gateway, a DNS
+  upstream, a BGP/HA peer or the box itself. Hosts the configuration names are
+  never blocked automatically, and at most 30 new blocks are taken a minute.
+  Blocking remains opt-in (§4.4).
+
+### Fixed
+
+- Feed and domain groups are fetched before the configuration lock is taken,
+  not while holding it: a slow publisher or name server no longer stalls every
+  other configuration transaction (§5.5).
+
 ## [1.0.0]
 
 The first release with a stable configuration language. The release date is

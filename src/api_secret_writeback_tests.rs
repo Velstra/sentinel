@@ -222,3 +222,67 @@ async fn the_configure_door_refuses_the_marker_as_a_value() {
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(!saved.contains(REDACTED), "{saved}");
 }
+
+/// A secret the appliance mints with `generate` has to be carried to the far
+/// end, and no later read shows it (P0-5b). So the committing response returns
+/// it exactly once; a validation-only run returns nothing, and neither the
+/// document nor a later answer carries it again.
+#[tokio::test]
+async fn a_generated_preshared_key_is_returned_once_by_the_commit_that_made_it() {
+    let (st, _, vera) = secret_state();
+    let app = router(st.clone());
+    let peer = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
+    let lines = format!(
+        "set vpn wireguard wg0 peer {peer} allowed-ips 10.8.0.3/32\n\
+         set vpn wireguard wg0 peer {peer} preshared-key generate\n"
+    );
+    let configure = |script: String| {
+        let app = app.clone();
+        let vera = vera.clone();
+        async move {
+            let resp = app
+                .oneshot(request_as("POST", "/api/v1/configure", &vera, script))
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = body_string(resp).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            serde_json::from_str::<Value>(&body).unwrap()
+        }
+    };
+
+    let checked = configure(lines.clone()).await;
+    assert!(
+        checked.get("generated").is_none_or(|g| g == &json!([])),
+        "a validation run handed out a key that was never stored: {checked}"
+    );
+
+    let committed = configure(format!("{lines}commit\n")).await;
+    let saved = Appliance::load(&st.config_path).unwrap();
+    let psk = saved
+        .vpn
+        .wireguard
+        .iter()
+        .flat_map(|w| &w.peers)
+        .find(|p| p.public_key == peer)
+        .and_then(|p| p.preshared_key.clone())
+        .expect("the generated key was stored");
+    let generated = committed["generated"].as_array().expect("returned");
+    let carrying: Vec<_> = generated
+        .iter()
+        .filter(|line| line.as_str().is_some_and(|l| l.contains(&psk)))
+        .collect();
+    assert_eq!(carrying.len(), 1, "{committed}");
+    assert!(
+        !committed["output"].as_str().unwrap_or("").contains(&psk),
+        "the key belongs in `generated`, not in the transcript"
+    );
+
+    let again = configure("set system hostname fixture\ncommit\n".into()).await;
+    assert!(!again.to_string().contains(&psk), "returned twice: {again}");
+    let (toml, _) = document_for(&app, &vera).await;
+    assert!(
+        !toml.contains(&psk),
+        "the document showed the generated key"
+    );
+}
