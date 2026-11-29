@@ -104,7 +104,7 @@ class GrowthGuards(unittest.TestCase):
 
     def test_wrong_selected_disk_and_nonfactory_layout_refused(self):
         for modify in [lambda x:x.update(device='/dev/sda'),lambda x:x.update(label='dos'),
-                       lambda x:x.update(sectorsize=4096),lambda x:x['partitions'].append(deepcopy(x['partitions'][-1])),
+                       lambda x:x.update(sectorsize=1024),lambda x:x.update(sectorsize='512'),lambda x:x['partitions'].append(deepcopy(x['partitions'][-1])),
                        lambda x:x['partitions'][5].update(name='someone-else'),
                        lambda x:x['partitions'][2].update(type=grow.GENERIC),
                        lambda x:x['partitions'][0].update(node='/dev/sda1'),
@@ -169,6 +169,76 @@ class GrowthGuards(unittest.TestCase):
         data['partitions'][2]['node'] = '/dev/vda3'
         with self.assertRaisesRegex(ValueError, 'foreign partition node'):
             grow.rebind_shadow_table(data,shadow,'/dev/vda')
+
+
+def fixture_4kn():
+    """The same factory layout written for 4096-byte logical sectors."""
+    table = fixture()
+    start = 256
+    for part in table['partitions']:
+        part.update(start=start, size=1024)
+        start += 1024
+    table.update(sectorsize=4096, lastlba=128*1024**2//4096-6)
+    return table
+
+
+class LogicalSectorSize(unittest.TestCase):
+    """GPT geometry is in the disk's logical sectors (sfdisk's `sectorsize`);
+    only the kernel's sysfs sizes are in 512-byte units."""
+
+    def test_backup_gpt_tail_follows_the_sector_size(self):
+        self.assertEqual(grow.gpt_tail(512), 33*512)
+        self.assertEqual(grow.gpt_tail(4096), 5*4096)
+
+    def test_a_4kn_factory_layout_plans_and_verifies_in_4096_byte_sectors(self):
+        table, disk_bytes = fixture_4kn(), 128*1024**2
+        layout = grow.validate_table(table, '/dev/vda', disk_bytes)
+        self.assertEqual(layout['sector'], 4096)
+        definitions = grow.definitions(layout)
+        self.assertIn('SizeMinBytes='+str(1024*4096)+'\n', definitions['06-existing.conf'])
+        plan = [{'partno':i,'label':p['name'],'uuid':p['uuid'],'offset':p['start']*4096,
+                 'old_size':p['size']*4096,'raw_size':p['size']*4096,'activity':'unchanged'}
+                for i,p in enumerate(table['partitions'])]
+        wanted = disk_bytes - table['partitions'][5]['start']*4096 - grow.gpt_tail(4096)
+        plan[-1].update(activity='resize', raw_size=wanted)
+        self.assertEqual(grow.validate_plan(layout, plan), wanted)
+        grow.validate_capacity(layout, wanted)
+        after = deepcopy(table)
+        after['partitions'][5]['size'] = wanted//4096
+        grow.validate_after(layout, after, wanted)
+        # 512-byte arithmetic would have put the data partition 3.5 MiB early.
+        plan[5]['offset'] = table['partitions'][5]['start']*512
+        with self.assertRaisesRegex(ValueError, 'move a partition'):
+            grow.validate_plan(layout, plan)
+        with self.assertRaisesRegex(ValueError, 'unaligned'):
+            grow.validate_after(layout, after, wanted - 512)
+
+    def test_a_full_4kn_disk_needs_no_partition_operation(self):
+        table, disk_bytes = fixture_4kn(), 128*1024**2
+        table['partitions'][5]['size'] = table['lastlba']+1-table['partitions'][5]['start']
+        layout = grow.validate_table(table, '/dev/vda', disk_bytes)
+        self.assertTrue(grow.capacity_already_covered(table, layout))
+
+    def test_only_a_planning_file_is_told_its_sector_size(self):
+        calls = []
+        commands = grow.Commands(SimpleNamespace(sfdisk='sfdisk', repart='repart'))
+        def run(tool, *args, **kwargs):
+            calls.append((tool, *args))
+            return '{"partitiontable": {}}' if tool == 'sfdisk' else '[]'
+        commands.run = run
+        commands.table('/dev/vda')
+        commands.table('/run/x/plan.raw', 512)
+        commands.repart('/run/x/plan.raw', Path('/run/x'), False, 512)
+        # The 512-byte command lines are exactly the ones before 4Kn support.
+        self.assertEqual(calls, [('sfdisk','--json','/dev/vda'), ('sfdisk','--json','/run/x/plan.raw'),
+                                 ('repart','--empty=refuse','--factory-reset=no','--discard=no','--offline=yes',
+                                  '--dry-run=yes','--json=short','--pretty=no','--definitions=/run/x',
+                                  '/run/x/plan.raw')])
+        calls.clear()
+        commands.table('/run/x/plan.raw', 4096)
+        commands.repart('/run/x/plan.raw', Path('/run/x'), False, 4096)
+        self.assertEqual(calls[0], ('sfdisk','--sector-size','4096','--json','/run/x/plan.raw'))
+        self.assertIn('--sector-size=4096', calls[1])
 
 
 class ExecutionGuards(unittest.TestCase):

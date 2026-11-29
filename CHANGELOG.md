@@ -66,6 +66,26 @@
   the verifier does more work for the same object than on 6.12, and a serial
   load made HA pairing and the IPsec restart checks run past their limits.
 
+### Fixed
+
+- **`hw-id` renames at boot.** A NIC bound by `hw-id` now takes its
+  configured name on every boot, on Q35/UEFI clouds with predictable names
+  and where the binding swaps names. Before, nothing was renamed: the boot
+  failed health and was retried until the image's tries were spent, or, with
+  kernel `eth*` names, came up healthy with the addresses on the wrong cards
+  (audit 2026-11-27 P0-1). Two interfaces with the same `hw-id` are refused.
+- **No pointless reboots for a missing NIC.** A boot that fails health only
+  because a configured NIC is absent is no longer retried when there is no
+  other blessed image to fall back to.
+
+### Added
+
+- **First-boot import from a local config drive.** An unseeded box reads
+  `appliance.toml` from a NoCloud seed (`cidata`), or an appliance document,
+  the SSH keys and the hostname from an OpenStack config drive (`config-2`),
+  and becomes reachable over SSH (audit 2026-11-27 §2.3). No metadata service
+  is contacted, and a saved configuration is never replaced.
+
 ## [1.0.0]
 
 The first release with a stable configuration language. The release date is

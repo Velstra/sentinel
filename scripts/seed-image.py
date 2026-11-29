@@ -32,7 +32,10 @@ import sys
 import tempfile
 import tomllib
 
-SECTOR = 512
+# Logical sector sizes a GPT image can be written for. An image file does not
+# say which: the GPT header sits at LBA 1, so its offset tells.
+SECTORS = (512, 4096)
+GPT_SIGNATURE = b"EFI PART"
 CHUNK = 1024 * 1024
 DATA_LABEL = "data"
 CONFIG = "appliance.toml"
@@ -69,10 +72,22 @@ def run(command, *, ok=(0,), capture=True):
     return result.stdout or ""
 
 
+def gpt_sector_size(image):
+    """The logical sector size the image's GPT was written for."""
+    with open(image, "rb") as handle:
+        for sector in SECTORS:
+            handle.seek(sector)
+            if handle.read(len(GPT_SIGNATURE)) == GPT_SIGNATURE:
+                return sector
+    raise SeedError("the image has no GPT")
+
+
 def data_partition(table):
     """Return (start_bytes, size_bytes) of the one partition named `data`."""
     require(isinstance(table, dict) and table.get("label") == "gpt", "the image has no GPT")
-    require(table.get("sectorsize") == SECTOR, "the image does not use 512-byte sectors")
+    sector = table.get("sectorsize")
+    require(type(sector) is int and sector in SECTORS,
+            "the image uses neither 512- nor 4096-byte logical sectors")
     parts = table.get("partitions")
     require(isinstance(parts, list) and parts, "the image has no partitions")
     named = [p for p in parts if isinstance(p, dict) and p.get("name") == DATA_LABEL]
@@ -81,7 +96,7 @@ def data_partition(table):
     start, size = named[0].get("start"), named[0].get("size")
     require(type(start) is int and type(size) is int and start > 0 and size > 0,
             "the 'data' partition has no usable geometry")
-    return start * SECTOR, size * SECTOR
+    return start * sector, size * sector
 
 
 def reachability_problems(config):
@@ -205,7 +220,10 @@ def seed(args):
         raise SeedError("this configuration leaves no way into the box: " + "; ".join(problems)
                         + " (pass --allow-unreachable to seed it anyway)")
     run([tool("SENTINEL", "sentinel"), "config", "check", args.config])
-    table = json.loads(run([tool("SFDISK", "sfdisk"), "--json", args.image]))["partitiontable"]
+    # sfdisk reads a file as 512-byte sectors unless told otherwise.
+    sector = gpt_sector_size(args.image)
+    table = json.loads(run([tool("SFDISK", "sfdisk"), "--sector-size", str(sector), "--json",
+                            args.image]))["partitiontable"]
     offset, length = data_partition(table)
     require(offset + length <= args.image.stat().st_size, "the data partition exceeds the image")
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -2376,11 +2376,26 @@ fn apply_logins(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
             .filter(|i| i.if_type.is_none() && i.parent.is_none() && i.vlan.is_none())
             .filter(|i| !present.contains(&i.name))
         {
-            eprintln!(
-                "warning: this box has no interface {:?}, so nothing was configured for \
-                 it (no address, no DHCP). `show interfaces` lists the real names.",
-                iface.name
-            );
+            // A NIC bound by hw-id that is up under another name is renamed by
+            // the next boot, not by this apply (an up link cannot be renamed).
+            let bound = iface.hw_id.as_deref().and_then(|mac| {
+                crate::link_names::present()
+                    .ok()?
+                    .into_iter()
+                    .find(|nic| nic.mac.eq_ignore_ascii_case(mac))
+            });
+            match bound {
+                Some(nic) => eprintln!(
+                    "warning: interface {:?} is bound by hw-id to the NIC now called {:?}; \
+                     it takes the name {:?}, and this configuration, at the next boot.",
+                    iface.name, nic.name, iface.name
+                ),
+                None => eprintln!(
+                    "warning: this box has no interface {:?}, so nothing was configured for \
+                     it (no address, no DHCP). `show interfaces` lists the real names.",
+                    iface.name
+                ),
+            }
         }
     }
 

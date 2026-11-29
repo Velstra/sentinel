@@ -24,7 +24,7 @@ set interface wan0 zone wan
 set interface wan0 address dhcp
 ```
 
-`hw-id` creates a `.link` name binding when the device appears; it is **not** MAC cloning, and a commit does not guarantee an immediate rename of an already active NIC. Keep console access and verify the binding after a controlled reboot before relying on it.
+`hw-id` pins the name to the NIC with that permanent MAC. It is **not** MAC cloning. Every boot renames each bound NIC before the network starts, whatever the kernel or udev called it. It also swaps names between NICs, for example `eth0` and `eth1`. A NIC that held a configured name without being bound keeps a name derived from its MAC (`nic525400100001`). A NIC that appears later is renamed when it appears. A commit does not rename a NIC that is already up; the rename happens at the next boot. Two interfaces with the same `hw-id` are refused. Keep console access and verify the binding after a controlled reboot before relying on it.
 
 > **Warning:** bind the management NIC separately on each HA member. Do not copy the primary's physical MAC bindings to the secondary.
 

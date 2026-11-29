@@ -13,14 +13,26 @@ import time
 import tomllib
 
 BOOT_COUNT = Path("/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f")
+# The verdict class of the last failed assessment, for the retry decision.
+HARDWARE = "hardware"
+OTHER = "other"
+# `sentinel config check --live` names this when the saved configuration is
+# valid but this box lacks a configured NIC.
+MISSING_NICS = b"configured physical interfaces are missing"
 
 
-def trial_boot(path: Path = BOOT_COUNT, uki_directory: Path = Path("/boot/EFI/Linux")) -> bool:
+def trial_boot(path: Path = BOOT_COUNT, uki_directory: Path = Path("/boot/EFI/Linux"),
+               hardware: bool = False) -> bool:
     """Retry counted boots, but never loop on an exhausted factory image.
 
     A final reboot is useful only when the OTHER slot is already permanent.
     If all available entries are exhausted (for example bad first-boot NIC
     seeding), stay up for console/management recovery without blessing the OS.
+    A configuration that names NICs this box does not have is not retried at
+    all unless the other slot is permanent: booting the same image again
+    cannot add a NIC, it only spends the remaining tries (P0-1). With a
+    permanent other slot it is retried as before, because an image that lost
+    a NIC (a driver, a naming change) is exactly what A/B fallback is for.
     """
     try:
         # efivarfs prefixes the UTF-16 value with four attribute bytes.
@@ -28,12 +40,42 @@ def trial_boot(path: Path = BOOT_COUNT, uki_directory: Path = Path("/boot/EFI/Li
         match = re.fullmatch(r"[\\/]EFI[\\/]Linux[\\/]sentinel-([ab])\+(\d+)-(\d+)\.efi", value)
         if match is None:
             return False
+        fallback = uki_directory / ("sentinel-b.efi" if match[1] == "a" else "sentinel-a.efi")
+        permanent = fallback.is_file() and not fallback.is_symlink()
+        if hardware and not permanent:
+            return False
         if int(match[2]) > 0:
             return True
-        fallback = uki_directory / ("sentinel-b.efi" if match[1] == "a" else "sentinel-a.efi")
-        return fallback.is_file() and not fallback.is_symlink()
+        return permanent
     except (OSError, UnicodeError):
         return False
+
+
+def failure_class(report: Path | None) -> str | None:
+    """The class the last assessment recorded, or None when there is none."""
+    if report is None:
+        return None
+    try:
+        value = json.loads(report.read_text())["failure"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return value if value in (HARDWARE, OTHER) else None
+
+
+def record(report: Path | None, failure: str | None) -> None:
+    """Record (or clear) the assessment's failure class, atomically."""
+    if report is None:
+        return
+    try:
+        if failure is None:
+            report.unlink(missing_ok=True)
+            return
+        staged = report.with_name(report.name + ".tmp")
+        staged.write_text(json.dumps({"failure": failure}) + "\n")
+        staged.replace(report)
+    except OSError:
+        # Best effort: without a record the retry decision is the old one.
+        print("boot health: cannot record the verdict class", file=sys.stderr)
 
 
 def dataplane_enabled(path: Path) -> bool:
@@ -143,12 +185,25 @@ def pending(desired: dict, compiled: dict, systemctl: str, ip: str,
 
 def verify(config: Path, runtime: Path, sentinel: str, systemctl: str,
            ip: str, timeout: float) -> bool:
+    return assess(config, runtime, sentinel, systemctl, ip, timeout) is None
+
+
+def assess(config: Path, runtime: Path, sentinel: str, systemctl: str,
+           ip: str, timeout: float) -> str | None:
+    """None when the boot is healthy, else the failure class."""
     original = config.read_bytes()
     result = subprocess.run([sentinel, "config", "check", "--live", str(config)],
                             capture_output=True, timeout=15, check=False)
     if result.returncode:
+        stderr = result.stderr or b""
+        if MISSING_NICS in stderr:
+            # A fixed message, and the names are not secrets.
+            line = next(l for l in stderr.splitlines() if MISSING_NICS in l)
+            print("boot health: " + line[line.index(MISSING_NICS):].decode(errors="replace")
+                  + " (`show interfaces` lists the NICs this box has)", file=sys.stderr)
+            return HARDWARE
         print("boot health: saved configuration failed validation", file=sys.stderr)
-        return False
+        return OTHER
     result = subprocess.run([sentinel, "compile", str(config)],
                             capture_output=True, timeout=15, check=True)
     desired = tomllib.loads(original.decode())
@@ -157,7 +212,7 @@ def verify(config: Path, runtime: Path, sentinel: str, systemctl: str,
     while True:
         if config.read_bytes() != original:
             print("boot health: configuration changed during assessment", file=sys.stderr)
-            return False
+            return OTHER
         try:
             failures = pending(desired, compiled, systemctl, ip, runtime)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
@@ -165,10 +220,10 @@ def verify(config: Path, runtime: Path, sentinel: str, systemctl: str,
             failures = ["runtime readiness probe unavailable"]
         if not failures and config.read_bytes() == original:
             print("boot health: saved config, services, links and XDP are ready", flush=True)
-            return True
+            return None
         if time.monotonic() >= deadline:
             print("boot health: " + "; ".join(failures), file=sys.stderr, flush=True)
-            return False
+            return OTHER
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
 
 
@@ -181,20 +236,35 @@ def main() -> int:
     parser.add_argument("--systemctl", default="systemctl")
     parser.add_argument("--ip", default="ip")
     parser.add_argument("--timeout", type=float, default=60)
+    # Where `verify` records the failure class and `trial` reads it. Only the
+    # boot-blessing units pass it; an operator's read-only check does not.
+    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if not 0 < args.timeout <= 60:
         parser.error("timeout must be greater than zero and at most 60 seconds")
     if args.mode == "trial":
-        return 0 if trial_boot() else 1
+        hardware = failure_class(args.report) == HARDWARE
+        if trial_boot(hardware=hardware):
+            return 0
+        if hardware:
+            print("boot health: not rebooting: this box lacks a configured NIC and there is no "
+                  "other blessed image to fall back to, so another boot of this one cannot help. "
+                  "Fix the interface names or hw-id bindings from the console, then reboot.",
+                  flush=True)
+        return 1
     try:
         if args.mode == "dataplane-enabled":
             return 0 if dataplane_enabled(args.runtime) else 1
-        return 0 if verify(args.config, args.runtime, args.sentinel,
-                           args.systemctl, args.ip, args.timeout) else 1
+        failure = assess(args.config, args.runtime, args.sentinel,
+                         args.systemctl, args.ip, args.timeout)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         print("boot health: configuration assessment unavailable", file=sys.stderr)
+        failure = OTHER if args.mode == "verify" else None
+        record(args.report, failure)
         # ExecCondition must fail, not skip, on malformed or unreadable state.
         return 255
+    record(args.report, failure)
+    return 0 if failure is None else 1
 
 
 if __name__ == "__main__":

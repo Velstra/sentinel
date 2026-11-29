@@ -53,9 +53,25 @@ class Partition(unittest.TestCase):
         t = table(["esp", "store-verity", "store", "store-verity-b", "store-b", "data"])
         self.assertEqual(seed.data_partition(t), (7168 * 512, 1024 * 512))
 
+    def test_a_4kn_image_is_read_in_its_own_sectors(self):
+        t = table(["esp", "store-verity", "store", "store-verity-b", "store-b", "data"], sector=4096)
+        self.assertEqual(seed.data_partition(t), (7168 * 4096, 1024 * 4096))
+
+    def test_the_gpt_header_offset_gives_the_sector_size(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            image = Path(scratch) / "image.raw"
+            for sector in (512, 4096):
+                data = bytearray(16384)
+                data[sector:sector + 8] = b"EFI PART"
+                image.write_bytes(bytes(data))
+                self.assertEqual(seed.gpt_sector_size(image), sector)
+            image.write_bytes(bytes(16384))
+            with self.assertRaises(seed.SeedError):
+                seed.gpt_sector_size(image)
+
     def test_refuses_foreign_layouts(self):
         for bad in (table(["esp", "data", "store"]), table(["esp", "store"]),
-                    table(["data", "data"]), table(["esp", "data"], sector=4096),
+                    table(["data", "data"]), table(["esp", "data"], sector=1024),
                     {"label": "dos", "sectorsize": 512, "partitions": []}):
             with self.subTest(bad=bad), self.assertRaises(seed.SeedError):
                 seed.data_partition(bad)
@@ -155,25 +171,52 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(missing, [], "SEED_E2E=1 needs every SEED_<TOOL> path")
         self.scratch = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.scratch)
-        image = self.scratch / "factory.raw"
-        sector_data = 8 * 2048
-        with open(image, "wb") as handle:
-            handle.truncate((2048 + 5 * 2048 + sector_data + 2048) * 512)
-        layout = "label: gpt\n" + "".join(
-            f"start={2048 + i * 2048}, size=2048, name={name}\n"
-            for i, name in enumerate(["esp", "store-verity", "store", "store-verity-b", "store-b"])
-        ) + f"start={2048 + 5 * 2048}, size={sector_data}, name=data\n"
-        subprocess.run([os.environ["SEED_SFDISK"], "--quiet", str(image)], input=layout,
-                       text=True, check=True)
-        fs = self.scratch / "data.ext4"
-        # As the image build does it: an empty, labelled ext4 of the partition size.
-        subprocess.run([os.environ["SEED_MKFS_EXT4"], "-q", "-L", "data", "-T", "default",
-                        str(fs), f"{sector_data // 2}k"], check=True)
-        seed.copy_range(fs, image, 0, fs.stat().st_size, target_offset=(2048 + 5 * 2048) * 512)
-        self.image = image
+        self.image = self.factory(512)
         self.config = self.scratch / "appliance.toml"
         self.config.write_text(REACHABLE)
         os.environ["SEED_SENTINEL"] = os.environ.get("SEED_SENTINEL") or "true"
+
+    def factory(self, sector):
+        """A six-partition GPT image for `sector`-byte logical sectors: 1 MiB
+        partitions from 1 MiB, an 8 MiB data partition holding an empty ext4."""
+        image = self.scratch / f"factory-{sector}.raw"
+        mib = 1024 * 1024 // sector
+        with open(image, "wb") as handle:
+            handle.truncate((mib + 5 * mib + 8 * mib + mib) * sector)
+        layout = "label: gpt\n" + "".join(
+            f"start={mib + i * mib}, size={mib}, name={name}\n"
+            for i, name in enumerate(["esp", "store-verity", "store", "store-verity-b", "store-b"])
+        ) + f"start={mib + 5 * mib}, size={8 * mib}, name=data\n"
+        subprocess.run([os.environ["SEED_SFDISK"], "--quiet", "--sector-size", str(sector), str(image)],
+                       input=layout, text=True, check=True)
+        fs = self.scratch / f"data-{sector}.ext4"
+        # As the image build does it: an empty, labelled ext4 of the partition size.
+        subprocess.run([os.environ["SEED_MKFS_EXT4"], "-q", "-L", "data", "-T", "default",
+                        str(fs), "8192k"], check=True)
+        seed.copy_range(fs, image, 0, fs.stat().st_size, target_offset=6 * mib * sector)
+        return image
+
+    def test_a_4kn_image_is_seeded_inside_its_data_partition(self):
+        image, out = self.factory(4096), self.scratch / "seeded-4kn.raw"
+        before = image.read_bytes()
+        self.assertEqual(seed.main(["--image", str(image), "--config", str(self.config),
+                                    "--output", str(out)]), 0)
+        offset, length = seed.data_partition(json.loads(subprocess.run(
+            [os.environ["SEED_SFDISK"], "--sector-size", "4096", "--json", str(out)],
+            capture_output=True, text=True, check=True).stdout)["partitiontable"])
+        self.assertEqual((offset, length), (6 * 1024 * 1024, 8 * 1024 * 1024))
+        fs = self.scratch / "check-4kn.ext4"
+        with open(fs, "wb") as handle:
+            handle.truncate(length)
+        seed.copy_range(out, fs, offset, length)
+        subprocess.run([os.environ["SEED_E2FSCK"], "-fn", str(fs)], check=True, capture_output=True)
+        dumped = self.scratch / "dumped-4kn.toml"
+        subprocess.run([os.environ["SEED_DEBUGFS"], "-R", f"dump /appliance.toml {dumped}", str(fs)],
+                       check=True, capture_output=True)
+        self.assertEqual(dumped.read_text(), REACHABLE)
+        seeded = out.read_bytes()
+        self.assertEqual(seeded[:offset], before[:offset])
+        self.assertEqual(seeded[offset + length:], before[offset + length:])
 
     def test_seeded_image_has_the_files_owned_and_moded_as_the_boot_reads_them(self):
         out = self.scratch / "seeded.raw"

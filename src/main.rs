@@ -24,6 +24,7 @@ mod boot_fallback;
 mod build_info;
 mod capture;
 mod clock;
+mod cloud_seed;
 mod commit_guard;
 mod compile;
 mod config;
@@ -50,6 +51,7 @@ mod installer_tui;
 mod ipsec;
 mod ipsec_guards;
 mod journal;
+mod link_names;
 mod lockout;
 mod lookup;
 mod metrics;
@@ -446,6 +448,10 @@ enum Command {
         /// The editable configuration to seed.
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
+        /// First look for a local config drive / NoCloud seed (`cidata`,
+        /// `config-2`) and import what it offers, when there is nothing saved.
+        #[arg(long)]
+        import_datasource: bool,
     },
     /// Protect persisted revision credentials before management/login starts.
     #[command(hide = true)]
@@ -953,7 +959,11 @@ async fn main() -> Result<()> {
             wren_out,
         } => apply_boot(&config, &out, &wren_out),
         Command::ApplyBootLate { config } => apply_boot_late(config.as_deref()),
-        Command::SeedFactory { factory, config } => factory_seed::run(&factory, &config),
+        Command::SeedFactory {
+            factory,
+            config,
+            import_datasource,
+        } => factory_seed::run(&factory, &config, import_datasource),
         Command::ProtectArchives { config, create } => archive::protect_archives(&config, create),
         Command::OwnedFileProbe { path } => {
             print!("{}", system::owned_file_probe(&path)?);
@@ -1496,6 +1506,9 @@ fn apply_boot(
             agent_contract::check_rendered(&rendered, &[candidate]).map(drop)
         },
     )?;
+    // `hw-id` names first: everything below (the agent's uplink, presence
+    // warnings, the rendered units networkd matches by name) reads them.
+    link_names::apply_at_boot(&selected);
     let appliance = resolve(&selected);
 
     // Compile BOTH configs before writing either, so a compile error can't leave
@@ -2481,7 +2494,9 @@ fn interactive_install(
     install::execute(&chosen, answers.raid, source, &crypto)?;
     // Seeded after the image is written, because the data partition it lands on
     // is created by the install.
-    install::seed_config(&chosen, answers.raid, &toml, &crypto)?;
+    install::seed_config(&chosen, answers.raid, &toml, &crypto).context(
+        "the image is written but the initial configuration could not be saved; the installation is incomplete",
+    )?;
     println!("\nInstalled. Remove the medium and reboot; the box comes up configured.");
     Ok(())
 }

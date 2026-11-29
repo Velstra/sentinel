@@ -8368,9 +8368,19 @@ impl Appliance {
             .collect();
         // What a NIC is pinned to, and which offload switches it names.
         let mut vti_keys: HashSet<u32> = HashSet::new();
+        // One NIC has one name: a MAC bound twice would rename only one of them
+        // and leave the other configured link missing on every boot.
+        let mut bound_macs: std::collections::HashMap<String, &str> =
+            std::collections::HashMap::new();
         for i in &self.interfaces {
             if let Some(mac) = &i.hw_id {
                 validate_mac(mac).with_context(|| format!("interface {:?} hw-id", i.name))?;
+                if let Some(other) = bound_macs.insert(mac.to_ascii_lowercase(), &i.name) {
+                    bail!(
+                        "interfaces {other:?} and {:?} have the same hw-id {mac}; one NIC takes one name",
+                        i.name
+                    );
+                }
             }
             for feature in i.offload.keys() {
                 if !OFFLOAD_FEATURES.contains(&feature.as_str()) {
@@ -15235,6 +15245,21 @@ private-key = "{key}"
         );
         // A tunnel that names no declared wireguard interface is an error.
         assert!(Appliance::from_toml(&toml).is_err());
+    }
+
+    #[test]
+    fn one_hw_id_bound_to_two_interfaces_is_refused() {
+        let toml = |second: &str| {
+            format!(
+                "[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nhw-id = \"52:54:00:10:00:02\"\n\
+                 [[interface]]\nname = \"eth1\"\nhw-id = \"{second}\"\n"
+            )
+        };
+        let error = Appliance::from_toml(&toml("52:54:00:10:00:02")).unwrap_err();
+        assert!(format!("{error:#}").contains("same hw-id"), "{error:#}");
+        // MACs compare without regard to case.
+        assert!(Appliance::from_toml(&toml("52:54:00:10:00:02".to_uppercase().as_str())).is_err());
+        assert!(Appliance::from_toml(&toml("52:54:00:10:00:03")).is_ok());
     }
 
     #[test]
