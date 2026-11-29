@@ -1017,21 +1017,29 @@
             after = [ "sentinel-boot.service" ];
             unitConfig.StartLimitIntervalSec = 0;
             # The unit fails exactly once: when recovery gives up after its
-            # bounded retries (an attempt on the way logs and the watch goes
-            # on). That one failure is an incident nothing else announces —
-            # writes stay blocked until an administrator accepts the live
-            # network — so it alerts statically rather than through the
-            # config-driven drop-ins; with no `[services.alerts]` the handler is
-            # a no-op.
+            # bounded retries (exit status 3). Anything else on the way — an
+            # attempt that will be retried, a busy lock, an unreadable journal
+            # — is logged and the watch goes on. That one failure is an
+            # incident nothing else announces — writes stay blocked until an
+            # administrator accepts the live network — so it alerts statically
+            # rather than through the config-driven drop-ins; with no
+            # `[services.alerts]` the handler is a no-op.
             onFailure = [ "sentinel-alert@%n.service" ];
             serviceConfig = {
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel apply-recovery --watch --config /var/lib/sentinel/appliance.toml";
-              # A watcher killed mid-transaction (OOM, a stray signal) must come
-              # back before the deadline it was watching. A clean failure — the
-              # give-up above — is not restarted, so it alerts once.
-              Restart = "on-abnormal";
+              # A watcher that dies mid-transaction (a panic, OOM, a signal)
+              # must come back before the deadline it was watching; giving up
+              # stays failed, so it alerts once.
+              Restart = "on-failure";
+              RestartPreventExitStatus = 3;
               RestartSec = "1s";
+              # A watcher can also end cleanly while a transaction still waits:
+              # a journal written between its last look and its exit raises a
+              # path event while the unit still counts as active, and that
+              # start is lost. This looks once more after every stop and
+              # starts it again; a gone or given-up journal starts nothing.
+              ExecStopPost = "-${sentinel}/bin/sentinel apply-recovery --rearm --config /var/lib/sentinel/appliance.toml";
             };
           };
           systemd.services.sentinel-api = {
@@ -15846,6 +15854,27 @@
             rolled_back("fw-c1", timeout=150)
             # Nothing in this check saved after the baseline.
             machine.succeed("grep -q 'fw-base' /var/lib/sentinel/appliance.toml")
+
+            # --- a crash during a pending confirm boots the saved configuration --
+            # The window is long so this proves the reboot path, not the timer:
+            # nothing unconfirmed was saved, so the box comes back as fw-base,
+            # with no confirmation left pending and no recovery unit failed.
+            machine.succeed(
+                "su admin -c \"printf '%s\\n' "
+                "'set system hostname fw-c4' 'commit-confirm 30' exit "
+                "| sentinel configure\""
+            )
+            machine.succeed("hostname | grep -x fw-c4")
+            machine.succeed("systemctl is-active sentinel-confirm.timer")
+            machine.crash()
+            machine.start()
+            machine.wait_for_unit("multi-user.target")
+            machine.wait_for_unit("sentinel-boot.service")
+            machine.succeed("hostname | grep -x fw-base")
+            machine.fail("systemctl is-active sentinel-confirm.timer")
+            machine.succeed("grep -q 'fw-base' /var/lib/sentinel/appliance.toml")
+            machine.fail("systemctl is-failed --quiet sentinel-apply-recovery.service")
+            machine.succeed("systemctl is-active sentinel-apply-recovery.path")
           '';
         };
 

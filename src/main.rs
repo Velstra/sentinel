@@ -607,8 +607,12 @@ enum Command {
         config: PathBuf,
         /// Keep looking once a second while a transaction is open; exit when
         /// none is (the path-activated service).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "rearm")]
         watch: bool,
+        /// Start the watcher again if a transaction still waits (the
+        /// service's ExecStopPost).
+        #[arg(long)]
+        rearm: bool,
     },
     /// Revert a provisional management revision or the running CLI configuration.
     ConfirmRollback {
@@ -984,7 +988,19 @@ async fn main() -> Result<()> {
         Command::ApplyRecovery {
             config,
             watch: true,
-        } => safe_apply::watch(&config, &live_apply(true)),
+            ..
+        } => match safe_apply::watch(&config, &live_apply(true)) {
+            Err(error) if safe_apply::gave_up(&error) => {
+                eprintln!("error: {error:#}");
+                std::process::exit(safe_apply::GAVE_UP_EXIT);
+            }
+            other => other,
+        },
+        Command::ApplyRecovery {
+            config,
+            rearm: true,
+            ..
+        } => safe_apply::rearm(&config),
         Command::ApplyRecovery { config, .. } => {
             match safe_apply::recover(&config, &live_apply(true), false, false) {
                 // One failed attempt on the way to the bound is logged, not a

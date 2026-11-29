@@ -44,6 +44,8 @@ let
       "${sentinel}/bin/sentinel apply-boot-late";
     systemd.services.sentinel-apply-recovery.serviceConfig.ExecStart = lib.mkForce
       "${sentinel}/bin/sentinel apply-recovery --watch --config /var/lib/sentinel/appliance.toml";
+    systemd.services.sentinel-apply-recovery.serviceConfig.ExecStopPost = lib.mkForce
+      "-${sentinel}/bin/sentinel apply-recovery --rearm --config /var/lib/sentinel/appliance.toml";
     security.pki.certificateFiles = [ (keys + "/tls.crt") ];
     environment.etc."qa-native-keys".source = keys;
     environment.etc."qa-native.py".source = ./native-update-probe.py;
