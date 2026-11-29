@@ -210,19 +210,27 @@ def run_watched(args, env, stall_seconds, poll=5.0):
                threading.Thread(target=pump, args=(process.stderr, forward), daemon=True)]
     for reader in readers:
         reader.start()
-    while process.poll() is None:
-        silent = time.monotonic() - last_output[0]
-        if silent > stall_seconds:
-            # The group is killed before its leader is reaped, so the group
-            # ID cannot have been reused. A hung build needs no grace period.
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-            for reader in readers:
-                reader.join(timeout=10)
-            raise Stalled(f"no build output for {int(silent)} s; the build was killed")
-        time.sleep(poll)
-    for reader in readers:
-        reader.join()
+    try:
+        while process.poll() is None:
+            silent = time.monotonic() - last_output[0]
+            if silent > stall_seconds:
+                # The group is killed before its leader is reaped, so the group
+                # ID cannot have been reused. A hung build needs no grace period.
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                for reader in readers:
+                    reader.join(timeout=10)
+                raise Stalled(f"no build output for {int(silent)} s; the build was killed")
+            time.sleep(poll)
+        for reader in readers:
+            reader.join()
+    finally:
+        # Only a stream whose reader has finished is closed: a reader still
+        # blocked in a read (a process outside the killed group holds the
+        # pipe) owns the stream's lock, and closing it here would hang.
+        for stream, reader in zip((process.stdout, process.stderr), readers):
+            if not reader.is_alive():
+                stream.close()
     if process.returncode != 0:
         raise subprocess.CalledProcessError(process.returncode, [str(a) for a in args])
     return "".join(captured).strip()

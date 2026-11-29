@@ -1,11 +1,22 @@
 # Contributor License Agreement check (CLA.md).
 #
-# TODO(owner): before enabling this workflow:
-#   1. Approve CLA.md after legal review.
-#   2. Replace the placeholder commit below with the full commit SHA of the
-#      contributor-assistant/github-action release you reviewed (keep the
-#      version comment). The all-zero placeholder cannot resolve, so the job
-#      fails instead of running an unreviewed action.
+# NEUTRALISED: the job is skipped on every pull request unless the
+# repository variable CLA_ENFORCED is 'true'. Whether Velstra uses a CLA, a
+# DCO or neither is an open owner decision, and CLA.md is a draft awaiting
+# legal review. Until that is decided nobody may be asked to sign it, and a
+# job that cannot run must not fail every pull request (with the all-zero
+# placeholder below it failed at set-up on each one).
+#
+# The action stays an unresolvable placeholder on purpose:
+# contributor-assistant/github-action is archived (no maintenance, node20
+# runtime), so no release of it is pinned. Setting CLA_ENFORCED alone
+# therefore still fails closed instead of running an unreviewed action.
+#
+# TODO(owner): before setting CLA_ENFORCED:
+#   1. Decide CLA vs DCO vs inbound=outbound; approve CLA.md after legal
+#      review if it is a CLA.
+#   2. Replace the placeholder with the full commit SHA of a maintained,
+#      reviewed CLA action (keep a version comment), or remove this workflow.
 #   3. Replace TODO-owner-login in the allowlist with your GitHub login.
 #   4. Create the `cla-signatures` branch (an orphan branch is fine) and
 #      protect it so only this workflow's token can push to it.
@@ -28,10 +39,11 @@ permissions: {}
 jobs:
   cla:
     if: >-
-      github.event_name == 'pull_request_target' ||
-      (github.event.issue.pull_request &&
-       (github.event.comment.body == 'recheck' ||
-        github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
+      vars.CLA_ENFORCED == 'true' &&
+      (github.event_name == 'pull_request_target' ||
+       (github.event.issue.pull_request &&
+        (github.event.comment.body == 'recheck' ||
+         github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -41,7 +53,7 @@ jobs:
       statuses: write
     steps:
       - name: Check and record CLA signatures
-        uses: contributor-assistant/github-action@0000000000000000000000000000000000000000 # TODO(owner): pin a reviewed release (v2.x)
+        uses: contributor-assistant/github-action@0000000000000000000000000000000000000000 # TODO(owner): placeholder; see the header
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
