@@ -11,9 +11,10 @@
 #
 #   s   outage start: the client's first segment that is never answered.
 #       VRRP crash: 0.02-0.05 s after the fault. Witness lease: the owner keeps
-#       forwarding until its 250 ms lease lapses and it fences itself, so
-#       0.30-0.40 s after the fault. The lease delays the outage; it is not
-#       part of it.
+#       forwarding until its lease lapses and it fences itself, so 0.30-0.40 s
+#       after the fault with 1.0.0's 250 ms lease, a lease plus 0.15 s with
+#       1.0.1's 1000 ms default. The lease delays the outage; it is not part
+#       of it.
 #   P   takeover: s to the new owner's first ARP for the VIP (witness grant,
 #       promotion, VIP, GARP). 0.19-0.38 s in every variant.
 #   R   the client's retransmission timeout, max(200 ms, srtt + 4 rttvar):
@@ -31,11 +32,11 @@
 #   HA_TAKEOVER_MAX       P  <= 0.6 s                  (measured <= 0.38)
 #   HA_RTO_MAX            R  <= 0.30 s                 (measured <= 0.22)
 #   HA_GAP_MAX            gap <= 3 R_max + RTT + margin = 0.9 + 0.05 + 0.25 = 1.2 s
-#   HA_LEASE_RUNOUT_MAX   fault -> s <= 0.4 s          (measured <= 0.40)
-#   HA_FAULT_TO_RESUME_MAX fault -> resume <= 0.4 + 1.2 = 1.6 s
+#   HA_LEASE_RUNOUT_MAX   fault -> s <= lease + 0.15 s (measured <= 0.40 at 250 ms)
+#   HA_FAULT_TO_RESUME_MAX fault -> resume <= 1.15 + 1.2 = 2.35 s
 #   HA_WIREGUARD_EXTRA    a WireGuard peer may have to wait for a handshake
 #                         retry: REKEY_TIMEOUT 5 s + REKEY_TIMEOUT_JITTER_MAX 1/3 s
-#                         (so a WireGuard fault -> resume is 1.6 + 5.33 = 6.93 s)
+#                         (so a WireGuard fault -> resume is 2.35 + 5.33 = 7.68 s)
 #   HA_DRIVER_LATENCY_MAX a test-driver observation trails the capture by up to 0.3 s
 #
 # A takeover slower than HA_TAKEOVER_MAX fails (a) by name, a lost state
@@ -63,16 +64,20 @@ HA_RTO_MAX = 0.30
 HA_RTT_MAX = 0.05
 HA_MARGIN = 0.25
 HA_GAP_MAX = 3 * HA_RTO_MAX + HA_RTT_MAX + HA_MARGIN
-HA_LEASE_RUNOUT_MAX = 0.4
-HA_FAULT_TO_RESUME_MAX = HA_LEASE_RUNOUT_MAX + HA_GAP_MAX
 HA_WIREGUARD_EXTRA = 5.0 + 1.0 / 3.0
 # A driver-side observation (polling a VM over the test driver's channel)
 # trails the client capture by 0.15-0.25 s (measured).
 HA_DRIVER_LATENCY_MAX = 0.3
 HA_AGENT_FRESH = 0.1      # Wren FRESH_NS
-HA_LEASE = 0.25           # Wren TTL_MS, the default lease
-HA_WITNESS_IO = 0.08      # Wren IO_MS, one exchange
+HA_LEASE = 1.0            # the witness-mode default lease (src/ha.rs LEASE_MS)
+HA_WITNESS_IO = 0.25      # the witness-mode default exchange budget (IO_MS)
 HA_COORDINATOR_POLL = 0.025  # Wren POLL_MS
+# Fault -> outage start: the owner fences when its lease lapses, at most one
+# lease after the fault, plus what 1.0.0's 250 ms lease measured on top of it
+# (0.30-0.40 s after the fault): 0.15 s.
+HA_LEASE_RUNOUT_EXTRA = 0.15
+HA_LEASE_RUNOUT_MAX = HA_LEASE + HA_LEASE_RUNOUT_EXTRA
+HA_FAULT_TO_RESUME_MAX = HA_LEASE_RUNOUT_MAX + HA_GAP_MAX
 # The takeover P of each fault class, by design, from the client's first
 # unanswered segment s to the new owner's first frame (its gratuitous ARP).
 # Wren and agent terms (wren-ha, velstra-app ha.rs):
@@ -93,9 +98,13 @@ HA_TAKEOVER_DESIGN = {
     # renewal may start within a poll and take an exchange); then the lease.
     "agent crash": HA_AGENT_FRESH + HA_COORDINATOR_POLL + HA_WITNESS_IO + HA_LEASE
     + _HA_GRANT_AND_ANNOUNCE + HA_TAKEOVER_MARGIN,
-    # The owner forwards until its own deadline, which ends at most one
-    # exchange plus the margin before the witness's lease.
-    "wren crash": HA_WITNESS_IO + HA_WITNESS_MARGIN + _HA_GRANT_AND_ANNOUNCE + HA_TAKEOVER_MARGIN,
+    # The owner's data plane fences once its role is no longer rewritten
+    # (role freshness: one exchange budget plus two polls), which can be as
+    # early as that after the fault, while the witness grants the standby only
+    # when the lease the owner last renewed runs out. With 1.0.0's 250 ms lease
+    # the two ended together (P <= one exchange plus the margin); with the
+    # 1000 ms default the outage starts at the fence and lasts up to the lease.
+    "wren crash": HA_LEASE + _HA_GRANT_AND_ANNOUNCE + HA_TAKEOVER_MARGIN,
     # Unhealthy links stop the owner's renewals at its next poll and fence it;
     # then the lease. Derived only: no check exercises this class yet.
     "link loss": HA_COORDINATOR_POLL + HA_LEASE + _HA_GRANT_AND_ANNOUNCE + HA_TAKEOVER_MARGIN,
@@ -222,7 +231,7 @@ HA_STREAM_GAP = 0.1
 HA_STREAM_PROGRESS = 3
 # Steady replies after the last silence before the outage is judged over: a
 # fault takes up to HA_FAULT_COMMAND_MAX plus one lease to bite.
-HA_STREAM_SETTLE = 1.0
+HA_STREAM_SETTLE = HA_FAULT_COMMAND_MAX + HA_LEASE
 
 
 def ha_resume(times, anchor, outage=True, gap=HA_STREAM_GAP, progress=HA_STREAM_PROGRESS,

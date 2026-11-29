@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Upgrade warnings
+
+- **Witness HA leases for one second.** The default witness-mode lease is now
+  1000 ms with a 250 ms exchange budget (was 250/80). A sole member no longer
+  drops and re-takes its VIPs on a stall over about 170 ms; a takeover after a
+  member dies waits for up to that second longer. Upgrade the witness too (a
+  member honours the shorter of the two leases), or keep the old behaviour with
+  explicit `lease-ms 250` / `io-timeout-ms 80`. Explicit values are unchanged;
+  two-node mode keeps 250/80.
+- **Known limit, two-node HA:** a member whose peer is down still drops and
+  re-takes its VIPs on an agent or routing-daemon stall over about 170 ms (its
+  lease cannot grow inside the two-node timing budget). Use witness mode for HA
+  that must ride out a loaded host; the fix is planned for 1.1.
+
 ### Security
 
 - **Service privileges.** The long-running services (`sentinel-api`,
