@@ -9786,6 +9786,9 @@
         ha-masquerade-failover = import ./nix/ha-failover-test.nix { inherit pkgs self; leased = true; masquerade = true; };
         ha-wireguard-failover = import ./nix/ha-failover-test.nix { inherit pkgs self; leased = true; wireguard = true; };
         ha-pair = import ./nix/ha-pair-test.nix { inherit pkgs self; };
+        # Rolling upgrade of the witness lease: never two owners at once.
+        ha-mixed-lease = import ./nix/ha-mixed-lease-test.nix { inherit pkgs self; witnessLease = 250; memberLease = 1000; memberIo = 250; witnessRestart = true; };
+        ha-mixed-lease-reverse = import ./nix/ha-mixed-lease-test.nix { inherit pkgs self; witnessLease = 1000; memberLease = 250; memberIo = 80; };
         ha-two-node = import ./nix/ha-two-node-test.nix { inherit pkgs self; };
         ha-two-node-flow = import ./nix/ha-two-node-flow-test.nix { inherit pkgs self; };
         ha-napt-mixed-version = import ./nix/ha-two-node-flow-test.nix {

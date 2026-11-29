@@ -164,7 +164,13 @@ dropped and re-took its VIPs under a new term. The one-second lease rides out
 such a stall; the price is that a takeover after a member dies waits for up to
 that second. Set the same `lease-ms` on the witness (`system ha-witness
 lease-ms`): a member honours the shorter of the two, so a pair upgraded before
-its witness keeps the old 250 ms. Explicitly configured values are never
+its witness keeps the old 250 ms. A rolling upgrade is safe in either order:
+the witness grants for its own lease and a member's deadline is cut to the
+grant, so the old owner always stops forwarding before the witness can grant
+the peer (`checks.ha-mixed-lease` and `checks.ha-mixed-lease-reverse` cut an
+owner off from its witness with 250/1000 mixed both ways, and restart the
+witness with a longer lease, judging on the wire that two members never
+forward at once). Explicitly configured values are never
 changed. Two-node mode keeps 250 ms because its peer timeout (750–1200 ms) must
 span four leases inside the data plane's 1500 ms freshness budget.
 
