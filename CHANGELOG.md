@@ -98,6 +98,10 @@ See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do be
   (86,400 a day): the transaction journal activates it. Only giving up ends a
   watch over a waiting transaction; a watcher that dies or ends while one
   waits is started again.
+- HA config-sync delivery no longer starts a unit every second while a peer
+  is away: one worker retries until the outbox is empty.
+- A configuration warning (such as IDS `block-on-alert` without
+  `never-block`) is logged once per configuration, not every two seconds.
 - `lookup` PTR answers and the installer's release of swap and device-mapper
   holders no longer depend on the caller's `PATH`.
 - Saving a configuration into a directory you own as a non-root user no longer
