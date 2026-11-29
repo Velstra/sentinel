@@ -602,6 +602,23 @@
         '';
       };
 
+      # checks.initrd-security-floor and checks.iso-security-floor: the image's
+      # replacement list, and the store paths inside a (zstd) initrd archive.
+      securityReplacements = pkgs.writeText "sentinel-security-replacements.json" (builtins.toJSON (map
+        (r: { old = "${r.oldDependency}"; new = "${r.newDependency}"; })
+        self.nixosConfigurations.sentinel-image.config.system.replaceDependencies.replacements));
+      securityFloorTools = [ pkgs.python3 pkgs.binutils pkgs.zstd pkgs.cpio ];
+      securityFloorSetup = ''
+        mkdir -p scripts
+        cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
+        cp ${./scripts/check_security_floor.py} scripts/check_security_floor.py
+        initrdStorePaths() {
+          zstd -dc "$1" | cpio -it --quiet | sed -n 's|^\(\./\)\{0,1\}nix/store/\([^/]*\)$|/nix/store/\2|p' | sort -u > initrd.list
+          test -s initrd.list || { echo "no store paths in the initrd $1" >&2; exit 1; }
+          cat initrd.list
+        }
+      '';
+
       # The built, Secure-Boot-signed raw image's path — bundled into the
       # installer ISO and used as the `--source` in the live-install test.
       sentinelImageRaw =
@@ -2034,6 +2051,39 @@
               --replacements ${replacements} \
               --forbid-program sqlite3 --forbid-program ocspcheck \
               ${pkgs.closureInfo { rootPaths = [ image.system.build.toplevel ]; }}/store-paths
+            touch $out
+          '';
+        # The initrd inside the shipped UKI carries the system's patched set
+        # (nix/initrd-backports.nix): no replaced path, no package below its
+        # floor. 1.0.0's still ran glibc 2.42-103.
+        initrd-security-floor =
+          let
+            image = self.nixosConfigurations.sentinel-image.config;
+          in
+          pkgs.runCommand "sentinel-initrd-security-floor" { nativeBuildInputs = securityFloorTools; } ''
+            ${securityFloorSetup}
+            objcopy -O binary --only-section=.initrd \
+              ${image.system.build.uki}/${image.system.boot.loader.ukiFile} uki-initrd
+            initrdStorePaths uki-initrd > uki-initrd.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} uki-initrd.paths
+            touch $out
+          '';
+        # The installer ISO and its initrd run the image's patched set: no
+        # replaced path, no package below its floor (1.0.0's shipped glibc
+        # 2.42-103, Linux 6.18.63, krb5 1.22.2, SQLite 3.53.3, libcap 2.77).
+        iso-security-floor =
+          let
+            iso = self.nixosConfigurations.sentinel-iso.config;
+          in
+          pkgs.runCommand "sentinel-iso-security-floor" { nativeBuildInputs = securityFloorTools; } ''
+            ${securityFloorSetup}
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} \
+              ${pkgs.closureInfo { rootPaths = [ iso.system.build.toplevel ]; }}/store-paths
+            initrdStorePaths ${iso.system.build.initialRamdisk}/${iso.system.boot.loader.initrdFile} > iso-initrd.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} iso-initrd.paths
             touch $out
           '';
         # PROV-01 seeding tool, end to end against real e2fsprogs.
