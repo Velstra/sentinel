@@ -241,6 +241,10 @@ Operator certificates are never replaced.
   `swapoff` are pinned too.
 - Management-transaction recovery no longer starts a unit every second
   (86,400 a day, §5.1): the transaction journal starts it.
+  HA config-sync delivery no longer starts a unit every second while a peer
+  is away: one worker retries until the outbox is empty. A configuration
+  warning, such as IDS `block-on-alert` without `never-block`, is logged once
+  per configuration instead of every two seconds.
 
 ## Image, kernel and CVE gate
 
