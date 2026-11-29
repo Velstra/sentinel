@@ -31,11 +31,38 @@ pkgs.testers.runNixOSTest {
       imports = [ self.nixosModules.sentinel ./test-network-seed.nix ];
       networking.hostName = lib.mkForce "fw";
       networking.firewall.enable = lib.mkForce false;
-      virtualisation.vlans = [ 1 2 3 ];
+      virtualisation.vlans = [ 1 2 3 4 ];
       virtualisation.memorySize = 3072;
       networking.interfaces.eth1.ipv4.addresses = [ { address = "10.1.0.1"; prefixLength = 24; } ];
       networking.interfaces.eth2.ipv4.addresses = [ { address = "10.2.0.1"; prefixLength = 24; } ];
       networking.interfaces.eth3.ipv4.addresses = [ { address = "10.3.0.1"; prefixLength = 24; } ];
+      # Unzoned, so it stays up while the data plane is stopped below.
+      networking.interfaces.eth4.ipv4.addresses = [ { address = "10.4.0.1"; prefixLength = 24; } ];
+    };
+  # Receives the sandboxed link watch's alert webhook.
+  nodes.receiver =
+    { lib, pkgs, ... }:
+    {
+      networking.firewall.enable = false;
+      virtualisation.vlans = [ 4 ];
+      networking.interfaces.eth1.ipv4.addresses = [ { address = "10.4.0.2"; prefixLength = 24; } ];
+      systemd.services.hook-sink = {
+        wantedBy = [ "multi-user.target" ];
+        after = [ "network.target" ];
+        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -u ${pkgs.writeText "hook-sink.py" ''
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          class H(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                  with open("/var/log/hooks.log", "ab", buffering=0) as f:
+                      f.write(body.rstrip(b"\n") + b"\n")
+                  self.send_response(204)
+                  self.end_headers()
+
+          HTTPServer(("0.0.0.0", 9000), H).serve_forever()
+        ''}";
+      };
     };
   testScript = ''
     import json
@@ -53,7 +80,8 @@ pkgs.testers.runNixOSTest {
             + " commit save exit | sentinel configure\" 2>&1"
         )
 
-    fw.start()
+    start_all()
+    receiver.wait_for_unit("hook-sink.service")
     fw.wait_for_unit("multi-user.target")
     fw.wait_for_unit("sentinel-boot.service")
     fw.wait_for_unit("velstra.service")
@@ -73,7 +101,8 @@ pkgs.testers.runNixOSTest {
     )
     configure(
         "set services ids interface eth1",
-        'set services ids rule alert icmp any any -> any any (msg:"privileges"; itype:8; sid:1000001; rev:1;)',
+        # \" survives the double-quoted `su -c` as a plain quote.
+        'set services ids rule alert icmp any any -> any any (msg:\\"privileges\\"; itype:8; sid:1000001; rev:1;)',
         "set services ids block-on-alert true",
     )
     configure(
@@ -90,6 +119,7 @@ pkgs.testers.runNixOSTest {
         "set services port-mapping wan-zone wan",
     )
     configure("set services syslog target 127.0.0.1")
+    configure("set services alerts webhook http://10.4.0.2:9000/hook")
     configure(
         "set services mdns interface eth1",
         "set services mdns interface eth3",
@@ -171,7 +201,7 @@ pkgs.testers.runNixOSTest {
         "CAP_AUDIT_CONTROL", "CAP_AUDIT_READ", "CAP_CHECKPOINT_RESTORE",
     }
     BIND = ["CAP_NET_BIND_SERVICE"]
-    DNSMASQ = ["CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE", "CAP_NET_RAW", "CAP_SETGID", "CAP_SETUID"]
+    DNSMASQ = ["CAP_CHOWN", "CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE", "CAP_NET_RAW", "CAP_SETGID", "CAP_SETUID"]
     EXPECTED = {
         "sentinel-api": (sorted(set(CAPS) - API_DENIED), "0"),
         "sentinel-link-watch": ([], "0"),
@@ -228,5 +258,25 @@ pkgs.testers.runNixOSTest {
     )
     assert "rack 4" in out, out
     fw.wait_until_succeeds("curl -fsSk --max-time 5 https://127.0.0.1:8080/api/v1/health", timeout=60)
+
+    # A sandbox that costs a daemon a privilege it tries to use shows as a
+    # refusal in its own log, not as a failed unit: Suricata (CAP_SYS_NICE,
+    # CAP_IPC_LOCK), avahi, dnsmasq, rsyslog.
+    for unit in ("sentinel-ids", "sentinel-mdns", "sentinel-dhcp-relay", "sentinel-syslog", "sentinel-snmpd"):
+        journal = fw.succeed(f"journalctl -b -u {unit}.service --no-pager")
+        refused = [line for line in journal.splitlines()
+                   if any(word in line for word in ("Operation not permitted", "Permission denied",
+                                                    "capabilit", "Read-only file system"))]
+        print(f"CAPLOG {unit}: {refused}")
+        assert not refused, f"{unit} was refused something: {refused}"
+
+    # The sandboxed link watch still delivers its alert: a zoned link that
+    # stays down for 30 s is reported over the webhook (curl, from inside
+    # its sandbox). Stopping the agent would not do: its pinned hooks keep
+    # the links up.
+    fw.succeed("ip link set eth3 down")
+    receiver.wait_until_succeeds("grep -q 'held down' /var/log/hooks.log", timeout=120)
+    assert "eth3" in receiver.succeed("cat /var/log/hooks.log")
+    fw.succeed("ip link set eth3 up")
   '';
 }

@@ -1512,6 +1512,8 @@
             # dnsmasq drops to nobody itself, keeping NET_ADMIN + NET_RAW.
             serviceConfig = sandbox [
               "CAP_NET_ADMIN" "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" "CAP_SETUID" "CAP_SETGID"
+              # it hands its pid file to the user it drops to
+              "CAP_CHOWN"
             ] // {
               ProtectSystem = "full";
               Type = "exec";
@@ -1616,6 +1618,8 @@
             ];
             serviceConfig = sandbox [
               "CAP_NET_ADMIN" "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" "CAP_SETUID" "CAP_SETGID"
+              # it hands its pid file to the user it drops to
+              "CAP_CHOWN"
             ] // {
               ProtectSystem = "full";
               Type = "exec";
