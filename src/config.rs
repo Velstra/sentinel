@@ -4375,12 +4375,14 @@ pub struct Ha {
     pub management_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_identity: Option<HaIdentity>,
-    /// The witness lease in milliseconds (default 250). Set the witness's
-    /// `lease-ms` to the same value: a member honours the shorter of the two.
+    /// The witness lease in milliseconds (default 1000 in witness mode, 250 in
+    /// two-node mode; 1.0.0 used 250 for both). Set the witness's `lease-ms`
+    /// to the same value: a member honours the shorter of the two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_ms: Option<u64>,
-    /// Bound on one complete witness exchange (default 80), about three round
-    /// trips. `2 x io-timeout-ms + 45` must not exceed `lease-ms`.
+    /// Bound on one complete witness exchange (default 250 in witness mode, 80
+    /// in two-node mode), about three round trips. `2 x io-timeout-ms + 45`
+    /// must not exceed `lease-ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_timeout_ms: Option<u64>,
 }

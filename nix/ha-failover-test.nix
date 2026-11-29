@@ -193,13 +193,14 @@ let
         time.sleep(1)
     print("log-stall pipes full", {"wren": wren_dropped, "agent": agent_dropped})
     # Then make the lease task itself log, with its pipe full: delay the
-    # master's packets on its control link (eth3, to the witness) by 21 ms
+    # master's packets on its control link (eth3, to the witness) by 70 ms
     # for 3 s. A witness exchange waits on three of them (connect, handshake,
-    # request), about 65 ms: inside the 80 ms I/O budget, so every renewal
-    # still succeeds, but past the 60 ms threshold of the "close to its I/O
-    # budget" warning, which the lease task writes. Blocking, that write never
-    # returns and the lease lapses; lossy, the line is dropped.
-    master.succeed("systemd-run --unit=log-stall-slow --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/sh -c 'sleep 2; tc qdisc add dev eth3 root netem delay 21ms; sleep 3; tc qdisc del dev eth3 root'")
+    # request), about 210 ms: inside the default 250 ms I/O budget, so every
+    # renewal still succeeds, but past the 187 ms threshold (three quarters)
+    # of the "close to its I/O budget" warning, which the lease task writes.
+    # Blocking, that write never returns and the lease lapses; lossy, the line
+    # is dropped. (21 ms did this against 1.0.0's 80 ms budget.)
+    master.succeed("systemd-run --unit=log-stall-slow --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/sh -c 'sleep 2; tc qdisc add dev eth3 root netem delay 70ms; sleep 3; tc qdisc del dev eth3 root'")
     quiet_end=time.monotonic()+60
     while time.monotonic()<quiet_end:
         seen.add(term_sample())
@@ -575,7 +576,11 @@ in pkgs.testers.runNixOSTest {
     ''}
     time.sleep(2)
     after=json.loads(client.succeed("cat /tmp/stream-status"))
-    if after["count"] <= before+20 or after["maximum_gap"] >= ha_bound.HA_GAP_MAX+ha_extra:
+    # The stream's gap backstop: a takeover within 3 R_min is answered by the
+    # 3R retry (HA_GAP_MAX); the leased first fault's design is a lease long,
+    # so the 7R retry may answer it (its fault-to-resume bound covers that).
+    gap_max = ${if leased then "max(ha_bound.HA_GAP_MAX, ha_bound.ha_fault_to_resume_max(\"wren crash\"))" else "ha_bound.HA_GAP_MAX"}
+    if after["count"] <= before+20 or after["maximum_gap"] >= gap_max+ha_extra:
         print(f"TCP progress before crash={before}, after={after}")
         print(backup.succeed("sentinel show firewall flows; sentinel show firewall statistics; ip -s neighbour; journalctl -u velstra --no-pager -n 100"))
         for node in (client, server):
@@ -588,9 +593,12 @@ in pkgs.testers.runNixOSTest {
     # (a) takeover within its bound, (b) the first retry after the new
     # owner's ARP answered. Inside a WireGuard tunnel the retries are not on
     # the client's underlay link; that variant keeps the backstop only.
-    ha_bound.ha_takeover(client,anchor,backup.succeed("cat /sys/class/net/eth2/address").strip(),"10.2.0.100","10.1.0.10",8443)
+    # The leased first fault is a wren stop: its class's design, which grows
+    # with the lease (VRRP keeps the generic bound).
+    ha_bound.ha_takeover(client,anchor,backup.succeed("cat /sys/class/net/eth2/address").strip(),"10.2.0.100","10.1.0.10",8443,
+                         takeover_max=${if leased then "ha_bound.HA_TAKEOVER_DESIGN[\"wren crash\"]" else "ha_bound.HA_TAKEOVER_MAX"})
     ''}
-    assert after["maximum_gap"] < ha_bound.HA_GAP_MAX+ha_extra, after
+    assert after["maximum_gap"] < gap_max+ha_extra, after
     ${pkgs.lib.optionalString leased ''
     # Old process is paused, yet its still-live kernel must enforce expiry.
     master.succeed(python_command('import json,time; r=json.load(open("/run/velstra/ha/role.json")); assert r["deadline_ns"] < time.clock_gettime_ns(time.CLOCK_BOOTTIME)'))

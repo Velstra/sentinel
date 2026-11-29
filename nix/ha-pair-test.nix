@@ -40,9 +40,17 @@ let
     };
     protocols.vrrp=[({name="wan";interface="eth1";vrid=42;virtual-address=["10.1.0.100"];priority=if node==1 then 200 else 100;} // pkgs.lib.optionalAttrs (twoNode && node==1) {preempt=true;})];
   };
+  # The test driver forwards every journal line to the emulated serial console,
+  # and journald writes it synchronously: velstra's 5 s statistics table then
+  # stalls the guest past a witness lease, and a member with no peer drops and
+  # re-takes its VIPs for no reason an appliance has (nix/ha-failover-test.nix
+  # quietConsole; an appliance forwards nothing to a console).
+  quietConsole = { lib, ... }: {
+    services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+  };
   member = node: {config,lib,...}: {
     networking.hostName=lib.mkForce (if node==1 then "primary" else "secondary");
-    imports=[self.nixosModules.sentinel];
+    imports=[self.nixosModules.sentinel quietConsole];
     # Actual guest NICs have different names, not just mocked identities. Their
     # logical VLAN names differ too: pairing must preserve both local profiles.
     virtualisation.vlans=[];
@@ -77,7 +85,7 @@ in pkgs.testers.runNixOSTest {
   } // pkgs.lib.optionalAttrs (!twoNode) {
     witness={lib,...}: {
       networking.hostName=lib.mkForce "witness";
-      imports=[self.nixosModules.sentinel];
+      imports=[self.nixosModules.sentinel quietConsole];
       virtualisation.vlans=[3];virtualisation.memorySize=1536;
       networking.firewall.enable=lib.mkForce false;
       services.velstra.interface=lib.mkForce "eth1";
@@ -174,6 +182,49 @@ in pkgs.testers.runNixOSTest {
         except Exception:
             dump_ha()
             raise
+    term_script='import json; print(json.load(open("/run/velstra/ha/role.json"))["authority"]["term"])'
+    withdrawals="journalctl -u wren -o cat --no-pager | grep -c 'HA VIP withdrawal decision' || true"
+    def hold_term(member, label, seconds, act=None, known_limit=False):
+        # Neither a new term nor a VIP withdrawal: a sole member re-taking its
+        # VIPs under the same term still dropped them for its clients.
+        term=int(member.succeed(python_command(term_script)).strip())
+        before=int(member.succeed(withdrawals).strip())
+        seen=set()
+        if act:
+            member.succeed(act)
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:
+            seen.add(int(member.succeed(python_command(term_script)).strip()))
+            time.sleep(1)
+        member.succeed("sentinel show vrrp | grep -q 'HA Master'")
+        dropped=int(member.succeed(withdrawals).strip())-before
+        if known_limit:
+            # The documented limit (ha.md, two-node mode): the VIPs may drop on
+            # the stall, but the member must take them back and keep its term.
+            print(f"KNOWN LIMIT (ha.md two-node): {label}: {dropped} VIP withdrawals, term {term}")
+            assert seen=={term},("the two-node sole member did not recover its term",label,term,sorted(seen))
+            return
+        assert seen=={term} and dropped==0,("the sole member did not hold its VIPs: "+label,term,sorted(seen),dropped,member.execute("journalctl -u wren -o cat --no-pager | grep 'HA VIP withdrawal decision' | tail -n 3")[1])
+    def sole_member_holds(member):
+        # With its peer down, the remaining member is the only owner there is:
+        # it must keep one term and its VIPs, not drop and re-take them every
+        # few seconds.
+        wait_role(member,"Master")
+        # A burst through the journal: what stalls a member on the test console
+        # (velstra's 5 s statistics table), which quietConsole keeps off the
+        # emulated serial port.
+        hold_term(member,"journal burst",20,"seq 3000 | systemd-cat -t sole-member-burst -p info")
+        # A stall of the data-plane agent, as a heavy commit or CPU steal on a
+        # cloud VM causes: velstra stopped for 300 ms, three times. Its report
+        # goes stale after 100 ms, renewals stop, and the default witness lease
+        # (1000 ms) must outlast the rest; 1.0.0's 250 ms did not. Two-node mode
+        # keeps 250 ms (its peer timeout spans four leases inside the data
+        # plane's 1500 ms budget): there the stall still drops the VIPs, a
+        # documented limit (ha.md) measured here rather than skipped (3 of 3
+        # stalls on 2026-11-29); the 1.1 fix is docs/design/ha-lease-stall-tolerance.md.
+        hold_term(member,"300 ms data-plane agent stalls",12,
+            "pid=$(systemctl show -P MainPID velstra.service); test \"$pid\" -gt 0 || exit 1; for i in 1 2 3; do kill -STOP $pid; sleep 0.3; kill -CONT $pid; sleep 3; done",
+            known_limit=two_node)
     def wait_role(node, role, timeout=25):
         try:
             node.wait_until_succeeds("sentinel show vrrp | grep -q 'HA "+role+"'",timeout=timeout)
@@ -268,6 +319,8 @@ in pkgs.testers.runNixOSTest {
             secondary.wait_until_succeeds(python_command('import tomllib; assert not tomllib.load(open("/var/lib/sentinel/appliance.toml","rb"))["system"]["ha"]["preempt"]'),timeout=30)
             wait_outbox(primary)
         node.shutdown()
+        if node is primary:
+            sole_member_holds(secondary)
         node.start()
         for unit in ("multi-user.target","sentinel-boot.service","velstra.service","wren.service","sentinel-api.service"):
             node.wait_for_unit(unit)

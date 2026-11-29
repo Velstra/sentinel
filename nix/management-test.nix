@@ -165,6 +165,14 @@ pkgs.testers.runNixOSTest {
         fw.succeed("hostname | grep -x fw")
         fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=30)
 
+    def main_pid(unit):
+        # Never `kill $(systemctl show -P MainPID ...)`: between a watcher's
+        # exit and its restart MainPID is 0, and `kill 0` signals the shell's
+        # own process group, the test backdoor included (checks.api hung).
+        return fw.wait_until_succeeds(
+            "p=$(systemctl show -P MainPID " + unit + "); test \"$p\" -gt 0 && echo $p", timeout=30
+        ).strip()
+
     def watcher_invocation():
         return fw.succeed("systemctl show -P InvocationID sentinel-apply-recovery.service").strip()
 
@@ -179,7 +187,7 @@ pkgs.testers.runNixOSTest {
         # journal written between the watcher's last look and its exit.
         request("config/document", candidate("watcher-ends"))
         before = watcher_invocation()
-        fw.succeed("kill -TERM $(systemctl show -P MainPID sentinel-apply-recovery.service)")
+        fw.succeed("kill -TERM " + main_pid("sentinel-apply-recovery.service"))
         fw.wait_until_succeeds(
             "test \"$(systemctl show -P InvocationID sentinel-apply-recovery.service)\" != " + before
             + " && systemctl is-active sentinel-apply-recovery.service", timeout=20)
@@ -198,14 +206,20 @@ pkgs.testers.runNixOSTest {
         fw.succeed("test -f " + pending)
         reverted()
         fw.succeed("rm /run/systemd/system/sentinel-apply-recovery.service.d/hold.conf && systemctl daemon-reload")
+        # The watcher that recovered it exits into the same 15 s hold (its
+        # ExecStopPost was loaded before the reload): wait it out, or the next
+        # subtest's journal queues a start behind it, which its mask then
+        # cancels, leaving no watcher (MainPID 0) to kill.
+        fw.wait_until_succeeds("test $(systemctl show -P ActiveState sentinel-apply-recovery.service) = inactive", timeout=60)
 
     with subtest("a journal replaced while no watcher runs starts one"):
         request("config/document", candidate("rename-over"))
         # Keep the watcher dead: masked, neither its re-check nor Restart= can
         # start it. Then replace the journal the way the writer does, by
         # renaming a new file over it.
+        watcher = main_pid("sentinel-apply-recovery.service")
         fw.succeed("systemctl mask --runtime sentinel-apply-recovery.service")
-        fw.succeed("kill -KILL $(systemctl show -P MainPID sentinel-apply-recovery.service)")
+        fw.succeed("kill -KILL " + watcher)
         fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=20)
         fw.succeed("systemctl unmask --runtime sentinel-apply-recovery.service")
         fw.succeed("systemctl reset-failed sentinel-apply-recovery.service || true")

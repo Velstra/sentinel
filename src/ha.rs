@@ -27,8 +27,28 @@ const WITNESS_KEY_LABEL: &[u8] = b"Velstra Sentinel witness key v1\0";
 // are spent out of the lease. One exchange is about three round trips and is
 // abandoned after the I/O budget; the lease must outlast one abandoned exchange,
 // the coordinator's poll and the safety margin.
-pub const LEASE_MS: u64 = 250;
-pub const IO_MS: u64 = 80;
+//
+// Witness mode, the default, leases for a second. 1.0.0 leased for 250 ms with
+// an 80 ms exchange: any stall over about 170 ms (a heavy commit, CPU steal on
+// a cloud VM) let the lease lapse, and a member with no peer to hand over to
+// dropped and re-took its VIPs. A lapsed lease costs a takeover that much
+// later; it never costs the fence.
+pub const LEASE_MS: u64 = 1000;
+pub const IO_MS: u64 = 250;
+// Two-node mode keeps the short lease: its peer timeout (750..1200 ms) must
+// span four lease periods, and its decision the data plane's 1500 ms
+// complete-state freshness.
+pub const TWO_NODE_LEASE_MS: u64 = 250;
+pub const TWO_NODE_IO_MS: u64 = 80;
+/// The member's lease and exchange budget: what is configured, else its mode's
+/// default.
+pub fn timing(ha: &crate::config::Ha) -> (u64, u64) {
+    let (lease, io) = match ha.mode {
+        HaMode::Witness => (LEASE_MS, IO_MS),
+        HaMode::TwoNode => (TWO_NODE_LEASE_MS, TWO_NODE_IO_MS),
+    };
+    (ha.lease_ms.unwrap_or(lease), ha.io_timeout_ms.unwrap_or(io))
+}
 const POLL_MS: u64 = 25;
 const MARGIN_MS: u64 = 20;
 const MAX_LEASE_MS: u64 = 10_000;
@@ -257,12 +277,11 @@ fn validate_two_node(a: &Appliance, ha: &crate::config::Ha) -> Result<()> {
     let timeout = ha.peer_timeout_ms.unwrap_or(PEER_TIMEOUT_MS);
     let delay = ha.startup_delay_ms.unwrap_or(STARTUP_DELAY_MS);
     ensure!(
-        (750..=1200).contains(&timeout)
-            && timeout >= ha.lease_ms.unwrap_or(LEASE_MS).saturating_mul(4),
+        (750..=1200).contains(&timeout) && timeout >= timing(ha).0.saturating_mul(4),
         "two-node HA peer-timeout-ms must be 750..1200 and at least four lease periods"
     );
     ensure!(
-        timeout + ha.io_timeout_ms.unwrap_or(IO_MS) + POLL_MS + MARGIN_MS < 1500,
+        timeout + timing(ha).1 + POLL_MS + MARGIN_MS < 1500,
         "two-node HA decision must fit the dataplane's 1500ms complete-state freshness budget"
     );
     ensure!(
@@ -342,7 +361,7 @@ pub fn dataplane(a: &Appliance) -> Option<DataplaneHa> {
         } else {
             Vec::new()
         },
-        role_fresh_ms: role_fresh_ms(ha.io_timeout_ms.unwrap_or(IO_MS)),
+        role_fresh_ms: role_fresh_ms(timing(ha).1),
         wireguard_policy: wireguard_policy(a),
         wireguard: a
             .vpn
@@ -377,8 +396,8 @@ pub fn routing(a: &Appliance) -> Option<RoutingHa> {
             a.system.config_sync.secret.as_deref().unwrap_or_default(),
             &ha.cluster,
         ),
-        lease_ms: ha.lease_ms.unwrap_or(LEASE_MS),
-        io_ms: ha.io_timeout_ms.unwrap_or(IO_MS),
+        lease_ms: timing(ha).0,
+        io_ms: timing(ha).1,
         priority: ha.priority(),
         preempt: ha.preempt,
         wireguard_policy: wireguard_policy(a),
@@ -497,10 +516,8 @@ pub fn validate(a: &Appliance) -> Result<()> {
     let Some(ha) = &a.system.ha else {
         return Ok(());
     };
-    check_budget(
-        ha.lease_ms.unwrap_or(LEASE_MS),
-        ha.io_timeout_ms.unwrap_or(IO_MS),
-    )?;
+    let (lease, io) = timing(ha);
+    check_budget(lease, io)?;
     match ha.mode {
         HaMode::Witness => {
             let witness = numeric_endpoint(&ha.witness)?;
@@ -1313,8 +1330,13 @@ pub fn pair(
             .ha
             .as_ref()
             .map_or((None, None), |h| (h.lease_ms, h.io_timeout_ms));
-        let io = io_timeout_ms.unwrap_or(IO_MS);
-        check_budget(lease_ms.unwrap_or(LEASE_MS), io)?;
+        let (lease, io) = timing(&crate::config::Ha {
+            mode: selected_mode,
+            lease_ms,
+            io_timeout_ms,
+            ..Default::default()
+        });
+        check_budget(lease, io)?;
         if selected_mode == HaMode::Witness {
             check_witness_rtt(witness_rtt(&witness)?, io)?;
         }
@@ -2164,6 +2186,58 @@ mod tests {
                 .find(|i| i.name == "enp0s20f0u1")
                 .unwrap()
                 .hw_id
+        );
+    }
+
+    /// A 250 ms witness lease dropped a sole member's VIPs on any stall over
+    /// about 170 ms (a heavy commit, CPU steal on a cloud VM). Witness mode
+    /// now defaults to a 1000 ms lease and a 250 ms exchange budget for the
+    /// members, the witness and the data-plane guard alike. Two-node mode keeps
+    /// 250/80: its peer timeout must span four leases inside 1500 ms. Explicit
+    /// values are never changed.
+    #[test]
+    fn witness_mode_defaults_to_a_one_second_lease_two_node_keeps_its_own() {
+        let a = paired_fixture();
+        let ha = a.system.ha.as_ref().unwrap();
+        assert!(ha.lease_ms.is_none() && ha.io_timeout_ms.is_none());
+        let routed = serde_json::to_value(routing(&a).unwrap()).unwrap();
+        assert_eq!(
+            (routed["lease_ms"].as_u64(), routed["io_ms"].as_u64()),
+            (Some(1000), Some(250))
+        );
+        let guard = serde_json::to_value(dataplane(&a).unwrap()).unwrap();
+        assert_eq!(guard["role_fresh_ms"], 300);
+        let key = witness_key(
+            a.system.config_sync.secret.as_deref().unwrap(),
+            "test-cluster-0123456789",
+        );
+        let witness = witness_appliance(&format!(
+            "key=\"{key}\"\ncluster=\"test-cluster-0123456789\"\nmember=[\"10.20.0.1\",\"10.20.0.2\"]\n"
+        ))
+        .unwrap();
+        let runtime = witness_runtime(witness.system.ha_witness.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            runtime.lease_ms, 1000,
+            "the witness must not grant a shorter lease"
+        );
+
+        let two = two_node_members();
+        let routed = serde_json::to_value(routing(&two).unwrap()).unwrap();
+        assert_eq!(
+            (routed["lease_ms"].as_u64(), routed["io_ms"].as_u64()),
+            (Some(250), Some(80))
+        );
+        two.validate().unwrap();
+
+        let mut explicit = paired_fixture();
+        let ha = explicit.system.ha.as_mut().unwrap();
+        ha.lease_ms = Some(250);
+        ha.io_timeout_ms = Some(80);
+        explicit.validate().unwrap();
+        let routed = serde_json::to_value(routing(&explicit).unwrap()).unwrap();
+        assert_eq!(
+            (routed["lease_ms"].as_u64(), routed["io_ms"].as_u64()),
+            (Some(250), Some(80))
         );
     }
 
@@ -3072,8 +3146,8 @@ mod tests {
         check_budget(LEASE_MS, IO_MS).unwrap();
         let error = check_budget(250, 150).unwrap_err().to_string();
         assert!(error.contains("at least 345"), "{error}");
-        check_witness_rtt(Duration::from_millis(20), IO_MS).unwrap();
-        let error = check_witness_rtt(Duration::from_millis(50), IO_MS)
+        check_witness_rtt(Duration::from_millis(20), TWO_NODE_IO_MS).unwrap();
+        let error = check_witness_rtt(Duration::from_millis(50), TWO_NODE_IO_MS)
             .unwrap_err()
             .to_string();
         assert!(
@@ -3082,7 +3156,7 @@ mod tests {
         );
         let mut a = paired_fixture();
         let guard = serde_json::to_value(dataplane(&a).unwrap()).unwrap();
-        assert_eq!(guard["role_fresh_ms"], 130);
+        assert_eq!(guard["role_fresh_ms"], 300);
         let ha = a.system.ha.as_mut().unwrap();
         ha.lease_ms = Some(250);
         ha.io_timeout_ms = Some(150);

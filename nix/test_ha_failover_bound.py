@@ -16,7 +16,8 @@ ANCHOR = 1000.0
 def stream(gap_from, gap_to, until=None, step=0.03):
     """Reply times every `step` s, with no reply between gap_from and gap_to (anchor-relative)."""
     times, t = [], ANCHOR - 1.0
-    until = gap_to + 1.2 if until is None else until
+    # Long enough after the gap for the stream to count as steady again.
+    until = gap_to + bound.HA_STREAM_SETTLE + 0.2 if until is None else until
     while t < ANCHOR + until:
         if not (ANCHOR + gap_from < t < ANCHOR + gap_to):
             times.append(round(t, 3))
@@ -52,7 +53,7 @@ class Resume(unittest.TestCase):
     def test_a_short_stall_before_the_outage_is_not_its_end(self):
         # A 0.15 s stall right after the anchor, then the real outage: the
         # resume is the end of the longest silence, once the stream is steady.
-        times = [t for t in stream(1.0, 2.0, until=3.2) if not (ANCHOR + 0.10 < t < ANCHOR + 0.25)]
+        times = [t for t in stream(1.0, 2.0) if not (ANCHOR + 0.10 < t < ANCHOR + 0.25)]
         early = [t for t in times if t < ANCHOR + 0.6]
         self.assertIsNone(bound.ha_resume(early, ANCHOR, outage=True))
         resumed = bound.ha_resume(times, ANCHOR, outage=True)
