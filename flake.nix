@@ -1978,6 +1978,9 @@
         legacy-hash-login = import ./nix/legacy-hash-login-test.nix { inherit pkgs self; };
         image-first-boot = import ./nix/image-first-boot-test.nix { inherit pkgs self; seedImage = seedImage; };
         image-first-boot-mke2fs = import ./nix/image-first-boot-test.nix { inherit pkgs self; seeding = "mke2fs"; };
+        # P0-1 (audit 2026-11-27): hw-id names on Q35/UEFI, 4 NICs, across a reboot.
+        hwid-boot = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; };
+        hwid-boot-kernel-names = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; naming = "kernel"; };
         # IMG-06: no compiler, binutils, kernel headers or -dev output may ship.
         image-closure = pkgs.runCommand "sentinel-image-closure" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           # The one reviewed exception: every NixOS setuid wrapper (sudo, su,
