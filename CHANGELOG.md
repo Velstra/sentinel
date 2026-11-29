@@ -155,11 +155,14 @@ See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do be
   several threads at start-up, which shortens every agent (re)start. On 6.18
   the verifier does more work for the same object than on 6.12, and a serial
   load made HA pairing and the IPsec restart checks run past their limits.
-- 25 regression tests that no check imported (commit-confirm, confirm-crash,
-  NAT expiry, HA rejoin, fragment handoff, management ingress and others) run
-  as flake checks again, their stale fixtures repaired, and
-  `checks.test-registry` refuses a `nix/*-test.nix` or test suite that no
-  check reaches.
+- Tests that existed but that no check or workflow ran now run: 14 VM tests
+  (commit-confirm and its crash and boot cases, HA rejoin, management ingress
+  and bind, SSH listen at boot, RADIUS interop, NAT admission collision),
+  three kernel fragment tests, the layout, react, health and HA-mode console
+  suites (21 new flake checks), and two Python suites in CI. Their stale
+  fixtures are repaired; tests stale against the current data plane are
+  quarantined with the reason. `checks.test-registry` fails on any test
+  definition no gate reaches.
 - The CLA workflow runs only when the repository variable `CLA_ENFORCED` is
   set; it failed at set-up on every pull request.
 - The HA handbook says which HA channels are encrypted (configuration sync)
