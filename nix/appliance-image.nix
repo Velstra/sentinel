@@ -284,6 +284,13 @@ in
     system.build.finalImageSigned =
       pkgs.runCommand "${cfg.osId}-signed"
         {
+          # A disk image carries its own store. Nix's reference scan still
+          # finds store hashes in its bytes (the initrd's directory names
+          # inside the UKI) and made the image "depend" on unpatched builds
+          # it never uses: the installer ISO, which bundles this image,
+          # shipped glibc 2.42-103 through them.
+          __structuredAttrs = true;
+          unsafeDiscardReferences.out = true;
           nativeBuildInputs = [
             pkgs.mtools
             pkgs.sbsigntool
