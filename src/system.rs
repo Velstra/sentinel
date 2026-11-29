@@ -3049,7 +3049,8 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
                 // The resolver itself, and the helpers that hand a tool name
-                // to it: the privileged runners and the installer's `run`.
+                // to it: the privileged runners, the installer's `run` and the
+                // telemetry poller's `command`.
                 for call in [
                     "bin(\"",
                     "run_priv(\"",
@@ -3057,6 +3058,7 @@ mod tests {
                     "sudo(\"",
                     "run(\"",
                     "run_stdin(\"",
+                    "command(\"",
                 ] {
                     for (at, _) in text.match_indices(call) {
                         let rest = &text[at + call.len()..];
@@ -3072,12 +3074,16 @@ mod tests {
                 }
             }
         }
-        assert!(names.contains("haproxy") && names.len() > 40, "{names:?}");
+        assert!(
+            names.contains("haproxy") && names.contains("wg") && names.len() > 40,
+            "{names:?}"
+        );
         let mut missing = Vec::new();
         for name in &names {
-            // `sudo` is the setuid wrapper on the wrapper's PATH prefix, and
-            // `sentinel-self` resolves to this very binary.
-            if ["sudo", "sentinel-self"].contains(&name.as_str()) {
+            // `sudo` is the setuid wrapper on the wrapper's PATH prefix,
+            // `sentinel-self` resolves to this very binary, and `sh` is what
+            // the telemetry poller's own tests run.
+            if ["sudo", "sentinel-self", "sh"].contains(&name.as_str()) {
                 continue;
             }
             match bin_var(name) {
