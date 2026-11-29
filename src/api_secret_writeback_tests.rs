@@ -138,6 +138,72 @@ async fn a_marker_follows_its_element_not_its_position() {
     );
 }
 
+/// P0-5b: a read-write account is an administrator, not a key escrow. No door
+/// hands it another account's TOTP seed or password hash, or any VPN, AAA or
+/// routing secret — and it can still edit the whole document, because what it
+/// sends back keeps every secret it was not shown.
+#[tokio::test]
+async fn an_account_reads_no_secret_and_still_edits_the_whole_document() {
+    let (st, _, vera) = secret_state();
+    let before = saved_secrets(&st.config_path);
+    let app = router(st.clone());
+    let (toml, revision) = document_for(&app, &vera).await;
+    let shown: Vec<_> = before
+        .iter()
+        .filter(|s| toml.contains(s.as_str()))
+        .collect();
+    assert!(shown.is_empty(), "the document showed {shown:?}");
+    assert!(toml.contains(REDACTED));
+
+    // Every `show` the account runs is told to withhold every secret.
+    let caller = resolve_caller(&st, &vera).unwrap();
+    let words = vec!["configuration".to_string()];
+    let command = show_command(
+        Path::new("/bin/true"),
+        &words,
+        &st.config_path,
+        show_disclosure(&caller, &axum::http::HeaderMap::new()),
+    );
+    let level = command
+        .get_envs()
+        .find(|(k, _)| *k == redact::ENV)
+        .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
+    assert_eq!(level.as_deref(), Some("secrets"));
+
+    let edited = toml.replace("hostname = \"fixture\"", "hostname = \"edited\"");
+    assert_ne!(edited, toml);
+    let resp = app
+        .clone()
+        .oneshot(request_as(
+            "POST",
+            "/api/v1/config/document",
+            &vera,
+            json!({"toml": edited, "expected_revision": revision}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = body_string(resp).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pending: Value = serde_json::from_str(&body).unwrap();
+    let resp = app
+        .clone()
+        .oneshot(request_as(
+            "POST",
+            "/api/v1/config/confirm",
+            &vera,
+            json!({"id": pending["pending"]["id"]}).to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        Appliance::load(&st.config_path).unwrap().system.hostname,
+        "edited"
+    );
+    assert_eq!(saved_secrets(&st.config_path), before, "a secret changed");
+}
+
 /// The CLI door the console stages through cannot store the marker either:
 /// typed as a value, it is refused at commit with the place named.
 #[tokio::test]

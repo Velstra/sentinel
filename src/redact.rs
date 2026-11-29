@@ -13,14 +13,17 @@
 //!
 //! - the **machine credential** (no account behind it — a peer firewall, or the
 //!   operator holding the 0600 token file) sees everything;
-//! - a **read-write account** sees every secret except the machine credential.
-//!   It could set any of the others anyway, so hiding them protects nothing,
-//!   while the machine credential is the one thing an account must not be able
-//!   to turn into: it is the credential the pair's members accept from each
-//!   other (config-sync pushes and pairing), it has no account to withdraw,
-//!   and it is what lets a request skip the account's own limits;
-//! - a **read-only account** sees no secret at all — "may read everything" is
-//!   about the configuration's shape, never about the keys inside it.
+//! - **every account**, read-write or read-only, local or signed in through
+//!   RADIUS, TACACS+ or LDAP, sees no secret at all. "May change everything"
+//!   is not "may read every key": a read-write account that could read the
+//!   document could take every other administrator's TOTP seed and password
+//!   hash, and every VPN and routing key, off the box in one request — and a
+//!   stolen session token could do the same (audit 2026-11-27, P0-5b).
+//!
+//! Editing does not need the cleartext. Every door that takes a document back
+//! reads the marker as "keep the secret that is there" ([`restore_redacted`]),
+//! and admission refuses a marker that survives to a candidate
+//! ([`marker_paths`]), so the marker is never stored as a value.
 
 use std::ffi::OsStr;
 
@@ -111,11 +114,14 @@ pub enum Disclosure {
 impl Disclosure {
     /// What an authenticated caller may see: `user` is `None` for the machine
     /// credential, which has no account behind it.
+    ///
+    /// [`Self::NoMachineCredential`] is never the answer: it is still
+    /// understood when a peer asks for it in [`ENV`] or the stack proxy's
+    /// header, so an older member's request keeps meaning what it meant.
     pub fn for_caller(user: Option<&str>, permission: Permission) -> Self {
         match (user, permission.may_write()) {
-            (_, false) => Disclosure::NoSecrets,
-            (Some(_), true) => Disclosure::NoMachineCredential,
             (None, true) => Disclosure::Full,
+            _ => Disclosure::NoSecrets,
         }
     }
 
@@ -539,9 +545,10 @@ mod tests {
     fn who_is_asking_decides_what_is_disclosed() {
         use Permission::*;
         assert_eq!(Disclosure::for_caller(None, ReadWrite), Disclosure::Full);
+        // P0-5b: a read-write account is shown no secret either.
         assert_eq!(
             Disclosure::for_caller(Some("vera"), ReadWrite),
-            Disclosure::NoMachineCredential
+            Disclosure::NoSecrets
         );
         assert_eq!(
             Disclosure::for_caller(Some("viewer"), ReadOnly),

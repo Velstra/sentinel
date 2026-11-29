@@ -26,7 +26,8 @@ fn failed_show_withholds_unknown_archived_machine_secrets_from_both_account_role
     let output = failed_show(diagnostic.as_bytes(), 7 << 8);
     for (token, expected) in [
         (viewer, Disclosure::NoSecrets),
-        (operator, Disclosure::NoMachineCredential),
+        // P0-5b: a read-write account is shown no secret either.
+        (operator, Disclosure::NoSecrets),
     ] {
         let caller = resolve_caller(&state, &token).unwrap();
         let disclosure = show_disclosure(&caller, &axum::http::HeaderMap::new());

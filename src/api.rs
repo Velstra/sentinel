@@ -2004,10 +2004,11 @@ async fn get_config_document(
             anyhow!("full configuration documents require write access"),
         ));
     }
-    // The full document, but not the machine credential: an account edits the
-    // configuration, it does not become the peer that pushes it. The
-    // credential comes back as the redaction marker, which `apply_document`
-    // reads as "unchanged". The revision is the real document's, so the
+    // The full document, but no secret in it (P0-5b): an account edits the
+    // configuration, it is not handed every administrator's TOTP seed and
+    // every VPN key, and it does not become the peer that pushes it. Each
+    // secret comes back as the redaction marker, which `apply_document` reads
+    // as "unchanged". The revision is the real document's, so the
     // compare-and-swap still guards exactly what is on disk.
     let disclosure = Disclosure::for_caller(caller.user.as_deref(), caller.permission);
     tokio::task::spawn_blocking(move || read_config_document(&state, disclosure))
@@ -6194,7 +6195,7 @@ action="reject"
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        // …given to a read-write account without the machine credential…
+        // …given to a read-write account without any secret (P0-5b)…
         let resp = app
             .clone()
             .oneshot(get("/api/v1/config/document", Some(&vera)))
@@ -6209,7 +6210,11 @@ action="reject"
                 "{credential} reached an account"
             );
         }
-        assert!(toml.contains("zq-ipsec-psk"), "other secrets stay editable");
+        assert_eq!(
+            leaked(&toml),
+            Vec::<String>::new(),
+            "no secret reaches an account"
+        );
         assert!(toml.contains(REDACTED));
         // …and in full to the machine credential.
         let resp = app
@@ -6281,7 +6286,7 @@ action="reject"
                 .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
         assert_eq!(level(&viewer, &none).as_deref(), Some("secrets"));
-        assert_eq!(level(&vera, &none).as_deref(), Some("machine-credential"));
+        assert_eq!(level(&vera, &none).as_deref(), Some("secrets"));
         assert_eq!(level(TOKEN, &none), None);
         // The stack proxy's header only ever narrows.
         let mut narrowing = axum::http::HeaderMap::new();

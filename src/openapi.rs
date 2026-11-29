@@ -347,7 +347,7 @@ const OPERATIONS: &[Operation] = &[
         path: "/api/v1/config/document",
         id: "config-document",
         summary: "Read the complete TOML document.",
-        description: "Write access required. Contains secrets; never cache. Returns toml and CAS revision.",
+        description: "Write access required. Returns toml and CAS revision; never cache. Accounts read every secret as the redaction marker; only the machine credential receives them.",
         parameters: &[],
         body: None,
         answer: "The operation result.",
