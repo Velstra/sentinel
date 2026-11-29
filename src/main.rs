@@ -962,6 +962,14 @@ async fn main() -> Result<()> {
         }
         Command::ApplyConsole { config } => apply_console(config.as_deref()),
         Command::Apply { file, out, reload } => {
+            // Fetch outside the lock (§5.5), and only for a candidate that
+            // admission would take: a refused one fetches nothing.
+            if let Ok(candidate) = Appliance::load(&file)
+                && admission::check_saved(std::path::Path::new(DEFAULT_CONFIG), true, &candidate)
+                    .is_ok()
+            {
+                repl::refresh_groups(&candidate);
+            }
             let _lock = system::apply_lock()?;
             confirm::ensure_idle_for_write(reload.is_some())?;
             safe_apply::ensure_writable(std::path::Path::new(DEFAULT_CONFIG))?;
@@ -1327,6 +1335,36 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
 /// The periodic service must re-render what was actually committed, not undo
 /// a live-only CLI edit by replaying the older saved boot configuration.
 fn refresh_firewall() -> Result<()> {
+    let saved = std::path::Path::new(DEFAULT_CONFIG);
+    let running = std::path::Path::new(session::Session::RUNNING);
+    // Fetch and resolve before the lock, never under it (audit 2026-11-27
+    // §5.5): every other configuration transaction waits on that lock. The
+    // intent read here can be one a commit is about to replace — this unit is
+    // what a commit enqueues for groups it had no answer for — so once the
+    // lock is ours a group still without an answer gets one more fetch, with
+    // the lock released again.
+    for attempt in 0..2 {
+        if let Ok(source) = firewall_refresh_source(saved, running)
+            && let Ok(intent) = Appliance::load_lenient(source)
+        {
+            repl::refresh_groups(&intent);
+        }
+        let lock = system::apply_lock()?;
+        let source = firewall_refresh_source(saved, running)?;
+        if attempt == 0
+            && let Ok(intent) = Appliance::load_lenient(source)
+            && !(feed::unfetched(&intent).is_empty() && domain::unresolved(&intent).is_empty())
+        {
+            drop(lock);
+            continue;
+        }
+        return refresh_firewall_locked();
+    }
+    refresh_firewall_locked()
+}
+
+/// [`refresh_firewall`] once the lock is held and the groups are fetched.
+fn refresh_firewall_locked() -> Result<()> {
     let _lock = system::apply_lock()?;
     // A failed restore may have left an already-restored firewall in service
     // while RUNNING still describes the unconfirmed candidate. Do not replay
@@ -1380,8 +1418,9 @@ fn apply_candidate(
     out: &std::path::Path,
     reload: Option<&str>,
 ) -> Result<()> {
-    // Resolve domain groups before compiling: the compiler only knows addresses,
-    // and this is also the periodic refresh — the timer re-runs exactly this.
+    // Fold in the groups before compiling: the compiler only knows addresses.
+    // Only answers on record are read — the caller holds apply.lock, and the
+    // fetching ran before it (`refresh_firewall`, `repl::refresh_groups`).
     let appliance = identity::with_resolved(&feed::with_fetched(&domain::with_resolved(candidate)));
     // Validation saw feed groups empty. A refresh whose fetched feed no longer
     // fits the data plane leaves the running policy in force and says why.
@@ -1425,6 +1464,11 @@ fn apply_boot(
     // Serialise against a `commit`/API `PUT` that lands mid-boot: this stage
     // stages through the same fixed temp names, so an interleaved writer could
     // corrupt a networkd unit or velstra.toml. Best-effort, held for the stage.
+    // Fetch and resolve before the lock (audit 2026-11-27 §5.5); the seed
+    // below only reads what this recorded.
+    if let Ok(intent) = Appliance::load_lenient(config) {
+        repl::refresh_groups(&intent);
+    }
     let _lock = system::apply_lock()?;
     confirm::ensure_idle_for_write(true)?;
     // Check both selected and default journals before even advancing the boot
@@ -4598,6 +4642,33 @@ mod tests {
         for bad in ["0", "5001", "-1", "1e6", "all", "50; id"] {
             assert!(firewall_log_args(bad, None).is_err(), "accepted {bad:?}");
         }
+    }
+    /// Audit 2026-11-27 §5.5: the firewall apply runs holding apply.lock, and
+    /// every other configuration transaction waits on it. A feed download
+    /// (up to 20 s a URL) or a DNS lookup there made all of them wait for
+    /// somebody else's web server. The apply reads what was fetched; fetching
+    /// happens before the lock is taken.
+    #[test]
+    fn the_locked_firewall_apply_never_fetches_a_feed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let candidate = super::Appliance::from_toml(&format!(
+            "[system]\nhostname = \"fw\"\n[firewall.group.feed]\n\
+             unfetched = [\"https://127.0.0.1:{port}/never-fetched-{}.txt\"]\n",
+            std::process::id()
+        ))
+        .unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("sentinel-locked-apply-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("velstra.toml");
+        super::apply_candidate(&candidate, &out, None).unwrap();
+        assert!(
+            listener.accept().is_err(),
+            "the locked apply contacted the feed publisher"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

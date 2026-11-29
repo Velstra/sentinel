@@ -1763,6 +1763,12 @@ async fn put_config(
     body: String,
 ) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
+        // Downloads and lookups first, outside the lock (audit §5.5).
+        if state.apply.enabled
+            && let Ok(document) = serde_json::from_str::<Value>(&body)
+        {
+            repl::refresh_groups_in(&document);
+        }
         // The secrets restored are the ones the transaction then replaces:
         // read under the same lock `management_replace` takes (reentrant).
         let _transaction = system::apply_lock().map_err(ApiError::internal)?;
@@ -2051,6 +2057,15 @@ fn apply_document(
     caller: &Caller,
 ) -> Result<Json<Value>, ApiError> {
     let disclosure = Disclosure::for_caller(caller.user.as_deref(), caller.permission);
+    // Downloads and lookups first, outside the lock (audit §5.5); a review
+    // compiles nothing, so it fetches nothing.
+    if state.apply.enabled
+        && !request.validate_only
+        && let Ok(document) = toml::from_str::<toml::Value>(&request.toml)
+        && let Ok(document) = serde_json::to_value(document)
+    {
+        repl::refresh_groups_in(&document);
+    }
     let _lock = system::apply_lock().map_err(ApiError::internal)?;
     let _file = system::lock_config_at(&state.config_path.with_extension("transaction.lock"))
         .map_err(ApiError::internal)?;
@@ -2247,9 +2262,15 @@ async fn put_config_sync(
 ) -> Result<Json<Value>, ApiError> {
     require_ha_machine(&state, &caller)?;
     let incoming = Appliance::from_json(&body).map_err(ApiError::bad_request)?;
-    tokio::task::spawn_blocking(move || receive_synced_config(&state, incoming, &query))
-        .await
-        .map_err(|error| ApiError::internal(anyhow!("config-sync task: {error}")))?
+    tokio::task::spawn_blocking(move || {
+        // Downloads and lookups first, outside the lock (audit §5.5).
+        if state.apply.enabled {
+            repl::refresh_groups(&incoming);
+        }
+        receive_synced_config(&state, incoming, &query)
+    })
+    .await
+    .map_err(|error| ApiError::internal(anyhow!("config-sync task: {error}")))?
 }
 
 fn receive_synced_config(
@@ -2663,6 +2684,12 @@ async fn post_configure(
         )));
     }
     tokio::task::spawn_blocking(move || -> Result<Json<Value>, ApiError> {
+        // Downloads and lookups first, outside the lock (audit §5.5): the
+        // batch run once on a scratch session only to learn what the
+        // candidate will name. The real run below, under the lock, decides.
+        if state.apply.enabled && body.lines().any(|line| line.trim() == "commit") {
+            prefetch_configure_groups(&state, &body);
+        }
         let _transaction = system::apply_lock().map_err(ApiError::internal)?;
         let _file = system::lock_config_at(&state.config_path.with_extension("configure.lock")).map_err(ApiError::internal)?;
         let mut candidate = if state.apply.enabled {
@@ -2709,6 +2736,33 @@ async fn post_configure(
         response["output"] = json!(if response.get("pending").is_some() { "commit ok; provisional application started; confirmation required" } else if commit { "commit ok; configuration applied and saved" } else { "validation ok; nothing applied" });
         Ok(Json(with_configuration_advisories(response, &warnings)))
     }).await.map_err(|e|ApiError::internal(anyhow!("configuration task: {e}")))?
+}
+
+/// The groups a `/configure` batch's candidate names, fetched before the
+/// lock: the batch's firewall-group lines are replayed on a scratch session
+/// that is never committed (only those, so no other setter — a key `generate`
+/// among them — runs twice). Anything that does not apply is skipped here and
+/// refused by the real run.
+fn prefetch_configure_groups(state: &ApiState, body: &str) {
+    let Ok(mut scratch) = session::Session::load_live(&state.config_path) else {
+        return;
+    };
+    for line in body.lines() {
+        let Ok(words) = repl::split_line(line) else {
+            continue;
+        };
+        let args: Vec<&str> = words.iter().map(String::as_str).collect();
+        let _ = match args.as_slice() {
+            ["set", rest @ ..] if rest.starts_with(&["firewall", "group"]) => scratch.set(rest),
+            ["delete", rest @ ..] if rest.starts_with(&["firewall", "group"]) => {
+                scratch.delete(rest)
+            }
+            _ => Ok(()),
+        };
+    }
+    if let Ok(candidate) = scratch.preview() {
+        repl::refresh_groups(&candidate);
+    }
 }
 
 /// `POST /api/v1/clear/*path` — run an operational `clear` command.

@@ -9923,6 +9923,13 @@ impl Session {
         }
     }
 
+    /// The candidate as it stands, unvalidated and unadmitted: what a caller
+    /// needs to fetch before it takes the configuration lock
+    /// ([`crate::repl::refresh_groups`]).
+    pub(crate) fn preview(&self) -> Result<Appliance> {
+        self.materialize()
+    }
+
     /// Validate and admit the candidate. Activation is performed by the caller.
     pub fn commit(&mut self) -> Result<Appliance> {
         let _lock = crate::system::apply_lock()?;
