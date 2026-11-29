@@ -2279,12 +2279,21 @@ pub fn openssl(args: &[&str]) -> Result<()> {
     run_priv("openssl", args)
 }
 
+/// Lifetime of an automatic management certificate. Browsers refuse a server
+/// certificate valid for more than 398 days (ERR_CERT_VALIDITY_TOO_LONG).
+const AUTOMATIC_TLS_DAYS: u64 = 397;
+/// Renew this long before expiry. A running API checks twice a day (and on
+/// `systemctl reload`); every start checks too.
+const AUTOMATIC_TLS_RENEW_SECS: u64 = 30 * 86_400;
+
 /// Maintain the AUTOMATIC management certificate, never an explicit operator
-/// certificate. Renew missing SANs or an expiring cert using the surviving key,
+/// certificate. A new identity is an ECDSA P-256 key. Renew missing SANs, an
+/// expiring cert, or one valid longer than browsers accept (1.0.0 minted ten
+/// years) using the surviving key, whatever its type,
 /// so config-sync's SPKI pin remains stable. A lost/mismatched key is an error,
 /// not permission to silently replace the appliance's identity. Publish only a
-/// fully verified certificate, atomically; private staging files are0600 from
-/// creation, including during initial RSA generation.
+/// fully verified certificate, atomically; private staging files are 0600 from
+/// creation, including during initial key generation.
 pub fn ensure_self_signed_cert(cert: &Path, key: &Path, cn: &str, sans: &[String]) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let parent = cert
@@ -2354,7 +2363,7 @@ pub fn ensure_self_signed_cert(cert: &Path, key: &Path, cn: &str, sans: &[String
         "-x509",
         "-sha256",
         "-days",
-        "3650",
+        &AUTOMATIC_TLS_DAYS.to_string(),
         "-out",
         certificate_path,
         "-subj",
@@ -2363,7 +2372,15 @@ pub fn ensure_self_signed_cert(cert: &Path, key: &Path, cn: &str, sans: &[String
         &build_san(cn, sans),
     ]);
     if staged_key.is_some() {
-        command.args(["-newkey", "rsa:2048", "-nodes", "-keyout", key_path]);
+        command.args([
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            key_path,
+        ]);
     } else {
         command.args(["-key", key_path, "-passin", "pass:"]);
     }
@@ -2486,7 +2503,12 @@ fn automatic_tls_cert_ready(cert: &Path, cn: &str, sans: &[String]) -> Result<bo
             .context("checking automatic TLS certificate")?
             .success())
     };
-    if !check(&["x509", "-in", cert, "-noout", "-checkend", "2592000"])?
+    let renew = AUTOMATIC_TLS_RENEW_SECS.to_string();
+    // `-checkend N` succeeds when the certificate is still valid N seconds
+    // from now: one that outlives the browser limit is reissued too.
+    let too_long = ((AUTOMATIC_TLS_DAYS + 1) * 86_400).to_string();
+    if !check(&["x509", "-in", cert, "-noout", "-checkend", &renew])?
+        || check(&["x509", "-in", cert, "-noout", "-checkend", &too_long])?
         || !check(&["verify", "-CAfile", cert, cert])?
     {
         return Ok(false);
@@ -4558,6 +4580,110 @@ mod tests {
         assert_eq!(std::fs::read(fixture.key()).unwrap(), key);
         assert_eq!(cert_pubkey_pin(&fixture.cert()).unwrap(), pin);
         assert_ne!(std::fs::read(fixture.cert()).unwrap(), cert);
+    }
+
+    fn openssl_ok(args: &[&str]) -> bool {
+        Command::new(bin("openssl"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// Whether a certificate's whole lifetime fits in `days` from now: it
+    /// expires within that many days.
+    fn expires_within(cert: &Path, days: u64) -> bool {
+        !openssl_ok(&[
+            "x509",
+            "-in",
+            cert.to_str().unwrap(),
+            "-noout",
+            "-checkend",
+            &(days * 86_400).to_string(),
+        ])
+    }
+
+    /// A browser refuses a server certificate valid for more than 398 days
+    /// (ERR_CERT_VALIDITY_TOO_LONG). A new identity is ECDSA P-256, valid 397.
+    #[test]
+    fn automatic_tls_new_identity_is_p256_and_short_lived() {
+        let fixture = AutomaticTlsFixture::new();
+        fixture.mint();
+        let text = Command::new(bin("openssl"))
+            .args([
+                "pkey",
+                "-in",
+                fixture.key().to_str().unwrap(),
+                "-noout",
+                "-text",
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            text.contains("prime256v1") || text.contains("P-256"),
+            "{text}"
+        );
+        assert!(
+            expires_within(&fixture.cert(), 397),
+            "valid for more than 397 days"
+        );
+        assert!(
+            !expires_within(&fixture.cert(), 396),
+            "valid for less than 396 days"
+        );
+    }
+
+    /// 1.0.0 minted RSA-2048 for ten years. Its first start on a newer build
+    /// reissues the certificate at the allowed lifetime with the SAME key, so
+    /// a config-sync peer's public-key pin survives the upgrade.
+    #[test]
+    fn automatic_tls_overlong_certificate_is_reissued_with_its_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = AutomaticTlsFixture::new();
+        let (cert, key) = (fixture.cert(), fixture.key());
+        assert!(openssl_ok(&[
+            "req",
+            "-x509",
+            "-sha256",
+            "-days",
+            "3650",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-subj",
+            "/CN=fw",
+            "-addext",
+            "subjectAltName=DNS:fw,DNS:localhost,IP:127.0.0.1",
+        ]));
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let key_bytes = std::fs::read(&key).unwrap();
+        let pin = cert_pubkey_pin(&cert).unwrap();
+        ensure_self_signed_cert(&cert, &key, "fw", &["127.0.0.1".into()]).unwrap();
+        assert_eq!(
+            std::fs::read(&key).unwrap(),
+            key_bytes,
+            "the key is the identity"
+        );
+        assert_eq!(cert_pubkey_pin(&cert).unwrap(), pin);
+        assert!(
+            expires_within(&cert, 397),
+            "the ten-year certificate was kept"
+        );
+        let reissued = std::fs::read(&cert).unwrap();
+        ensure_self_signed_cert(&cert, &key, "fw", &["127.0.0.1".into()]).unwrap();
+        assert_eq!(
+            std::fs::read(&cert).unwrap(),
+            reissued,
+            "a compliant one is kept"
+        );
     }
 
     // A workstation with no agent socket once answered `show flows` with 1481

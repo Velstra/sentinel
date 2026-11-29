@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import signal
 import socket
 import ssl
 import subprocess
@@ -55,6 +56,7 @@ class ManagementTls(unittest.TestCase):
                         time.sleep(.05)
                 else:
                     self.fail("HTTPS listener was not ready within 15 seconds")
+                self.proc = proc
                 yield port
             finally:
                 proc.terminate()
@@ -108,6 +110,78 @@ class ManagementTls(unittest.TestCase):
             self.assertEqual(self.cert.read_bytes(), renewed)
             self.assertEqual(self.identity(), identity)
         self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
+
+    def served(self, address, port):
+        """The certificate the listener presents right now, as PEM."""
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((address, port), timeout=3) as raw:
+            with context.wrap_socket(raw, server_hostname=address) as tls:
+                return ssl.DER_cert_to_PEM_cert(tls.getpeercert(binary_form=True)).encode()
+
+    def openssl(self, *args, data=None):
+        return subprocess.run(["openssl", *args], input=data, capture_output=True)
+
+    def lifetime_fits(self, pem, days):
+        """Whether the certificate expires within `days` from now."""
+        return self.openssl("x509", "-noout", "-checkend", str(days * 86400), data=pem).returncode != 0
+
+    def pin(self, pem):
+        public = self.openssl("x509", "-pubkey", "-noout", data=pem).stdout
+        der = self.openssl("pkey", "-pubin", "-outform", "DER", data=public).stdout
+        return hashlib.sha256(der).digest()
+
+    def test_served_identity_is_p256_and_browser_acceptable(self):
+        # ERR_CERT_VALIDITY_TOO_LONG past 398 days; RSA-2048 is no longer the default.
+        with self.listener("127.0.0.1") as port:
+            pem = self.served("127.0.0.1", port)
+        text = self.openssl("x509", "-noout", "-text", data=pem).stdout.decode()
+        self.assertIn("id-ecPublicKey", text)
+        self.assertTrue("prime256v1" in text or "P-256" in text, text)
+        self.assertTrue(self.lifetime_fits(pem, 397))
+
+    def test_ten_year_rsa_identity_from_1_0_0_is_reissued_with_its_pin(self):
+        self.key.parent.mkdir(mode=0o700)
+        made = self.openssl("req", "-x509", "-sha256", "-days", "3650", "-newkey", "rsa:2048",
+                            "-nodes", "-keyout", str(self.key), "-out", str(self.cert),
+                            "-subj", "/CN=tls-fixture",
+                            "-addext", "subjectAltName=DNS:tls-fixture,DNS:localhost,IP:127.0.0.1")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.key.chmod(0o600)
+        key, pin = self.identity()
+        with self.listener("127.0.0.1") as port:
+            pem = self.served("127.0.0.1", port)
+        self.assertTrue(self.lifetime_fits(pem, 397), "the ten-year certificate is still served")
+        self.assertEqual(self.pin(pem), pin)
+        self.assertEqual(self.identity(), (key, pin))
+
+    def test_running_listener_rotates_an_expiring_certificate_on_reload(self):
+        # A box that is never restarted must still renew before expiry: the
+        # unit's reload (and the daily timer behind it) renew in place.
+        with self.listener("127.0.0.1") as port:
+            first = self.served("127.0.0.1", port)
+            key, pin = self.identity()
+            expiring = self.openssl("req", "-x509", "-key", str(self.key), "-days", "1",
+                                    "-subj", "/CN=tls-fixture", "-out", str(self.cert),
+                                    "-addext", "subjectAltName=DNS:tls-fixture,DNS:localhost,IP:127.0.0.1")
+            self.assertEqual(expiring.returncode, 0, expiring.stderr)
+            self.assertEqual(self.served("127.0.0.1", port), first, "served from memory until reloaded")
+            self.proc.send_signal(signal.SIGHUP)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                self.assertIsNone(self.proc.poll(), "a reload must not end the listener")
+                current = self.served("127.0.0.1", port)
+                if current != first:
+                    break
+                time.sleep(.1)
+            else:
+                self.fail("the running listener never presented a renewed certificate")
+            self.assertTrue(self.lifetime_fits(current, 397))
+            self.assertFalse(self.lifetime_fits(current, 30), "it serves the expiring one")
+            self.assertEqual(self.pin(current), pin)
+            self.assertEqual(self.identity(), (key, pin))
+            self.https("127.0.0.1", port, self.cert)
 
     def test_explicit_operator_certificate_is_never_renewed_or_replaced(self):
         # Create the automatic identity first, then explicitly select a separate

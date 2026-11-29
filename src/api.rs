@@ -147,11 +147,15 @@ pub async fn serve(listen: &str, config: &Path, apply: Apply, token_file: &Path)
     let addr: SocketAddr = listen
         .parse()
         .with_context(|| format!("parsing --listen {listen:?} (want host:port)"))?;
+    // Installed before anything can take a while: the unit's ExecReload sends
+    // SIGHUP, whose default action would end the service.
+    install_tls_reload_signal();
     let tls_files = resolve_web_tls(config, token_file, &addr)?;
     let tls_pin = tls_files
         .as_ref()
         .map(|(cert, _)| system::cert_pubkey_pin(cert))
         .transpose()?;
+    let served_pin = tls_pin.clone();
     let state = Arc::new(ApiState {
         telemetry: Arc::default(),
         updates: Arc::default(),
@@ -220,6 +224,13 @@ pub async fn serve(listen: &str, config: &Path, apply: Apply, token_file: &Path)
                         key.display()
                     )
                 })?;
+            spawn_tls_renewal(
+                tls.clone(),
+                config.to_path_buf(),
+                token_file.to_path_buf(),
+                addr,
+                served_pin,
+            );
             // The connection budget (CTRL-05) and the peer address the sign-in
             // and bearer budgets count both come from the limited listener.
             crate::api_listener::serve(
@@ -284,6 +295,85 @@ pub(crate) fn resolve_web_tls(
     }
     system::ensure_self_signed_cert(&cert, &key, &cn, &sans)?;
     Ok(Some((cert, key)))
+}
+
+/// How often a running listener renews its certificate. The automatic one is
+/// renewed 30 days before it expires, so twice a day leaves ample margin for a
+/// box that is never restarted.
+const TLS_RENEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+/// Set by SIGHUP (`systemctl reload sentinel-api`): renew and reload now.
+static TLS_RELOAD_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn request_tls_reload(_: libc::c_int) {
+    TLS_RELOAD_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn install_tls_reload_signal() {
+    // Only an atomic store happens in the handler, which is async-signal-safe.
+    unsafe {
+        libc::signal(
+            libc::SIGHUP,
+            request_tls_reload as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
+    }
+}
+
+/// Keep serving a current certificate without a restart: on SIGHUP and every
+/// [`TLS_RENEW_INTERVAL`], renew it exactly as a start would (the automatic
+/// one keeps its key; an operator's is only re-read) and swap it into the
+/// listener. A changed public key is not swapped in: the pin this process
+/// hands to config-sync peers would then be wrong, so that needs a restart.
+fn spawn_tls_renewal(
+    tls: axum_server::tls_rustls::RustlsConfig,
+    config: PathBuf,
+    token_file: PathBuf,
+    addr: SocketAddr,
+    pin: Option<String>,
+) {
+    tokio::spawn(async move {
+        let mut renewed = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let asked = TLS_RELOAD_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst);
+            if !asked && renewed.elapsed() < TLS_RENEW_INTERVAL {
+                continue;
+            }
+            renewed = tokio::time::Instant::now();
+            match renew_tls(&tls, &config, &token_file, addr, pin.as_deref()).await {
+                Ok(()) => {}
+                Err(error) => eprintln!("warning: management TLS renewal: {error:#}"),
+            }
+        }
+    });
+}
+
+async fn renew_tls(
+    tls: &axum_server::tls_rustls::RustlsConfig,
+    config: &Path,
+    token_file: &Path,
+    addr: SocketAddr,
+    pin: Option<&str>,
+) -> Result<()> {
+    let (config, token_file) = (config.to_path_buf(), token_file.to_path_buf());
+    let resolved =
+        tokio::task::spawn_blocking(move || resolve_web_tls(&config, &token_file, &addr))
+            .await
+            .context("renewing the management TLS certificate")??;
+    // TLS switched off since this listener started: the reconcile that did it
+    // restarts the API.
+    let Some((cert, key)) = resolved else {
+        return Ok(());
+    };
+    let current = system::cert_pubkey_pin(&cert)?;
+    anyhow::ensure!(
+        pin == Some(current.as_str()),
+        "the certificate's public key changed; restart sentinel-api to serve the new identity"
+    );
+    tls.reload_from_pem_file(&cert, &key)
+        .await
+        .context("loading the renewed management TLS certificate")
 }
 
 /// A running-only CLI commit must not start its new listener using the old
