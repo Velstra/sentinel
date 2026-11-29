@@ -145,6 +145,26 @@ class RejoinContracts(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(P.analyse(client, owner)["passed"])
 
+    def test_failover_gap_is_judged_against_the_shared_fault_to_resume_bound(self):
+        def with_gap(gap_ns):
+            client, owner = happy_rows()
+            ticks = [row for row in client if row["kind"] == "tick"]
+            ticks[-1]["monotonic_ns"] = ticks[-2]["monotonic_ns"] + gap_ns
+            ticks[-1]["phase"] = "failover"
+            return client, owner
+        gap = lambda receipt: [f for f in receipt["failures"] if f["kind"] == "separate-failover-stream-gap"]
+        # 1.0.1's witness lease (1 s): ha-failover-bound.py's HA_FAULT_TO_RESUME_MAX is 2.35 s.
+        bound = P.failover_gap_max_ns(2.35)
+        self.assertEqual(bound, 2_350_000_000 + P.TICK_PERIOD_MAX_NS)
+        # The gap measured on edb8b69 (Linux 6.18, 1 s lease): inside the shared bound.
+        self.assertTrue(P.analyse(*with_gap(1_799_000_000), failover_gap_max_ns=bound)["passed"])
+        self.assertTrue(gap(P.analyse(*with_gap(1_799_000_000))))
+        self.assertTrue(gap(P.analyse(*with_gap(bound), failover_gap_max_ns=bound)))
+        self.assertFalse(gap(P.analyse(*with_gap(bound - 1), failover_gap_max_ns=bound)))
+        for bad in (0, -1.0, float("nan"), "2.35", True):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                P.failover_gap_max_ns(bad)
+
     def test_collection_error_and_missing_role_or_map_coverage_are_red(self):
         for kind in ("collection-error", "role-gap", "missing-maps", "slow-maps"):
             client, owner = happy_rows()
