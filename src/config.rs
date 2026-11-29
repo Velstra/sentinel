@@ -6762,6 +6762,15 @@ pub enum Action {
     Reject,
 }
 
+/// An action as the operator writes it, for messages.
+pub(crate) fn action_word(action: Action) -> &'static str {
+    match action {
+        Action::Accept => "accept",
+        Action::Drop => "drop",
+        Action::Reject => "reject",
+    }
+}
+
 /// L4 protocol for a port rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -6991,6 +7000,28 @@ impl<'de> Deserialize<'de> for PortSpec {
             }
         }
         d.deserialize_any(V)
+    }
+}
+
+/// A saved rule the boot applied differently from how it is written, because
+/// this version refuses it as written (DP-14, audit 2026-11-27 P0-2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BootLegacy {
+    /// The operator-facing sentence: what was refused and what was booted.
+    pub(crate) message: String,
+    /// The rule as saved.
+    pub(crate) written: serde_json::Value,
+    /// The rule as booted; `None` when it was dropped.
+    pub(crate) booted: Option<serde_json::Value>,
+}
+
+impl BootLegacy {
+    fn new(message: String, written: &Rule, booted: Option<&Rule>) -> Self {
+        Self {
+            message,
+            written: serde_json::to_value(written).unwrap_or_default(),
+            booted: booted.map(|b| serde_json::to_value(b).unwrap_or_default()),
+        }
     }
 }
 
@@ -7359,10 +7390,15 @@ impl Appliance {
     /// they do not know — `serde_ignored` reports each ignored path and this
     /// decides whether that is a refusal or a warning.
     fn parse_toml(toml_text: &str, unknown: UnknownKeys) -> Result<Self> {
+        Self::parse_toml_noted(toml_text, unknown).map(|(appliance, _)| appliance)
+    }
+
+    /// [`Self::parse_toml`], also returning what a lenient load neutralised.
+    fn parse_toml_noted(toml_text: &str, unknown: UnknownKeys) -> Result<(Self, Vec<BootLegacy>)> {
         // The document as received, before serde has a chance to drop a field a
         // `skip_serializing_if` would later hide from `validate` (CTRL-08).
         if let Some(neutralised) = crate::textcheck::screen_toml(toml_text, unknown.screen())? {
-            return Self::parse_json(&neutralised, unknown);
+            return Self::parse_json_noted(&neutralised, unknown);
         }
         let mut ignored = Vec::new();
         let de = toml::Deserializer::new(toml_text);
@@ -7371,20 +7407,27 @@ impl Appliance {
                 .context("parsing TOML config")?;
         Self::account_for_unknown(&ignored, unknown)?;
         appliance.normalize();
+        let mut legacy = Vec::new();
         if unknown == UnknownKeys::Warn {
             crate::fieldcheck::quarantine(&mut appliance);
-            for line in appliance.neutralise_for_boot() {
-                eprintln!("error: {line}");
+            legacy = appliance.neutralise_for_boot_noted();
+            for note in &legacy {
+                eprintln!("error: {}", note.message);
             }
         }
         appliance.validate()?;
-        Ok(appliance)
+        Ok((appliance, legacy))
     }
 
     /// The JSON half of [`Self::parse_toml`].
     fn parse_json(json_text: &str, unknown: UnknownKeys) -> Result<Self> {
+        Self::parse_json_noted(json_text, unknown).map(|(appliance, _)| appliance)
+    }
+
+    /// [`Self::parse_json`], also returning what a lenient load neutralised.
+    fn parse_json_noted(json_text: &str, unknown: UnknownKeys) -> Result<(Self, Vec<BootLegacy>)> {
         if let Some(neutralised) = crate::textcheck::screen_json(json_text, unknown.screen())? {
-            return Self::parse_json(&neutralised, unknown);
+            return Self::parse_json_noted(&neutralised, unknown);
         }
         let mut ignored = Vec::new();
         let mut de = serde_json::Deserializer::from_str(json_text);
@@ -7394,14 +7437,16 @@ impl Appliance {
         de.end().context("trailing data after JSON config")?;
         Self::account_for_unknown(&ignored, unknown)?;
         appliance.normalize();
+        let mut legacy = Vec::new();
         if unknown == UnknownKeys::Warn {
             crate::fieldcheck::quarantine(&mut appliance);
-            for line in appliance.neutralise_for_boot() {
-                eprintln!("error: {line}");
+            legacy = appliance.neutralise_for_boot_noted();
+            for note in &legacy {
+                eprintln!("error: {}", note.message);
             }
         }
         appliance.validate()?;
-        Ok(appliance)
+        Ok((appliance, legacy))
     }
 
     /// Turn the set of keys the schema did not recognise into a refusal or a
@@ -7515,11 +7560,23 @@ impl Appliance {
     /// CTRL-08). A document *received* from the API, a peer or a fleet
     /// controller stays strict.
     pub(crate) fn saved_lenient(path: &Path, text: &str) -> Result<Self> {
+        Self::saved_lenient_noted(path, text).map(|(appliance, _)| appliance)
+    }
+
+    /// [`Self::saved_lenient`], also returning each rule the load booted
+    /// differently from how it is written — what `sentinel-boot` publishes.
+    pub(crate) fn saved_lenient_noted(path: &Path, text: &str) -> Result<(Self, Vec<BootLegacy>)> {
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            Self::parse_json(text, UnknownKeys::Warn)
+            Self::parse_json_noted(text, UnknownKeys::Warn)
         } else {
-            Self::parse_toml(text, UnknownKeys::Warn)
+            Self::parse_toml_noted(text, UnknownKeys::Warn)
         }
+    }
+
+    /// [`Self::load_lenient`], also returning what it neutralised.
+    pub(crate) fn load_lenient_noted(path: &Path) -> Result<(Self, Vec<BootLegacy>)> {
+        let text = read_config_text(path)?;
+        Self::saved_lenient_noted(path, &text)
     }
 
     /// The virtual IPv4 address a segment's clients should use as their gateway:
@@ -8904,6 +8961,23 @@ impl Appliance {
                         rule.name
                     );
                 }
+                // The device is matched once per frame, before any address: a
+                // destination has nowhere to go, so an accept naming one would
+                // admit the device toward every zone.
+                if !rule.disabled
+                    && rule.action == Action::Accept
+                    && (rule.to.is_some()
+                        || rule.destination.is_some()
+                        || rule.destination_group.is_some())
+                {
+                    bail!(
+                        "rule {:?}: a mac-group rule is a verdict on the device — `to`, \
+                         `destination` and `destination-group` cannot narrow it, so this accept \
+                         would admit the device toward EVERY zone. Remove them, or match the \
+                         device's address with `source` on a rule with a proto",
+                        rule.name
+                    );
+                }
             }
             if let Some(f) = &rule.family
                 && !matches!(f.as_str(), "ipv4" | "ipv6")
@@ -8937,6 +9011,14 @@ impl Appliance {
                      combined with an explicit `destination` — remove one of them",
                     rule.name
                 );
+            }
+            // `to <zone>` is compiled as a destination match on the zone's static
+            // subnets. Where that would make an accept reach further than it says,
+            // the rule is refused rather than compiled toward every zone (audit
+            // 2026-11-27, P0-2): a warning followed by such a rule is how a DMZ
+            // reached the LAN. (A new deny toward a zone is admission's to refuse.)
+            if let Some(why) = crate::compile::destination_zone::refusal(self, rule) {
+                bail!("{why}");
             }
             // A limit throttles what a rule lets through, so it needs a rule that
             // lets something through — and a port to bound. Refused rather than
@@ -8977,12 +9059,16 @@ impl Appliance {
             // One rule, one end. The data plane ranks each end in its own
             // longest-prefix table, so a rule constraining both would have to sit in
             // two of them — and whichever one matched would enforce only half of
-            // what the rule says. Two rules express it exactly.
+            // what the rule says. Two rules do NOT express it either: two accepts
+            // admit the union of both ends, not the pair (the old advice to
+            // "split it" widened an accept to every source or every destination).
             if (rule.source.is_some() || rule.source_group.is_some())
                 && (rule.destination.is_some() || rule.destination_group.is_some())
             {
                 bail!(
-                    "rule {:?}: a rule constrains a source or a destination, not both —                      split it into two rules",
+                    "rule {:?}: a rule constrains a source or a destination, not both — keep \
+                     the end that matters (two rules would admit or deny the union of both \
+                     ends, not the pair)",
                     rule.name
                 );
             }
@@ -11763,7 +11849,17 @@ impl Appliance {
     ///   zone that was open on the previous boot — possibly the one management
     ///   is reached through.
     fn neutralise_for_boot(&mut self) -> Vec<String> {
-        let mut said = Vec::new();
+        self.neutralise_for_boot_noted()
+            .into_iter()
+            .map(|n| n.message)
+            .collect()
+    }
+
+    /// [`Self::neutralise_for_boot`], keeping each rule as written and as
+    /// booted, so the boot can say so where an operator looks and a
+    /// `configure` session can show the rule as written.
+    pub(crate) fn neutralise_for_boot_noted(&mut self) -> Vec<BootLegacy> {
+        let mut said: Vec<BootLegacy> = Vec::new();
         let mut kept = Vec::with_capacity(self.rules.len());
         for mut rule in std::mem::take(&mut self.rules) {
             let refused = rule.is_broad()
@@ -11780,29 +11876,96 @@ impl Appliance {
                     .default_action
                     .is_some_and(|d| d != Action::Accept);
             if inert {
-                said.push(format!(
-                    "rule {:?}: dropped at boot — a broad accept under zone {:?}'s explicit \
-                     default-action has no effect; `commit` will refuse it until it is removed \
-                     or given a proto",
-                    rule.name, rule.from
+                said.push(BootLegacy::new(
+                    format!(
+                        "rule {:?}: dropped at boot — a broad accept under zone {:?}'s explicit \
+                         default-action has no effect; `commit` will refuse it until it is \
+                         removed or given a proto",
+                        rule.name, rule.from
+                    ),
+                    &rule,
+                    None,
                 ));
                 continue;
             }
-            said.push(format!(
-                "rule {:?}: booted without source, destination, groups, family, direction, \
+            let original = rule.clone();
+            let message = format!(
+                "rule {:?}: booted without to, source, destination, groups, family, direction, \
                  icmp-type and log — a rule without `proto` never honoured them and opens all \
                  of zone {:?}; `commit` will refuse it until it is given a proto",
                 rule.name, rule.from
-            ));
+            );
             rule.source = None;
             rule.source_group = None;
             rule.destination = None;
             rule.destination_group = None;
+            rule.to = None;
             rule.interface_group = None;
             rule.family = None;
             rule.direction = None;
             rule.icmp_type = None;
             rule.log = false;
+            said.push(BootLegacy::new(message, &original, Some(&rule)));
+            kept.push(rule);
+        }
+        self.rules = kept;
+        said.extend(self.neutralise_destination_zones_for_boot());
+        said
+    }
+
+    /// The boot half of the `to <zone>` refusals (audit 2026-11-27, P0-2).
+    ///
+    /// A saved accept this version refuses, because it would reach every zone,
+    /// boots **exactly as the previous version enforced it**: the compiler
+    /// never honoured its `to` (or, on a mac-group rule, its destination), so
+    /// removing them changes nothing in the data plane — the compiled policy
+    /// is byte-identical, and an HA pair can upgrade warm. Leaving the rule out
+    /// instead would cut connectivity the box had, possibly the path
+    /// management arrives on. The opening it made stays until the operator
+    /// fixes the rule; each one is named on an `error:` line, in
+    /// `show system`, in the `configure` banner, and a `configure` session
+    /// shows it as written, so the next commit refuses it until it is fixed.
+    fn neutralise_destination_zones_for_boot(&mut self) -> Vec<BootLegacy> {
+        let mut said = Vec::new();
+        let mut kept = Vec::with_capacity(self.rules.len());
+        for mut rule in std::mem::take(&mut self.rules) {
+            let original = rule.clone();
+            if rule.source_mac_group.is_some()
+                && !rule.disabled
+                && rule.action == Action::Accept
+                && (rule.to.is_some()
+                    || rule.destination.is_some()
+                    || rule.destination_group.is_some())
+            {
+                rule.to = None;
+                rule.destination = None;
+                rule.destination_group = None;
+                said.push(BootLegacy::new(
+                    format!(
+                        "rule {:?}: booted without `to`/`destination`, as the previous \
+                         version enforced it — a mac-group rule never honoured them, so it \
+                         admits the device toward every zone; fix the rule: `commit` refuses \
+                         it as written",
+                        rule.name
+                    ),
+                    &original,
+                    Some(&rule),
+                ));
+                kept.push(rule);
+                continue;
+            }
+            if let Some(why) = crate::compile::destination_zone::refusal(self, &rule) {
+                rule.to = None;
+                said.push(BootLegacy::new(
+                    format!(
+                        "{why}. Booted as the previous version enforced it — `to` ignored, so it \
+                         still admits toward every zone — to keep the connectivity this box \
+                         had; fix the rule: `commit` refuses it as written"
+                    ),
+                    &original,
+                    Some(&rule),
+                ));
+            }
             kept.push(rule);
         }
         self.rules = kept;
@@ -11823,6 +11986,9 @@ impl Appliance {
             (rule.source_group.is_some(), "source-group"),
             (rule.destination.is_some(), "destination"),
             (rule.destination_group.is_some(), "destination-group"),
+            // Not even `to`: the zone's posture applies toward every zone, so
+            // `from dmz to wan accept` opened the DMZ to the LAN as well.
+            (rule.to.is_some(), "to"),
             (rule.interface_group.is_some(), "interface-group"),
             (rule.family.is_some(), "family"),
             (rule.direction.is_some(), "direction"),
@@ -11984,12 +12150,17 @@ impl Appliance {
                 // source is the narrower, operator-written constraint, so it wins
                 // and `to` stays documentation. Warned every commit, because the
                 // rule then reaches further than it reads.
+                // Only a drop/reject gets here: validation refuses an accept
+                // that would widen this way (audit 2026-11-27, P0-2). A deny that
+                // widens denies more than written, which is the safe direction.
                 if rule.source.is_some() || rule.source_group.is_some() {
                     out.push(format!(
                         "rule {:?}: `to {to}` is not enforced because the rule constrains its \
-                         source — a rule matches one address end, so this applies from {} \
-                         toward ALL zones. Split it if the destination zone must bind.",
-                        rule.name, rule.from
+                         source — a rule matches one address end, so this {} applies from {} \
+                         toward ALL zones, wider than written.",
+                        rule.name,
+                        action_word(rule.action),
+                        rule.from
                     ));
                     continue;
                 }
@@ -12015,14 +12186,18 @@ impl Appliance {
                     out.push(format!(
                         "rule {:?}: `to {to}` cannot be enforced — zone {to:?} has no \
                          statically addressed interface, so there is no subnet to match \
-                         and the rule applies from {} toward ALL zones",
-                        rule.name, rule.from
+                         and this {} applies from {} toward ALL zones, wider than written",
+                        rule.name,
+                        action_word(rule.action),
+                        rule.from
                     ));
                 }
                 continue;
             }
             // A broad rule sets its from-zone's ingress posture, which is a
             // property of one zone; there is nothing per-destination to enforce.
+            // Validation refuses `to` on a broad accept, so what is left here is
+            // a mac-group drop/reject, which `to` widens to the whole device.
             out.push(format!(
                 "rule {:?}: `to {to}` does not narrow a broad rule — it sets zone {:?}'s \
                  posture, which applies toward every zone. Give the rule a proto/port to \
@@ -13918,9 +14093,17 @@ port = 22
         );
 
         // …and the check still works where it should: a zone with interfaces but
-        // no static address genuinely has no subnet to match.
+        // no static address genuinely has no subnet to match. An accept toward
+        // it would admit every zone, so it is refused (audit 2026-11-27, P0-2);
+        // a deny toward it denies more than written, so it only warns.
         let toml = toml.replace("to = \"firewall\"", "to = \"wan\"");
-        let a = Appliance::from_toml(&toml).expect("parses");
+        let err = Appliance::from_toml(&toml).expect_err("an accept that opens every zone");
+        assert!(
+            format!("{err:#}").contains("cannot be enforced"),
+            "an unaddressed destination zone stopped being caught: {err:#}"
+        );
+        let toml = toml.replace("action = \"accept\"", "action = \"drop\"");
+        let a = Appliance::from_toml(&toml).expect("a widened deny parses");
         assert!(
             a.warnings()
                 .iter()
@@ -14320,6 +14503,7 @@ zone = "wan"
 [[interface]]
 name = "lan0"
 zone = "lan"
+address = "10.0.0.1/24"
 [[rule]]
 name = "https"
 from = "wan"
@@ -14392,7 +14576,6 @@ zone = "lan"
 [[rule]]
 name = "r"
 from = "wan"
-to = "lan"
 action = "accept"
 proto = "tcp"
 {rule}

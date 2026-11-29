@@ -2128,6 +2128,12 @@
         dhcp-late-client = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; };
         dhcp-late-client-stateless = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; stateful = false; };
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
+        # Audit 2026-11-27 P0-2: `to <zone>` fails closed (commit refused, boot neutralised).
+        fail-closed-zone = import ./nix/fail-closed-zone-test.nix { inherit pkgs self; };
+        # Admission refuses a new deny toward a zone; an unchanged legacy one keeps
+        # booting, and the real PID1 confirm timer restores it (added in 79b88c1
+        # as a preserved oracle, never registered).
+        destination-admission = import ./nix/destination-admission-test.nix { inherit pkgs self; };
         # DP-15 blocklist half: blocklists name sources; the LAN reaches a
         # listed address and a listed address still cannot start a connection.
         blocklist-direction = import ./nix/blocklist-direction-test.nix { inherit pkgs self; };
@@ -3082,7 +3088,7 @@
           body = (
               '{"system":{"hostname":"api-fw"},'
               '"interface":[{"name":"eth0","zone":"wan","address":"dhcp"}],'
-              '"rule":[{"name":"web","from":"wan","to":"wan","action":"accept"}]}'
+              '"rule":[{"name":"web","from":"wan","action":"accept"}]}'
           )
           out = machine.succeed(
               f"curl -fsSk -X PUT -H 'Authorization: Bearer {token}' "
@@ -16126,7 +16132,7 @@
                 "'set interface eth0 zone wan' 'set interface eth0 address dhcp' "
                 "'set firewall group address-group mgmt address 10.0.0.0/24,192.0.2.5' "
                 "'set firewall group port-group webports port 80,443' "
-                "'set firewall rule web from wan' 'set firewall rule web to wan' "
+                "'set firewall rule web from wan' "
                 "'set firewall rule web action accept' 'set firewall rule web proto tcp' "
                 "'set firewall rule web source-group mgmt' "
                 "'set firewall rule web port-group webports' "

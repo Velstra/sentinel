@@ -2854,9 +2854,9 @@ impl Session {
     pub(crate) fn load_live_at(path: &Path, running: &Path) -> Result<Self> {
         let snapshot = Self::read_running_at(running)?;
         let draft = match &snapshot {
-            Some(text) => Draft::from_appliance(&Appliance::from_toml(text)?),
+            Some(text) => Draft::from_appliance(&as_written(Appliance::from_toml(text)?, running)),
             None => match Self::read_saved_at(path)? {
-                Some(appliance) => Draft::from_appliance(&appliance),
+                Some(appliance) => Draft::from_appliance(&as_written(appliance, running)),
                 None => Draft::default(),
             },
         };
@@ -2907,7 +2907,10 @@ impl Session {
         // Lenient for the same reason as `read_saved_at`: this is a config the
         // operator edits, not a document someone handed the appliance.
         let draft = if path.exists() {
-            Draft::from_appliance(&Appliance::load_lenient(path)?)
+            Draft::from_appliance(&as_written(
+                Appliance::load_lenient(path)?,
+                Path::new(Self::RUNNING),
+            ))
         } else {
             Draft::default()
         };
@@ -6280,6 +6283,9 @@ impl Session {
             // unknown path, and answering it with the whole tree buries the one
             // word that was missing.
             _ => {
+                if let Some(hint) = cli_spelling_hint("set", args) {
+                    bail!("{hint}");
+                }
                 let mut probe: Vec<&str> = vec!["set"];
                 probe.extend_from_slice(args);
                 if let Some(hint) = crate::repl::missing_value_hint(&probe) {
@@ -8753,7 +8759,10 @@ impl Session {
                     other => bail!("update has no field {other:?}"),
                 }
             }
-            _ => bail!("unknown delete path"),
+            _ => match cli_spelling_hint("delete", args) {
+                Some(hint) => bail!("{hint}"),
+                None => bail!("unknown delete path"),
+            },
         }
         self.dirty = true;
         Ok(())
@@ -8943,6 +8952,19 @@ impl Session {
             return Ok(String::new());
         }
         Ok(crate::diff::unified(&old, &new))
+    }
+
+    /// Whether committing the candidate would restart the routing daemon
+    /// rather than reload it ([`crate::wren::restart_warning`]), against what
+    /// is running (or, before the first commit since boot, what was saved).
+    /// `None` when the candidate does not materialize yet — `commit` says why.
+    pub(crate) fn routing_restart_warning(&self) -> Option<String> {
+        let candidate = self.materialize().ok()?;
+        let running = match self.current_snapshot().ok()? {
+            Some(text) => Appliance::from_toml(&text).ok()?,
+            None => Self::read_saved_at(&self.path).ok()??,
+        };
+        crate::wren::restart_warning(&running, &candidate)
     }
 
     pub fn compare(&self) -> Result<String> {
@@ -9983,6 +10005,18 @@ impl Session {
                 None => self.materialize()?,
             },
         };
+        // A rule the boot ran as the previous version enforced it must be fixed,
+        // not saved in its booted form: that would quietly keep the opening it
+        // makes and drop the only reminder of it.
+        let unfixed = crate::boot_fallback::still_as_booted(&appliance, &legacy_beside(running));
+        if !unfixed.is_empty() {
+            bail!(
+                "rule(s) {} run as the previous version enforced them, because this version \
+                 refuses them as written (see `show system`); fix them and `commit` before \
+                 saving",
+                unfixed.join(", ")
+            );
+        }
         self.persist_checked(&appliance, to, false)
     }
 
@@ -13374,6 +13408,35 @@ fn validate_bind_address(v: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The candidate a `configure` session starts from shows each rule a boot ran
+/// as the previous version enforced it the way it is written, so the operator
+/// sees what the saved file says and the next commit refuses it until fixed.
+fn as_written(mut appliance: Appliance, running: &Path) -> Appliance {
+    crate::boot_fallback::restore_written(&mut appliance, &legacy_beside(running));
+    appliance
+}
+
+/// The boot's record of such rules, which lives beside RUNNING
+/// ([`crate::boot_fallback::LEGACY`]).
+fn legacy_beside(running: &Path) -> Vec<crate::config::BootLegacy> {
+    crate::boot_fallback::read_legacy_at(&running.with_file_name("boot-legacy.json"))
+}
+
+/// The saved file spells a firewall rule `[[rule]]`, the CLI `firewall rule`
+/// (audit 2026-11-27, §5.2). `set rule …` was answered with the whole config
+/// tree; name the spelling instead. Not an alias: one path per setting keeps
+/// `show`, completion and the grammar walk in step.
+fn cli_spelling_hint(verb: &str, args: &[&str]) -> Option<String> {
+    match args {
+        ["rule", rest @ ..] => Some(format!(
+            "unknown {verb} path: the configuration file's `[[rule]]` is `firewall rule` in \
+             the CLI — `{verb} firewall rule {}`",
+            rest.join(" ")
+        )),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn destination_zone_deny_candidate() -> Session {
@@ -14718,7 +14781,6 @@ mss = 1460
 [[rule]]
 name = "web-in"
 from = "wan"
-to = "lan"
 proto = "tcp"
 port = "443"
 action = "accept"
@@ -15658,6 +15720,91 @@ backends = ["10.0.0.11:8443"]
         assert!(s.commit().is_ok());
     }
 
+    /// Audit 2026-11-27 P0-2: a rule the boot ran as the previous version
+    /// enforced it is shown as written, and neither `commit` nor `save` keeps it
+    /// until it is fixed — while the running policy stays what it booted.
+    #[test]
+    fn a_rule_booted_as_before_must_be_fixed_before_commit_or_save() {
+        let dir = std::env::temp_dir().join(format!("sentinel-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join("appliance.toml");
+        let running = dir.join("running.toml");
+        assert_eq!(
+            running.with_file_name("boot-legacy.json").file_name(),
+            Path::new(crate::boot_fallback::LEGACY).file_name()
+        );
+        assert_eq!(
+            Path::new(Session::RUNNING).with_file_name("boot-legacy.json"),
+            Path::new(crate::boot_fallback::LEGACY)
+        );
+        let written = r#"
+[system]
+hostname = "legacy"
+[[interface]]
+name = "eth0"
+zone = "wan"
+address = "dhcp"
+[[interface]]
+name = "eth1"
+zone = "dmz"
+address = "10.240.20.1/24"
+[[rule]]
+name = "dmz-web-out"
+from = "dmz"
+to = "wan"
+proto = "tcp"
+port = 8080
+action = "accept"
+"#;
+        std::fs::write(&saved, written).unwrap();
+        let (booted, legacy) = Appliance::load_lenient_noted(&saved).unwrap();
+        assert_eq!(legacy.len(), 1);
+        std::fs::write(&running, booted.to_toml().unwrap()).unwrap();
+        std::fs::write(
+            running.with_file_name("boot-legacy.json"),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let mut s = Session::load_live_at(&saved, &running).unwrap();
+        let shown: Vec<(String, Option<String>)> = s
+            .draft
+            .rules
+            .iter()
+            .map(|(name, r)| (name.clone(), r.to.clone()))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![("dmz-web-out".to_string(), Some("wan".to_string()))]
+        );
+        run(&mut s, "set system hostname other").unwrap();
+        let err = s.commit().unwrap_err().to_string();
+        assert!(err.contains("cannot be enforced"), "{err}");
+        let mut fresh = Session::load_live_at(&saved, &running).unwrap();
+        let err = fresh
+            .save_running_at(None, &running)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("dmz-web-out"), "{err}");
+        // Fixed — here by dropping `to` on purpose — it commits.
+        run(&mut fresh, "delete firewall rule dmz-web-out to").unwrap();
+        fresh.commit().expect("a fixed rule commits");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §5.2: the TOML spelling at the CLI gets the CLI spelling back.
+    #[test]
+    fn the_file_spelling_of_a_rule_is_answered_with_the_cli_spelling() {
+        let mut s = Session::empty();
+        let err = run(&mut s, "set rule web from wan")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`set firewall rule web from wan`"), "{err}");
+        let err = run(&mut s, "delete rule web").unwrap_err().to_string();
+        assert!(err.contains("`delete firewall rule web`"), "{err}");
+        assert!(s.draft.rules.is_empty(), "a hint must not create anything");
+    }
+
     #[test]
     fn builds_a_config_incrementally_and_commits() {
         let mut s = Session::empty();
@@ -15668,7 +15815,6 @@ backends = ["10.0.0.11:8443"]
             "set interface lan0 zone lan",
             "set interface lan0 address 10.0.0.1/24",
             "set firewall rule lan-out from lan",
-            "set firewall rule lan-out to wan",
             "set firewall rule lan-out action accept",
         ] {
             run(&mut s, line).unwrap();
@@ -16901,7 +17047,6 @@ backends = ["10.0.0.11:8443"]
             "set firewall rule web proto tcp",
             "set firewall rule web port 443",
             "set firewall rule parked from wan",
-            "set firewall rule parked to lan",
             "set firewall rule parked action accept",
             "set firewall rule parked disabled true",
             // NAT description + disable on both source and destination.

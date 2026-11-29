@@ -1089,10 +1089,64 @@ fn expand_prefix_entry(e: &crate::config::PrefixEntry) -> String {
     format!("{}{{{min},{max}}}", e.prefix)
 }
 
+/// What a commit from `before` to `after` does to the routing daemon, when it
+/// is more than a reload. Wren's SIGHUP applies static routes without
+/// disturbing adjacencies; any other routing change restarts it
+/// ([`crate::system::reload_compiled`] decides, from the same two compiled
+/// documents, and this asks it the same question rather than a second one).
+/// `None` when the routing configuration is unchanged or only static routes
+/// change.
+pub(crate) fn restart_warning(before: &Appliance, after: &Appliance) -> Option<String> {
+    let before = compile_wren(before).to_toml().ok()?;
+    let after_doc = compile_wren(after).to_toml().ok()?;
+    if crate::system::static_routes_only_changed(Some(before.as_bytes()), after_doc.as_bytes()) {
+        return None;
+    }
+    let ha = after.system.ha.as_ref().is_some_and(|h| h.enabled);
+    Some(format!(
+        "this changes routing beyond static routes, so wren is restarted: routing sessions \
+         (BGP, OSPF, BFD …) are reset and their routes are withdrawn briefly{}",
+        if ha {
+            ", and the HA master hands over while wren is down"
+        } else {
+            ""
+        }
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Appliance;
+
+    #[test]
+    fn a_routing_change_beyond_statics_warns_that_wren_restarts() {
+        let base = |extra: &str| {
+            Appliance::from_toml(&format!(
+                "[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\n\
+                 zone = \"wan\"\naddress = \"192.0.2.1/24\"\n{extra}"
+            ))
+            .unwrap()
+        };
+        let plain = base("");
+        let statics = base("[[protocols.static]]\nprefix = \"10.9.0.0/16\"\nvia = \"192.0.2.9\"\n");
+        let bgp = base(
+            "[protocols]\nrouter-id = \"192.0.2.1\"\n[protocols.bgp]\nlocal-as = 65001\n\
+             [[protocols.bgp.neighbor]]\naddress = \"192.0.2.2\"\nremote-as = 65002\n",
+        );
+        assert_eq!(restart_warning(&plain, &plain), None);
+        assert_eq!(
+            restart_warning(&plain, &statics),
+            None,
+            "a static route is a reload"
+        );
+        let w = restart_warning(&plain, &bgp).expect("BGP restarts wren");
+        assert!(
+            w.contains("wren is restarted") && w.contains("withdrawn"),
+            "{w}"
+        );
+        assert!(!w.contains("HA master"), "{w}");
+    }
 
     #[test]
     fn bgp_compiles_with_enabled_and_router_id_fallback() {

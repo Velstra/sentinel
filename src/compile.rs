@@ -48,6 +48,7 @@ use crate::config::{Action, Appliance, Proto};
 
 mod capacity;
 mod conflicts;
+pub(crate) mod destination_zone;
 
 pub(crate) use capacity::capacity_errors;
 
@@ -2210,7 +2211,6 @@ zone = "lan"
 [[rule]]
 name = "lan-out"
 from = "lan"
-to = "wan"
 action = "accept"
 "#;
         let appliance = Appliance::from_toml(cfg_toml).unwrap();
@@ -2259,6 +2259,7 @@ zone = "wan"
 [[interface]]
 name = "lan0"
 zone = "lan"
+address = "10.0.0.1/24"
 
 # A disabled interface: its zone contributes no policy and it gets no binding
 # (so the agent never attaches XDP to it).
@@ -2334,6 +2335,7 @@ zone = "wan"
 [[interface]]
 name = "lan0"
 zone = "lan"
+address = "10.0.0.1/24"
 [[rule]]
 name = "passive-ftp"
 from = "wan"
@@ -2730,12 +2732,13 @@ action="reject"
         assert_eq!(warnings[0].matches("2001:db8:110::/64").count(), 1);
     }
 
-    /// A rule that already binds its source keeps doing so: one rule matches one
+    /// A deny that already binds its source keeps doing so: one rule matches one
     /// address end, and the source is the narrower constraint. `to` then stays
     /// documentation — and the commit says so, because the rule reaches further
-    /// than it reads.
+    /// than it reads. Further is the closed side for a deny; the same shape on an
+    /// accept is refused (`fail_closed_tests`).
     #[test]
-    fn a_source_constraint_keeps_the_address_end_and_the_zone_warns() {
+    fn a_deny_with_a_source_keeps_the_address_end_and_the_zone_warns() {
         let toml = r#"
 [system]
 hostname = "fw"
@@ -2753,7 +2756,7 @@ from = "wan"
 to = "dmz"
 proto = "tcp"
 port = 443
-action = "accept"
+action = "drop"
 source = "198.51.100.0/24"
 "#;
         let appliance = Appliance::from_toml(toml).unwrap();
@@ -2778,10 +2781,11 @@ source = "198.51.100.0/24"
     }
 
     /// A destination zone with nothing but a DHCP interface has no subnet to match,
-    /// so the rule silently applies everywhere — which is exactly the case the
-    /// commit warning has to keep covering.
+    /// so a deny toward it applies everywhere — wider than written, the closed
+    /// side, so it stays valid with a warning. The accept is refused
+    /// (`fail_closed_tests`).
     #[test]
-    fn an_unaddressed_destination_zone_still_warns() {
+    fn an_unaddressed_destination_zone_still_warns_for_a_deny() {
         let toml = r#"
 [system]
 hostname = "fw"
@@ -2799,7 +2803,7 @@ from = "lan"
 to = "wan"
 proto = "tcp"
 port = 443
-action = "accept"
+action = "reject"
 "#;
         let appliance = Appliance::from_toml(toml).unwrap();
         appliance.clone().validate().expect("valid");
@@ -3054,6 +3058,7 @@ zone = "wan"
 [[interface]]
 name = "lan0"
 zone = "lan"
+address = "10.0.0.1/24"
 [[rule]]
 name = "ssh-watch"
 from = "wan"
@@ -3091,7 +3096,6 @@ zone = "lan"
 [[rule]]
 name = "ssh-from-mgmt"
 from = "wan"
-to = "lan"
 action = "accept"
 proto = "tcp"
 port = 22
@@ -3128,7 +3132,6 @@ zone = "lan"
 [[rule]]
 name = "grouped"
 from = "wan"
-to = "lan"
 action = "accept"
 proto = "tcp"
 source_group = "mgmt"
@@ -3825,3 +3828,9 @@ password = "p"
 #[cfg(test)]
 #[path = "compile/contract_tests.rs"]
 mod contract_tests;
+
+#[cfg(test)]
+mod fail_closed_tests;
+
+#[cfg(test)]
+mod upgrade_identity_tests;

@@ -2569,7 +2569,24 @@ async fn get_status(
     })
     .await
     .unwrap_or_else(|_| json!({}));
+    // Saved rules this version refuses and the boot ran as the previous version
+    // enforced them (audit 2026-11-27, P0-2), for a signed-in console to say as
+    // plainly as `show system` does. Rule names are configuration: not for an
+    // anonymous caller.
+    let boot_warnings: Vec<String> = if you.is_some() {
+        crate::boot_fallback::read_legacy()
+            .into_iter()
+            .map(|n| n.message)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut out = json!({ "you": you });
+    if !boot_warnings.is_empty()
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("boot_warnings".into(), json!(boot_warnings));
+    }
     if let (Some(o), Some(f)) = (out.as_object_mut(), facts.as_object()) {
         for (k, v) in f {
             o.insert(k.clone(), v.clone());
@@ -2754,6 +2771,9 @@ async fn post_configure(
                 return Err(ApiError::bad_request(anyhow!("line {} refused: {error:#}", index + 1)));
             }
         }
+        // Asked before the commit consumes the candidate: a routing change that
+        // restarts wren is said in the console as it is on the CLI.
+        let routing = candidate.routing_restart_warning();
         let appliance = match candidate.commit() {
             Ok(value) => value,
             Err(error) => return Err(ApiError::bad_request(error)),
@@ -2762,8 +2782,14 @@ async fn post_configure(
         // can be admitted by the subsequent commit request.
         crate::admission::check_saved(&state.config_path, state.apply.enabled, &appliance)
             .map_err(ApiError::bad_request)?;
-        let warnings = configuration_advisories(&appliance);
+        let mut warnings = configuration_advisories(&appliance);
+        warnings.extend(routing);
         let mut response = if commit { management_replace(&state, &caller, appliance)?.0 } else { json!({}) };
+        if commit && state.apply.enabled {
+            // The session showed every rule the boot ran as before the way it is
+            // written, and it committed: each was fixed (see `boot_fallback`).
+            crate::boot_fallback::clear_legacy();
+        }
         response["ok"] = json!(true);
         response["output"] = json!(if response.get("pending").is_some() { "commit ok; provisional application started; confirmation required" } else if commit { "commit ok; configuration applied and saved" } else { "validation ok; nothing applied" });
         Ok(Json(with_configuration_advisories(response, &warnings)))
