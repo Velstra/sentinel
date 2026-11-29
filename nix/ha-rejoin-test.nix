@@ -123,6 +123,11 @@ in pkgs.testers.runNixOSTest {
     assert spec is not None and spec.loader is not None
     diagnostic = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(diagnostic)
+    # The failover gap follows the shared HA bound, which follows the lease.
+    ha_spec = importlib.util.spec_from_file_location("ha_failover_bound", "${./ha-failover-bound.py}")
+    assert ha_spec is not None and ha_spec.loader is not None
+    ha_bound = importlib.util.module_from_spec(ha_spec)
+    ha_spec.loader.exec_module(ha_bound)
     artifacts = Path(os.environ["out"])
     receipt: dict[str, Any] = {"version":1,"passed":False,"variant":"clean-outbox witness/nonpreempting rejoin",
                "probe_sha256":hashlib.sha256(Path("${probe}").read_bytes()).hexdigest(),
@@ -264,7 +269,8 @@ in pkgs.testers.runNixOSTest {
             node.succeed("systemctl is-active --quiet qa-rejoin-pcap-"+label)
         client_rows,client_sha = diagnostic.read_rows(fetch(client,"client.jsonl"))
         owner_rows,owner_sha = diagnostic.read_rows(fetch(secondary,"observer.jsonl"))
-        analysis = diagnostic.analyse(client_rows,owner_rows)
+        analysis = diagnostic.analyse(client_rows,owner_rows,
+            failover_gap_max_ns=diagnostic.failover_gap_max_ns(ha_bound.HA_FAULT_TO_RESUME_MAX))
         preserve("ha-rejoin-analysis.json",analysis)
         receipt["analysis_sha256"] = hashlib.sha256((artifacts/"ha-rejoin-analysis.json").read_bytes()).hexdigest()
         receipt["raw_log_hashes"] = {"client":client_sha,"incumbent":owner_sha}
