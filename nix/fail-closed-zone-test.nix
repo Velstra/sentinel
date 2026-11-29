@@ -29,7 +29,7 @@ let
         threading.Thread(target=serve, args=(int(p),), daemon=True).start()
     threading.Event().wait()
   '';
-  listen = "${pkgs.python3}/bin/python3 ${listener} 8080 8081";
+  listen = "${pkgs.python3}/bin/python3 ${listener} 443 8080 8081";
   baseline = ''
     [system]
     hostname = "fail-closed-fw"
@@ -61,14 +61,24 @@ let
     port = 68
     action = "accept"
   '';
-  # As the previous release saved it: both rules passed its validation.
-  legacy = pkgs.writeText "legacy-appliance.toml" (baseline + ''
+  # As the previous release saved it — every rule passed its validation — on
+  # the typical small-office shape: the LAN is NOT open by default, it reaches
+  # the Internet through `to wan` rules toward a DHCP uplink. Each of these
+  # rules is refused by 1.0.1's commit; at boot each must work exactly as in
+  # 1.0.0, or the update cuts the office off.
+  legacy = pkgs.writeText "legacy-appliance.toml" (
+    builtins.replaceStrings [ "[zone.lan]\ndefault_action = \"accept\"\n" ] [ "" ] baseline + ''
     [[rule]]
-    name = "dmz-web-out"
-    from = "dmz"
+    name = "lan-https"
+    from = "lan"
     to = "wan"
     proto = "tcp"
-    port = 8080
+    port = 443
+    action = "accept"
+    [[rule]]
+    name = "dmz-out"
+    from = "dmz"
+    to = "wan"
     action = "accept"
     [[rule]]
     name = "office-ssh"
@@ -217,6 +227,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a saved config the previous release accepted boots as it did, and says so"):
         fw.succeed(f"cp ${legacy} {SAVED}")
+        assert "[zone.lan]" not in fw.succeed(f"cat {SAVED}"), "the LAN must not be open by default here"
         status, out = fw.execute(f"sentinel config check {SAVED} 2>&1")
         print(f"config check: status={status}\n{out}", flush=True)
         if status == 0:
@@ -227,38 +238,44 @@ pkgs.testers.runNixOSTest {
         wan.succeed(f"ip route replace 10.240.0.0/16 via {LEASE}")
         journal = fw.succeed("journalctl -b -u sentinel-boot --no-pager")
         print(journal[-3000:], flush=True)
-        # Nothing the box had is cut by the update: management from the office…
+        # Nothing the box had is cut by the update: management from the office,
+        # the LAN's HTTPS to the Internet through a DHCP uplink, and the DMZ's
+        # zone default — each exactly as the previous release enforced it (the
+        # compiled policy is byte-identical; see upgrade_identity_tests), the
+        # openings included, until the operator fixes the rules.
         wan.wait_until_succeeds(
             f"timeout 5 bash -c 'exec 3<>/dev/tcp/{LEASE}/22; head -c 7 <&3' | grep -q SSH-2.0",
             timeout=60)
-        # …and the refused rule's own opening, exactly as the previous release
-        # enforced it (the compiled policy is byte-identical; see
-        # upgrade_identity_tests), until the operator fixes it.
+        lan.wait_until_succeeds(f"nc -z -w 2 {WAN} 443", timeout=60)
         dmz.wait_until_succeeds(f"nc -z -w 2 {WAN} 8080", timeout=60)
-        for rule in ("dmz-web-out", "office-ssh"):
-            if rule not in journal or "Booted as the previous version enforced it" not in journal:
-                problems.append(f"the boot journal does not say how {rule} booted")
+        if reaches(lan, WAN, 8080):
+            problems.append("the boot admitted more than the previous release (LAN to WAN:8080)" + why())
+        for rule in ("lan-https", "dmz-out", "office-ssh"):
+            if rule not in journal:
+                problems.append(f"the boot journal does not name {rule}")
+        if "Booted as the previous version enforced it" not in journal:
+            problems.append("the boot journal does not say the port rules booted as before")
         shown = fw.succeed("sentinel show system 2>&1")
-        if "SAVED RULES THIS VERSION REFUSES" not in shown or "dmz-web-out" not in shown:
+        if "SAVED RULES THIS VERSION REFUSES" not in shown or "lan-https" not in shown:
             problems.append("`show system` does not say rules booted as before: " + shown[-400:])
-        # The next commit forces the fix: the session shows the rule as written,
-        # and an unrelated change is refused while it is there.
-        status, out = configure(["set system hostname still-legacy", "commit"])
+        # The next commit forces the fix: the session shows each rule as written,
+        # so a commit of the unchanged rules — with an unrelated edit — is refused.
+        status, out = configure(["show firewall rule lan-https", "set system hostname still-legacy", "commit"])
         print(f"unrelated commit: status={status}\n{out}", flush=True)
+        if "to wan" not in out:
+            problems.append("the session does not show lan-https as written: " + out[-400:])
         if status == 0 and "commit ok" in out:
-            problems.append("an unrelated commit passed with the refused rules unfixed")
+            problems.append("a commit passed with the refused rules unchanged")
         if "SAVED RULES THIS VERSION REFUSES" not in out:
             problems.append("the configure banner does not say rules booted as before")
         status, out = configure(["save"])
         if status == 0:
             problems.append("`save` kept the rules in their booted form: " + out[-300:])
-        # Fixed as the refusals advise, both commit and save, and the notice clears.
+        # Fixed as the refusals advise — here by dropping `to` on purpose, which
+        # keeps what the box enforced — both commit and save, and the notice clears.
         status, out = configure([
-            "delete firewall rule dmz-web-out to",
-            "set firewall rule dmz-not-lan from dmz",
-            "set firewall rule dmz-not-lan destination 10.240.10.0/24",
-            "set firewall rule dmz-not-lan proto tcp", "set firewall rule dmz-not-lan port 8080",
-            "set firewall rule dmz-not-lan action drop",
+            "delete firewall rule lan-https to",
+            "delete firewall rule dmz-out to",
             "delete firewall rule office-ssh to",
             "commit", "save",
         ])
@@ -268,9 +285,7 @@ pkgs.testers.runNixOSTest {
         else:
             if "SAVED RULES THIS VERSION REFUSES" in fw.succeed("sentinel show system 2>&1"):
                 problems.append("the notice outlived the fix")
-            dmz.wait_until_succeeds(f"nc -z -w 2 {WAN} 8080", timeout=60)
-            if reaches(dmz, LAN, 8080):
-                problems.append("after the fix the DMZ still reaches the LAN" + why())
+            lan.wait_until_succeeds(f"nc -z -w 2 {WAN} 443", timeout=60)
             fw.succeed(f"sentinel config check {SAVED}")
         fw.succeed("systemctl is-active velstra.service")
 

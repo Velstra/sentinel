@@ -48,7 +48,11 @@ The box boots **exactly as 1.0.0 enforced the rule**. The compiler never
 honoured the `to` it could not enforce, so the boot drops that `to` and the
 compiled policy stays byte-identical. No connectivity is lost (management
 included), nothing is admitted that 1.0.0 did not admit, and an HA pair
-upgrades warm. Until the rule is fixed, 1.0.1 warns about it in every place
+upgrades warm. A LAN that reaches the Internet through `from lan to wan
+accept`, or through `from lan to wan proto tcp port 443 accept` with WAN on
+DHCP, keeps working after the update. No refused accept is left out at boot,
+whether it is a management rule or not. Only `commit` and `config check`
+refuse it. Until the rule is fixed, 1.0.1 warns about it in every place
 an operator looks:
 
 - an `error:` line per rule in the boot journal (`journalctl -b -u sentinel-boot`);

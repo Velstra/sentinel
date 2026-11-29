@@ -1967,6 +1967,10 @@
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
         # Audit 2026-11-27 P0-2: `to <zone>` fails closed (commit refused, boot neutralised).
         fail-closed-zone = import ./nix/fail-closed-zone-test.nix { inherit pkgs self; };
+        # Admission refuses a new deny toward a zone; an unchanged legacy one keeps
+        # booting, and the real PID1 confirm timer restores it (added in 79b88c1
+        # as a preserved oracle, never registered).
+        destination-admission = import ./nix/destination-admission-test.nix { inherit pkgs self; };
         # DP-15 blocklist half: blocklists name sources; the LAN reaches a
         # listed address and a listed address still cannot start a connection.
         blocklist-direction = import ./nix/blocklist-direction-test.nix { inherit pkgs self; };
