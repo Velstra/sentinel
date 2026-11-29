@@ -3,6 +3,8 @@
 { config, lib, pkgs, options, ... }:
 let
   checker = "${pkgs.python3}/bin/python3 -I ${./boot-health.py}";
+  # The verdict's failure class, read by the retry decision below.
+  report = "/run/sentinel/boot-health.json";
 in {
   # The image factory already includes this optional upstream unit. Duplicate
   # entries pass evaluation but fail system-units' symlink construction.
@@ -34,7 +36,8 @@ in {
     # Keep the public image fail-closed without conflicting with that adapter.
     script = lib.mkDefault ''
       exec ${checker} verify --sentinel ${config.services.velstra.sentinel}/bin/sentinel \
-        --systemctl ${pkgs.systemd}/bin/systemctl --ip ${pkgs.iproute2}/bin/ip
+        --systemctl ${pkgs.systemd}/bin/systemctl --ip ${pkgs.iproute2}/bin/ip \
+        --report ${report}
     '';
   };
   systemd.services.systemd-boot-check-no-failures = {
@@ -45,9 +48,12 @@ in {
   };
   systemd.services.sentinel-bad-boot = {
     description = "Retry an unblessed Sentinel UKI for bounded boot-count fallback";
-    serviceConfig = { Type = "oneshot"; };
+    serviceConfig = {
+      Type = "oneshot";
+      StandardOutput = "journal+console";
+    };
     script = ''
-      if ${checker} trial; then
+      if ${checker} trial --report ${report}; then
         ${pkgs.systemd}/bin/systemctl --no-block reboot
       fi
     '';
