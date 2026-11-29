@@ -10973,11 +10973,14 @@ impl Appliance {
                 // is genuinely the operator's call, and some boxes have no
                 // management network to protect. But nobody discovers they needed
                 // this before they needed it.
-                eprintln!(
-                    "warning: services ids: block-on-alert is on with no \
-                     `never-block` — an alert on your management network will \
-                     block your own way in. Blocks do expire (after {}s).",
-                    ids.block_duration()
+                warn_once(
+                    self,
+                    &format!(
+                        "warning: services ids: block-on-alert is on with no \
+                         `never-block` — an alert on your management network will \
+                         block your own way in. Blocks do expire (after {}s).",
+                        ids.block_duration()
+                    ),
                 );
             }
         }
@@ -13612,6 +13615,50 @@ fn proto_str(p: Proto) -> &'static str {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// What [`warn_once`] printed on this thread, for the tests.
+    static WARNED_HERE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Print a validation warning once per configuration generation. The
+/// long-running watchers (link-watch, ha-watch, ...) load and validate the
+/// running configuration every two seconds, and a warning printed on every
+/// validation was 43,200 identical journal lines a day. It is printed again
+/// when the configuration changes, so a commit still shows it. Only a digest
+/// of the configuration is kept, never its content.
+fn warn_once(appliance: &Appliance, message: &str) {
+    use std::hash::{Hash, Hasher};
+    let digest = |value: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        value(&mut hasher);
+        hasher.finish()
+    };
+    let topic = digest(&|h| message.hash(h));
+    let generation = digest(&|h| format!("{appliance:?}").hash(h));
+    // The recent generations each message was printed for: a handful, so two
+    // configurations read in turn (the saved one and the running one) do not
+    // undo each other, and bounded, so a daemon running for months stays small.
+    const RECENT: usize = 16;
+    static PRINTED: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+    let mut printed = PRINTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if printed.contains(&(topic, generation)) {
+        return;
+    }
+    if printed.iter().filter(|(t, _)| *t == topic).count() >= RECENT
+        && let Some(oldest) = printed.iter().position(|(t, _)| *t == topic)
+    {
+        printed.remove(oldest);
+    }
+    printed.push((topic, generation));
+    drop(printed);
+    eprintln!("{message}");
+    #[cfg(test)]
+    WARNED_HERE.with(|w| w.borrow_mut().push(message.to_string()));
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn duplicate_local_addresses_are_scoped_by_routing_table_not_prefix_text() {
@@ -13644,6 +13691,41 @@ mod tests {
             "",
         ))
         .unwrap();
+    }
+
+    /// The long-running watchers validate the running configuration every
+    /// two seconds; a validation warning was printed every time (43,200 lines
+    /// a day). It is printed once per configuration, and again only when the
+    /// configuration changes.
+    #[test]
+    fn a_validation_warning_is_logged_once_per_configuration() {
+        let text = |name: &str| {
+            format!(
+                "[system]\nhostname = \"{name}\"\n[[interface]]\nname = \"eth1\"\n\
+                 [services.ids]\ninterface = [\"eth1\"]\nblock-on-alert = true\n\
+                 ruleset = [\"/var/lib/suricata/rules/et.rules\"]\n"
+            )
+        };
+        let unique = format!("warn-once-{}", std::process::id());
+        let warned = || {
+            WARNED_HERE.with(|w| {
+                w.borrow()
+                    .iter()
+                    .filter(|m| m.contains("never-block"))
+                    .count()
+            })
+        };
+        // Parsing validates too.
+        let before = warned();
+        let first = Appliance::from_toml(&text(&unique)).unwrap();
+        for _ in 0..5 {
+            first.validate().unwrap();
+        }
+        assert_eq!(warned() - before, 1, "one configuration, one warning");
+        let changed = Appliance::from_toml(&text(&format!("{unique}-b"))).unwrap();
+        changed.validate().unwrap();
+        changed.validate().unwrap();
+        assert_eq!(warned() - before, 2, "a new configuration warns again");
     }
 
     #[test]
