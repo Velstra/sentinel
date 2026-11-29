@@ -33,6 +33,19 @@ with patch.dict(sys.modules, {"community_release": release, "check_release_envir
     publisher = load("publish_community")
 
 
+def process_is_dead(pid):
+    """Gone, or a zombie: killed but not yet reaped. When PID 1 does not reap
+    orphans (a container's init that is not an init), a killed grandchild stays
+    a zombie, and its /proc entry stays with it."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return True
+    # The state follows the command name, which is in parentheses and may
+    # itself contain spaces or parentheses.
+    return stat.rsplit(")", 1)[1].split()[0] in ("Z", "X")
+
+
 def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review=False):
     """GitHub's environment shape: one reviewer, a wait timer, custom branches."""
     rules = [{"id": 2, "node_id": "R", "type": "required_reviewers", "prevent_self_review": prevent_self_review,
@@ -309,9 +322,44 @@ class StallWatchdogTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 15)
             child = int(pid_file.read_text())
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and Path(f"/proc/{child}").exists():
+            while time.monotonic() < deadline and not process_is_dead(child):
                 time.sleep(0.1)
-            self.assertFalse(Path(f"/proc/{child}").exists(), "the stalled build's child survived")
+            self.assertTrue(process_is_dead(child), "the stalled build's child survived")
+
+    def spawned(self):
+        """Record every process run_watched starts, so a test can look at its
+        pipes after run_watched has returned or raised."""
+        processes = []
+        real = subprocess.Popen
+
+        def spy(*args, **kwargs):
+            processes.append(real(*args, **kwargs))
+            return processes[-1]
+        return processes, patch.object(release.subprocess, "Popen", side_effect=spy)
+
+    def assert_pipes_closed(self, processes):
+        self.assertEqual(len(processes), 1)
+        self.assertTrue(processes[0].stdout.closed, "stdout pipe left open")
+        self.assertTrue(processes[0].stderr.closed, "stderr pipe left open")
+        self.assertIsNotNone(processes[0].returncode)
+
+    def test_the_pipes_are_closed_after_a_build_succeeds(self):
+        processes, spy = self.spawned()
+        with spy:
+            release.run_watched(["sh", "-c", "echo log >&2; echo /nix/store/x"], os.environ, 30)
+        self.assert_pipes_closed(processes)
+
+    def test_the_pipes_are_closed_after_a_build_fails(self):
+        processes, spy = self.spawned()
+        with spy, self.assertRaises(subprocess.CalledProcessError):
+            release.run_watched(["sh", "-c", "echo broken >&2; exit 3"], os.environ, 30)
+        self.assert_pipes_closed(processes)
+
+    def test_the_pipes_are_closed_after_a_stall(self):
+        processes, spy = self.spawned()
+        with spy, self.assertRaises(release.Stalled):
+            release.run_watched(["sleep", "60"], os.environ, 1, poll=0.1)
+        self.assert_pipes_closed(processes)
 
     def test_a_failing_build_is_a_failure_not_a_stall(self):
         with self.assertRaises(subprocess.CalledProcessError) as failure:
