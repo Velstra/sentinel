@@ -602,6 +602,29 @@
         '';
       };
 
+      # checks.initrd-security-floor and checks.iso-security-floor: the image's
+      # replacement list, and the store paths inside a (zstd) initrd archive.
+      securityReplacements = pkgs.writeText "sentinel-security-replacements.json" (builtins.toJSON (map
+        (r: { old = "${r.oldDependency}"; new = "${r.newDependency}"; })
+        self.nixosConfigurations.sentinel-image.config.system.replaceDependencies.replacements));
+      securityFloorTools = [ pkgs.python3 pkgs.binutils pkgs.zstd pkgs.cpio ];
+      # The installer ISO file the release publishes.
+      shippedIso =
+        let
+          iso = self.nixosConfigurations.sentinel-iso.config;
+        in
+        "${iso.system.build.isoImage}/iso/${iso.image.fileName}";
+      securityFloorSetup = ''
+        mkdir -p scripts
+        cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
+        cp ${./scripts/check_security_floor.py} scripts/check_security_floor.py
+        initrdStorePaths() {
+          zstd -dc "$1" | cpio -it --quiet | sed -n 's|^\(\./\)\{0,1\}nix/store/\([^/]*\)$|/nix/store/\2|p' | sort -u > initrd.list
+          test -s initrd.list || { echo "no store paths in the initrd $1" >&2; exit 1; }
+          cat initrd.list
+        }
+      '';
+
       # The built, Secure-Boot-signed raw image's path — bundled into the
       # installer ISO and used as the `--source` in the live-install test.
       sentinelImageRaw =
@@ -1813,6 +1836,8 @@
           # everything above libcap/libxcrypt, and image-booting checks that
           # run host store paths inside the guest would no longer find them.
           ./nix/security-backports.nix
+          # The same backports inside the UKI's initrd.
+          ./nix/initrd-backports.nix
           { nixpkgs.overlays = [ replaceOverlay ]; }
           # The verity image build reads `config.nixpkgs.hostPlatform` (efiArch);
           # define it explicitly (this nixpkgs' `nixosSystem` doesn't set it from
@@ -1831,6 +1856,12 @@
         };
         modules = [
           ./nix/iso.nix
+          # The installer runs the image's patched set and kernel, not the
+          # pin's: 1.0.0's ISO shipped glibc 2.42-103 and Linux 6.18.63.
+          ./nix/security-backports.nix
+          ./nix/initrd-backports.nix
+          { nixpkgs.overlays = [ replaceOverlay ]; }
+          { boot.kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages; }
           { nixpkgs.hostPlatform = system; }
         ];
       };
@@ -1993,12 +2024,17 @@
         image-gate-unit = pkgs.runCommand "sentinel-image-gate-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           mkdir -p scripts tests
           cp ${./scripts/image_cve_gate.py} scripts/image_cve_gate.py
+          cp ${./scripts/patch_credit.py} scripts/patch_credit.py
+          cp ${./scripts/nvd_feeds.py} scripts/nvd_feeds.py
           cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
           cp ${./scripts/nix_cpe_map.json} scripts/nix_cpe_map.json
           cp ${./scripts/cve-waivers.json} scripts/cve-waivers.json
           cp ${./tests/test_image_cve_gate.py} tests/test_image_cve_gate.py
           cp ${./tests/test_image_closure.py} tests/test_image_closure.py
           python3 -B -m unittest discover -s tests -p 'test_image_c*.py' -v
+          cp ${./scripts/backport_initrd.py} scripts/backport_initrd.py
+          cp ${./tests/test_backport_initrd.py} tests/test_backport_initrd.py
+          python3 -B -m unittest discover -s tests -p 'test_backport_initrd.py' -v
           mkdir -p nix
           cp ${./scripts/check_security_floor.py} scripts/check_security_floor.py
           cp ${./nix/security-floor.json} nix/security-floor.json
@@ -2050,6 +2086,64 @@
             cp ${./scripts/check_kernel_config.py} scripts/check_kernel_config.py
             python3 -B scripts/check_kernel_config.py --policy ${./nix/kernel-config.json} \
               ${image.boot.kernelPackages.kernel.configfile}
+            touch $out
+          '';
+        # The initrd inside the shipped UKI carries the system's patched set
+        # (nix/initrd-backports.nix): no replaced path, no package below its
+        # floor. 1.0.0's still ran glibc 2.42-103.
+        initrd-security-floor =
+          let
+            image = self.nixosConfigurations.sentinel-image.config;
+          in
+          pkgs.runCommand "sentinel-initrd-security-floor" { nativeBuildInputs = securityFloorTools; } ''
+            ${securityFloorSetup}
+            objcopy -O binary --only-section=.initrd \
+              ${image.system.build.uki}/${image.system.boot.loader.ukiFile} uki-initrd
+            initrdStorePaths uki-initrd > uki-initrd.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} uki-initrd.paths
+            touch $out
+          '';
+        # The installer ISO and its initrd run the image's patched set: no
+        # replaced path, no package below its floor (1.0.0's shipped glibc
+        # 2.42-103, Linux 6.18.63, krb5 1.22.2, SQLite 3.53.3, libcap 2.77).
+        # Read from the ISO file the release publishes: its squashfs store and
+        # the initrd its boot menu loads.
+        iso-security-floor =
+          pkgs.runCommand "sentinel-iso-security-floor" {
+            nativeBuildInputs = securityFloorTools ++ [ pkgs.xorriso pkgs.squashfsTools ];
+          } ''
+            ${securityFloorSetup}
+            xorriso -osirrox on -indev ${shippedIso} -extract / iso >/dev/null 2>&1
+            unsquashfs -l -d "" iso/nix-store.squashfs \
+              | sed -n 's|^/\([0-9a-df-np-sv-z]\{32\}-[^/]*\)$|/nix/store/\1|p' | sort -u > iso.paths
+            test -s iso.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} iso.paths
+            initrd=$(sed -n 's|^[[:space:]]*initrd[[:space:]]*/\([^[:space:]]*\).*|\1|p' iso/EFI/BOOT/grub.cfg | head -1)
+            initrdStorePaths "iso/$initrd" > iso-initrd.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} iso-initrd.paths
+            touch $out
+          '';
+        # Boots the ISO file the release publishes (not nix/iso.nix imported
+        # into a test VM, as install-iso and the wizard checks do) up to the
+        # installer's root prompt, and checks that it runs the image's kernel
+        # from its own squashfs (nix/iso-boot-check.py; KVM only).
+        iso-boot =
+          let
+            imageKernel = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages.kernel;
+            isoKernel = self.nixosConfigurations.sentinel-iso.config.boot.kernelPackages.kernel;
+          in
+          assert lib.assertMsg (isoKernel.drvPath == imageKernel.drvPath)
+            "the installer ISO boots ${isoKernel.name}, the image ships ${imageKernel.name}";
+          pkgs.runCommand "sentinel-iso-boot" {
+            nativeBuildInputs = [ pkgs.python3 pkgs.xorriso pkgs.qemu_kvm ];
+            requiredSystemFeatures = [ "kvm" ];
+          } ''
+            mkdir iso
+            xorriso -osirrox on -indev ${shippedIso} -extract /boot iso/boot -extract /EFI iso/EFI
+            python3 -B ${./nix/iso-boot-check.py} iso ${shippedIso} ${imageKernel.modDirVersion}
             touch $out
           '';
         # PROV-01 seeding tool, end to end against real e2fsprogs.

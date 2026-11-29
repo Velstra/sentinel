@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "image_cve_gate.py"
 TODAY = date(2026, 11, 19)
 H = "/nix/store/" + "a" * 32 + "-"
+B = "/nix/store/" + "b" * 32 + "-"
 
 
 def load():
@@ -61,11 +62,17 @@ def full_closure():
 
 
 def grype_match(cve, name, version, severity="High", fixed=("9.9",), state="fixed", kind="nix",
-                constraint="< 9.9 (unknown)"):
+                constraint="< 9.9 (unknown)", path=None):
+    location = path if path is not None else f"{H}{name}-{version}"
     return {"vulnerability": {"id": cve, "severity": severity,
                               "fix": {"versions": list(fixed), "state": state}},
             "matchDetails": [{"found": {"versionConstraint": constraint}}],
-            "artifact": {"name": name, "version": version, "type": kind}}
+            "artifact": {"name": name, "version": version, "type": kind,
+                         "locations": [{"path": location}] if location else []}}
+
+
+def patched_doc(outputs=None, derivations=None):
+    return {"schema": "velstra-patched-cves/2", "outputs": outputs or {}, "derivations": derivations or {}}
 
 
 def waiver(cve, **extra):
@@ -273,17 +280,42 @@ class Policy(unittest.TestCase):
     def test_medium_does_not_block(self):
         self.assertTrue(self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0", severity="Medium")])["pass"])
 
-    def test_no_fix_does_not_block(self):
+    def test_no_fix_high_needs_a_reviewed_waiver(self):
+        # A High/Critical match without a fix used to pass as "no-fix": 28 of
+        # them in the 1.0.0 image, reviewed by nobody.
         verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0", fixed=(), state="")])
-        self.assertTrue(verdict["pass"])
+        self.assertFalse(verdict["pass"])
         self.assertEqual(verdict["summary"]["no-fix"], 1)
+        self.assertEqual([r["id"] for r in verdict["no-fix-unreviewed"]], ["CVE-2026-1"])
+        self.assertEqual(verdict["blocking"], [])
 
-    def test_fix_only_on_older_branches_does_not_block(self):
+    def test_no_fix_with_a_reviewed_waiver_passes(self):
+        verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0", fixed=(), state="")],
+                                waivers=[waiver("CVE-2026-1", package="curl")])
+        self.assertTrue(verdict["pass"], verdict)
+        self.assertEqual(verdict["summary"]["waived"], 1)
+        self.assertEqual(verdict["no-fix-unreviewed"], [])
+
+    def test_no_fix_with_a_proposed_waiver_fails(self):
+        proposal = waiver("CVE-2026-1", package="curl", **{"reviewed-by": "", "reviewed": ""})
+        verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0", fixed=(), state="")],
+                                waivers=[proposal])
+        self.assertFalse(verdict["pass"])
+        self.assertTrue(any("missing reviewed-by" in e for e in verdict["policy-errors"]), verdict)
+
+    def test_no_fix_below_the_threshold_needs_no_waiver(self):
+        verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0", severity="Medium",
+                                             fixed=(), state="")])
+        self.assertTrue(verdict["pass"], verdict)
+
+    def test_fix_only_on_older_branches_is_no_fix(self):
         # grype says "fixed" for libpq 18.6 although every fixed version is older.
         verdict = self.evaluate([grype_match("CVE-2026-116304", "libpq", "18.6",
                                              fixed=("14.25", "15.20", "16.16", "17.12"))])
-        self.assertTrue(verdict["pass"], verdict["blocking"])
+        self.assertEqual(verdict["blocking"], [])
         self.assertEqual(verdict["summary"]["no-fix"], 1)
+        self.assertFalse(verdict["pass"])
+        self.assertEqual(verdict["no-fix-unreviewed"][0]["id"], "CVE-2026-116304")
 
     def test_fix_compares_the_nvd_version(self):
         # glibc 2.42-100 is the 2.42 branch; a 2.42.1 fix is newer than it.
@@ -292,14 +324,52 @@ class Policy(unittest.TestCase):
 
     def test_nix_patched_is_subtracted(self):
         verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0")],
-                                patched={"curl": ["CVE-2026-1"]})
+                                patched=patched_doc({H + "curl-8.22.0": ["CVE-2026-1"]}))
         self.assertTrue(verdict["pass"])
         self.assertEqual(verdict["summary"]["nix-patched"], 1)
 
     def test_patched_for_other_package_does_not_hide(self):
         verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0")],
-                                patched={"glibc": ["CVE-2026-1"]})
+                                patched=patched_doc({H + "glibc-2.42-113": ["CVE-2026-1"]}))
         self.assertFalse(verdict["pass"])
+
+    def test_patch_counts_only_for_the_store_path_that_contains_it(self):
+        # The 1.0.0 gate credited glibc 2.42-113's patch to glibc-locales
+        # 2.42-103, because both are "glibc" by alias.
+        glibc, locales = H + "glibc-2.42-113", B + "glibc-locales-2.42-103"
+        matches = [grype_match("CVE-2026-84243", "glibc", "2.42-113", path=glibc + "/lib/libc.so.6"),
+                   grype_match("CVE-2026-84243", "glibc-locales", "2.42-103", path=locales)]
+        verdict = self.evaluate(matches, patched=patched_doc({glibc: ["CVE-2026-84243"]}))
+        self.assertFalse(verdict["pass"])
+        self.assertEqual(verdict["summary"]["nix-patched"], 0)
+        self.assertEqual(verdict["blocking"][0]["uncredited"], ["glibc-locales-2.42-103"])
+
+    def test_patch_on_every_store_path_is_subtracted(self):
+        glibc, locales = H + "glibc-2.42-113", B + "glibc-locales-2.42-113"
+        matches = [grype_match("CVE-2026-84243", "glibc", "2.42-113", path=glibc),
+                   grype_match("CVE-2026-84243", "glibc-locales", "2.42-113", path=locales)]
+        verdict = self.evaluate(matches, patched=patched_doc({glibc: ["CVE-2026-84243"],
+                                                              locales: ["CVE-2026-84243"]}))
+        self.assertTrue(verdict["pass"], verdict)
+        self.assertEqual(verdict["summary"]["nix-patched"], 1)
+
+    def test_a_match_without_a_store_path_is_never_patched(self):
+        verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0", path="")],
+                                patched=patched_doc({H + "curl-8.22.0": ["CVE-2026-1"]}))
+        self.assertFalse(verdict["pass"])
+
+    def test_vulnix_finding_is_credited_by_its_derivation(self):
+        drv = H + "sudo-1.9.17p2.drv"
+        vulnix = [{"pname": "sudo", "version": "1.9.17p2", "derivation": drv, "affected_by": ["CVE-2026-35535"],
+                   "cvssv3_basescore": {"CVE-2026-35535": 7.8}}]
+        self.assertTrue(self.evaluate([], vulnix=vulnix,
+                                      patched=patched_doc(derivations={drv: ["CVE-2026-35535"]}))["pass"])
+        self.assertFalse(self.evaluate([], vulnix=vulnix,
+                                       patched=patched_doc(derivations={B + "sudo-1.9.17p2.drv": ["CVE-2026-35535"]}))["pass"])
+
+    def test_a_package_keyed_patched_map_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0")], patched={"curl": ["CVE-2026-1"]})
 
     def test_waiver_unblocks(self):
         verdict = self.evaluate([grype_match("CVE-2026-1", "curl", "8.22.0")], waivers=[waiver("CVE-2026-1")])
@@ -418,22 +488,99 @@ class Policy(unittest.TestCase):
 
 
 class Patched(unittest.TestCase):
-    def test_extracts_patch_cves_per_package(self):
+    def test_credits_each_output_of_the_derivation_that_names_the_cve(self):
         derivations = {"derivations": {
             "/nix/store/x-sudo-1.9.17p2.drv": {"name": "sudo-1.9.17p2", "env": {
                 "pname": "sudo", "version": "1.9.17p2",
-                "patches": "/nix/store/i5g-CVE-2026-96512_1.patch /nix/store/nim-cve-2026-96512_2.patch"}},
+                "patches": "/nix/store/i5g-CVE-2026-96512_1.patch /nix/store/nim-cve-2026-96512_2.patch"},
+                "outputs": {"out": {"path": H + "sudo-1.9.17p2"}, "man": {"path": H + "sudo-1.9.17p2-man"}}},
             "/nix/store/y-zlib-1.3.2.drv": {"name": "zlib-1.3.2", "structuredAttrs": {
-                "pname": "zlib", "version": "1.3.2", "patches": ["/nix/store/q-cve-2026-85091.patch"]}},
-            "/nix/store/z-hello-1.drv": {"name": "hello-1", "env": {"pname": "hello", "patches": ""}},
+                "pname": "zlib", "version": "1.3.2", "patches": ["/nix/store/q-cve-2026-85091.patch"]},
+                "outputs": {"out": {"path": H + "zlib-1.3.2"}}},
+            "/nix/store/z-hello-1.drv": {"name": "hello-1", "env": {"pname": "hello", "patches": ""},
+                                         "outputs": {"out": {"path": H + "hello-1"}}},
         }}
         result = gate.patched_cves(derivations)
-        self.assertEqual(result, {"sudo": ["CVE-2026-96512"], "zlib": ["CVE-2026-85091"]})
+        self.assertEqual(result["schema"], "velstra-patched-cves/2")
+        self.assertEqual(result["outputs"], {H + "sudo-1.9.17p2": ["CVE-2026-96512"],
+                                             H + "sudo-1.9.17p2-man": ["CVE-2026-96512"],
+                                             H + "zlib-1.3.2": ["CVE-2026-85091"]})
+        self.assertEqual(result["derivations"], {"/nix/store/x-sudo-1.9.17p2.drv": ["CVE-2026-96512"],
+                                                 "/nix/store/y-zlib-1.3.2.drv": ["CVE-2026-85091"]})
 
-    def test_legacy_top_level_map(self):
-        derivations = {"/nix/store/y-zlib-1.3.2.drv": {"name": "zlib-1.3.2", "env": {
-            "patches": "/nix/store/q-CVE-2026-85091.patch"}}}
-        self.assertEqual(gate.patched_cves(derivations), {"zlib": ["CVE-2026-85091"]})
+    def test_a_sibling_package_of_the_same_source_gets_no_credit(self):
+        patch = "/nix/store/p-glibc-2.42-113-CVE-2026-84243-CVE-2026-100290.patch"
+        derivations = {"derivations": {
+            "/nix/store/g-glibc-2.42-113.drv": {"name": "glibc-2.42-113", "env": {"patches": patch},
+                                                "outputs": {"out": {"path": H + "glibc-2.42-113"}}},
+            "/nix/store/l-glibc-locales-2.42-103.drv": {"name": "glibc-locales-2.42-103",
+                                                        "env": {"patches": "/nix/store/r-nix-locale-archive.patch"},
+                                                        "outputs": {"out": {"path": B + "glibc-locales-2.42-103"}}},
+        }}
+        result = gate.patched_cves(derivations)
+        self.assertIn(H + "glibc-2.42-113", result["outputs"])
+        self.assertNotIn(B + "glibc-locales-2.42-103", result["outputs"])
+
+    def test_a_rewritten_copy_carries_the_patches_of_what_it_rewrote(self):
+        # system.replaceDependencies ships a copy with rewritten references,
+        # built by a derivation that has no patches of its own.
+        original, copy = H + "sudo-1.9.17p2", B + "sudo-1.9.17p2"
+        derivations = {"derivations": {
+            "/nix/store/o-sudo-1.9.17p2.drv": {"name": "sudo-1.9.17p2",
+                                               "env": {"patches": "/nix/store/s-sudo-CVE-2026-35535.patch"},
+                                               "outputs": {"out": {"path": original}}},
+            "/nix/store/r-sudo-1.9.17p2.drv": {"name": "sudo-1.9.17p2", "env": {
+                "buildCommand": f"createRewriteScript ...\nnix-store --dump {original} | sed -f rewrite.sed | "
+                                "nix-store --restore $out\n"},
+                "outputs": {"out": {"path": copy}}},
+        }}
+        result = gate.patched_cves(derivations)
+        self.assertEqual(result["outputs"][copy], ["CVE-2026-35535"])
+        self.assertEqual(result["derivations"]["/nix/store/r-sudo-1.9.17p2.drv"], ["CVE-2026-35535"])
+
+    def test_store_paths_without_the_store_directory(self):
+        # nix >= 2.33 prints `nix derivation show` paths relative to the store.
+        derivations = {"version": 4, "derivations": {
+            "x-zlib-1.3.2.drv": {"name": "zlib-1.3.2", "env": {"patches": "/nix/store/q-cve-2026-85091.patch"},
+                                 "outputs": {"out": {"path": "a" * 32 + "-zlib-1.3.2"}}}}}
+        result = gate.patched_cves(derivations)
+        self.assertEqual(result["outputs"], {H + "zlib-1.3.2": ["CVE-2026-85091"]})
+        self.assertEqual(list(result["derivations"]), ["/nix/store/x-zlib-1.3.2.drv"])
+
+    def test_a_symlink_wrapper_ships_its_targets_code(self):
+        # getent-glibc is one symlink into glibc's getent output.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper, target = H + "getent-glibc-2.42-113", B + "glibc-2.42-113-getent"
+            (root / wrapper.lstrip("/") / "bin").mkdir(parents=True)
+            (root / target.lstrip("/") / "bin").mkdir(parents=True)
+            (root / target.lstrip("/") / "bin" / "getent").write_text("ELF")
+            (root / wrapper.lstrip("/") / "bin" / "getent").symlink_to(target + "/bin/getent")
+            patched = patched_doc({target: ["CVE-2026-84243"]})
+            result = gate.credit_wrappers(patched, root, [wrapper, target])
+            self.assertEqual(result["outputs"][wrapper], ["CVE-2026-84243"])
+            self.assertEqual(result["wrappers"], {wrapper: [target]})
+
+    def test_a_path_with_a_file_of_its_own_is_no_wrapper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, target = H + "getent-glibc-2.42-103", B + "glibc-2.42-113-getent"
+            (root / path.lstrip("/") / "bin").mkdir(parents=True)
+            (root / path.lstrip("/") / "bin" / "getent").symlink_to(target + "/bin/getent")
+            (root / path.lstrip("/") / "bin" / "extra").write_text("own code")
+            result = gate.credit_wrappers(patched_doc({target: ["CVE-2026-84243"]}), root, [path, target])
+            self.assertNotIn(path, result["outputs"])
+
+    def test_a_wrapper_gets_only_what_every_target_has(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, first, second = H + "env-1", B + "one-1", "/nix/store/" + "c" * 32 + "-two-1"
+            (root / path.lstrip("/")).mkdir(parents=True)
+            (root / path.lstrip("/") / "a").symlink_to(first + "/bin/a")
+            (root / path.lstrip("/") / "b").symlink_to(second + "/bin/b")
+            result = gate.credit_wrappers(patched_doc({first: ["CVE-2026-1", "CVE-2026-2"], second: ["CVE-2026-2"]}),
+                                          root, [path, first, second])
+            self.assertEqual(result["outputs"][path], ["CVE-2026-2"])
 
 
 class Waive(unittest.TestCase):
@@ -445,6 +592,12 @@ class Waive(unittest.TestCase):
                                     "reviewed-by": "release-review", "reviewed": "2026-11-19",
                                     "expires": "2026-12-19"}])
 
+    def test_waive_covers_no_fix_findings(self):
+        verdict = {"blocking": [], "no-fix-unreviewed": [{"id": "CVE-2026-5450", "package": "glibc"}]}
+        entries = gate.waive(verdict, ["CVE-2026-5450"], reason="not reachable", reviewer="release-review",
+                             today=TODAY, days=30)
+        self.assertEqual(entries[0]["package"], "glibc")
+
     def test_waive_refuses_unknown_cve_and_long_expiry(self):
         verdict = {"blocking": [{"id": "CVE-2026-1", "package": "curl"}]}
         with self.assertRaises(ValueError):
@@ -453,6 +606,140 @@ class Waive(unittest.TestCase):
             gate.waive(verdict, ["CVE-2026-1"], reason="r", reviewer="x", today=TODAY, days=120)
         with self.assertRaises(ValueError):
             gate.waive(verdict, ["CVE-2026-1"], reason=" ", reviewer="x", today=TODAY, days=30)
+
+
+def fake_vulnix(directory, stdout, status):
+    """A stand-in vulnix that records its arguments and answers as told."""
+    script = Path(directory) / "vulnix"
+    script.write_text("#!" + sys.executable + "\n"
+                      "import json, sys\n"
+                      f"open({str(Path(directory) / 'args.json')!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+                      f"sys.stdout.write({stdout!r})\n"
+                      f"sys.exit({status})\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+class Vulnix(unittest.TestCase):
+    """vulnix exits 2 both for "vulnerabilities found" and for its own
+    errors (a store path without a deriver raises DeriverLookupError), and
+    the gate took an empty answer for no findings."""
+
+    def run_vulnix(self, stdout, status):
+        with tempfile.TemporaryDirectory() as tmp:
+            command = fake_vulnix(tmp, stdout, status)
+            result = gate.run_vulnix(command, H + "nixos-system-x", "http://127.0.0.1:1/", Path(tmp) / "cache")
+            args = json.loads((Path(tmp) / "args.json").read_text())
+            return result, args
+
+    def test_exit_2_without_findings_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "vulnix"):
+            self.run_vulnix("", 2)
+
+    def test_exit_2_with_an_empty_list_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            self.run_vulnix("[]", 2)
+
+    def test_exit_0_needs_a_json_list(self):
+        with self.assertRaises(RuntimeError):
+            self.run_vulnix("", 0)
+        with self.assertRaises(RuntimeError):
+            self.run_vulnix("{}", 0)
+
+    def test_exit_1_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            self.run_vulnix("[]", 1)
+
+    def test_findings_are_returned(self):
+        entry = [{"pname": "curl", "version": "8.22.0", "affected_by": ["CVE-2026-1"]}]
+        result, args = self.run_vulnix(json.dumps(entry), 2)
+        self.assertEqual(result, entry)
+        self.assertEqual(self.run_vulnix("[]", 0)[0], [])
+
+    def test_vulnix_reads_the_local_mirror_and_a_fresh_cache(self):
+        _result, args = self.run_vulnix("[]", 0)
+        self.assertEqual(args[args.index("--mirror") + 1], "http://127.0.0.1:1/")
+        self.assertIn("--cache-dir", args)
+        self.assertIn("-C", args)
+
+
+def feed(name, body=b'{"vulnerabilities": []}', sha=None):
+    import gzip
+    import hashlib
+    digest = sha or hashlib.sha256(body).hexdigest().upper()
+    meta = (f"lastModifiedDate:2026-11-29T03:00:00-05:00\r\nsize:{len(body)}\r\n"
+            f"gzSize:1\r\nsha256:{digest}\r\n").encode()
+    return {f"nvdcve-2.0-{name}.meta": meta, f"nvdcve-2.0-{name}.json.gz": gzip.compress(body)}
+
+
+class FakeNvd:
+    """urlopen stand-in: the first `failures` requests time out, then it serves `files`."""
+
+    def __init__(self, files, failures=0):
+        self.files, self.failures, self.calls = files, failures, []
+
+    def __call__(self, url, timeout):
+        import io
+        import urllib.error
+        self.calls.append(url)
+        if len(self.calls) <= self.failures:
+            raise urllib.error.URLError("timed out")
+        name = url.rsplit("/", 1)[-1]
+        if name not in self.files:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return io.BytesIO(self.files[name])
+
+
+class Feeds(unittest.TestCase):
+    def test_feed_names_follow_vulnix(self):
+        # vulnix loads the last six yearly feeds into a fresh cache.
+        self.assertEqual(gate.nvd_feed_names(date(2026, 11, 29)),
+                         ["2021", "2022", "2023", "2024", "2025", "2026", "modified"])
+
+    def test_a_flaky_feed_is_retried_with_backoff(self):
+        files = {**feed("2026"), **feed("modified")}
+        nvd, sleeps = FakeNvd(files, failures=2), []
+        with tempfile.TemporaryDirectory() as tmp:
+            gate.fetch_nvd_feeds(Path(tmp), ["2026", "modified"], "https://nvd.example/feeds/",
+                                 attempts=3, backoff=5, opener=nvd, sleep=sleeps.append)
+            self.assertTrue((Path(tmp) / "nvdcve-2.0-2026.json.gz").exists())
+        self.assertEqual(sleeps[:2], [5, 10])
+
+    def test_a_feed_that_never_arrives_refuses(self):
+        nvd = FakeNvd(feed("2026"), failures=9)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "NVD feed 2026"):
+                gate.fetch_nvd_feeds(Path(tmp), ["2026"], "https://nvd.example/feeds/",
+                                     attempts=3, backoff=1, opener=nvd, sleep=lambda _s: None)
+        self.assertEqual(len([c for c in nvd.calls if c.endswith(".meta")]), 3)
+
+    def test_a_feed_that_does_not_match_its_meta_is_refused(self):
+        bad = feed("2026", sha="0" * 64)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "sha256"):
+                gate.fetch_nvd_feeds(Path(tmp), ["2026"], "https://nvd.example/feeds/",
+                                     attempts=2, backoff=1, opener=FakeNvd(bad), sleep=lambda _s: None)
+
+    def test_an_offline_copy_is_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in feed("2026").items():
+                (Path(tmp) / name).write_bytes(data)
+            gate.local_feeds(Path(tmp), ["2026"])
+            self.assertEqual(gate.feed_dates(Path(tmp), ["2026"]), {"2026": "2026-11-29T03:00:00-05:00"})
+            with self.assertRaisesRegex(RuntimeError, "offline NVD feed modified"):
+                gate.local_feeds(Path(tmp), ["2026", "modified"])
+            (Path(tmp) / "nvdcve-2.0-2026.json.gz").write_bytes(b"not gzip")
+            with self.assertRaisesRegex(RuntimeError, "gzip"):
+                gate.local_feeds(Path(tmp), ["2026"])
+
+    def test_the_local_mirror_serves_the_feeds(self):
+        import urllib.request
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "nvdcve-2.0-2026.meta").write_bytes(b"sha256:00\r\n")
+            with gate.serve_directory(Path(tmp)) as url:
+                self.assertTrue(url.startswith("http://127.0.0.1:"))
+                with urllib.request.urlopen(url + "nvdcve-2.0-2026.meta", timeout=5) as answer:
+                    self.assertEqual(answer.read(), b"sha256:00\r\n")
 
 
 class Cli(unittest.TestCase):

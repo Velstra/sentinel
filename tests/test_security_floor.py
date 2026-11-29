@@ -124,6 +124,38 @@ class Replacements(unittest.TestCase):
         self.assertEqual(failures, ["replacement inert: no output of the backported lego is in the closure"])
 
 
+class Partial(unittest.TestCase):
+    """The initrd and the installer ISO carry part of the system: a floor or
+    backport whose package they lack is fine, a package below its floor or a
+    replaced path is not (the 1.0.0 UKI initrd and ISO shipped glibc 2.42-103)."""
+
+    GLIBC = [{"package": "glibc", "minimum": "2.42-113", "fixes": "x", "family": True}]
+
+    def test_absent_floor_passes(self):
+        self.assertEqual(floor.floor_failures([A + "systemd-260.5"], KERNEL, partial=True), [])
+
+    def test_below_floor_still_fails(self):
+        failures = floor.floor_failures([A + "glibc-2.42-103", A + "systemd-260.5"], self.GLIBC, partial=True)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("glibc-2.42-103", failures[0])
+
+    def test_replaced_path_fails_and_absent_backport_does_not(self):
+        replacements = [{"old": A + "glibc-2.42-103", "new": B + "glibc-2.42-113"},
+                        {"old": A + "lego-4.35.2", "new": B + "lego-4.35.2"}]
+        self.assertEqual(floor.replacement_failures([B + "glibc-2.42-113"], replacements, partial=True), [])
+        failures = floor.replacement_failures([A + "glibc-2.42-103"], replacements, partial=True)
+        self.assertEqual(failures, [f"replacement did not take: {A}glibc-2.42-103 still ships"])
+
+    def test_partial_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            closure = Path(tmp, "paths")
+            closure.write_text(A + "glibc-2.42-113\n" + A + "systemd-260.5\n")
+            manifest = Path(tmp, "floors.json")
+            manifest.write_text(json.dumps({"schema": floor.SCHEMA, "floors": KERNEL + self.GLIBC}))
+            self.assertEqual(floor.main([str(closure), "--floors", str(manifest), "--partial"]), 0)
+            self.assertEqual(floor.main([str(closure), "--floors", str(manifest)]), 1)
+
+
 class Programs(unittest.TestCase):
     def test_forbidden_program_found(self):
         shipped = {A + "sqlite-3.54.1-bin/bin/sqlite3"}
