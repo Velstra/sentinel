@@ -6283,6 +6283,9 @@ impl Session {
             // unknown path, and answering it with the whole tree buries the one
             // word that was missing.
             _ => {
+                if let Some(hint) = cli_spelling_hint("set", args) {
+                    bail!("{hint}");
+                }
                 let mut probe: Vec<&str> = vec!["set"];
                 probe.extend_from_slice(args);
                 if let Some(hint) = crate::repl::missing_value_hint(&probe) {
@@ -8756,7 +8759,10 @@ impl Session {
                     other => bail!("update has no field {other:?}"),
                 }
             }
-            _ => bail!("unknown delete path"),
+            _ => match cli_spelling_hint("delete", args) {
+                Some(hint) => bail!("{hint}"),
+                None => bail!("unknown delete path"),
+            },
         }
         self.dirty = true;
         Ok(())
@@ -13403,6 +13409,21 @@ fn legacy_beside(running: &Path) -> Vec<crate::config::BootLegacy> {
     crate::boot_fallback::read_legacy_at(&running.with_file_name("boot-legacy.json"))
 }
 
+/// The saved file spells a firewall rule `[[rule]]`, the CLI `firewall rule`
+/// (audit 2026-11-27, §5.2). `set rule …` was answered with the whole config
+/// tree; name the spelling instead. Not an alias: one path per setting keeps
+/// `show`, completion and the grammar walk in step.
+fn cli_spelling_hint(verb: &str, args: &[&str]) -> Option<String> {
+    match args {
+        ["rule", rest @ ..] => Some(format!(
+            "unknown {verb} path: the configuration file's `[[rule]]` is `firewall rule` in \
+             the CLI — `{verb} firewall rule {}`",
+            rest.join(" ")
+        )),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn destination_zone_deny_candidate() -> Session {
@@ -15756,6 +15777,19 @@ action = "accept"
         run(&mut fresh, "delete firewall rule dmz-web-out to").unwrap();
         fresh.commit().expect("a fixed rule commits");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §5.2: the TOML spelling at the CLI gets the CLI spelling back.
+    #[test]
+    fn the_file_spelling_of_a_rule_is_answered_with_the_cli_spelling() {
+        let mut s = Session::empty();
+        let err = run(&mut s, "set rule web from wan")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`set firewall rule web from wan`"), "{err}");
+        let err = run(&mut s, "delete rule web").unwrap_err().to_string();
+        assert!(err.contains("`delete firewall rule web`"), "{err}");
+        assert!(s.draft.rules.is_empty(), "a hint must not create anything");
     }
 
     #[test]

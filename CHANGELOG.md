@@ -18,6 +18,7 @@
   `family`/`direction` scopes. See the
   [1.0.1 release notes](docs/src/release-notes-1.0.1.md), including the
   residual exposure.
+- `set rule …` and `delete rule …` now point to `firewall rule`.
 
 ## [1.0.0]
 
