@@ -78,6 +78,7 @@ class BootHealthTests(unittest.TestCase):
                 self.assertEqual(health.trial_boot(path, Path(directory)), expected, value)
             path.write_bytes(b"invalid")
             self.assertFalse(health.trial_boot(path))
+            self.assertFalse(health.trial_boot(Path(directory) / "absent"))
 
     def test_a_missing_nic_is_retried_only_when_another_blessed_image_exists(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -118,7 +119,6 @@ class BootHealthTests(unittest.TestCase):
                     self.assertEqual(health.assess(config, config, "sentinel", "systemctl", "ip", 1),
                                      expected)
                     self.assertFalse(health.verify(config, config, "sentinel", "systemctl", "ip", 1))
-            self.assertFalse(health.trial_boot(Path(directory) / "absent"))
 
     def test_exhausted_trial_reboots_only_into_a_real_permanent_other_slot(self):
         with tempfile.TemporaryDirectory() as directory:
