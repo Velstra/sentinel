@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 
+### Security
+
+- **Service privileges.** The long-running services (`sentinel-api`,
+  `link-watch`, `ha-watch`, `ids-watch`, SNMP, IDS, broadcast relay, captive
+  portal, NAT-PMP, remote syslog, mDNS, DHCP relay/DHCPv6, DNS64, dynamic DNS,
+  ACME) ran as root with every capability. Each now has a capability bounding
+  set limited to what it uses, `NoNewPrivileges`, and a read-only view of the
+  system; `checks.service-privileges` reads the live processes and pins it.
+  `sentinel-api` keeps what configuration apply needs (a deny list), pending
+  the privileged-helper split.
+- **Management certificate.** A new automatic certificate is ECDSA P-256 and
+  valid for 397 days (it was RSA-2048 for ten years, which browsers refuse as
+  `ERR_CERT_VALIDITY_TOO_LONG`). An existing one is reissued at the first start
+  with the same key, so config-sync pins stay valid, but a browser exception for
+  the old certificate has to be accepted once more. A running API renews it 30
+  days before expiry without a restart; `systemctl reload sentinel-api` renews
+  now. Operator certificates are never replaced.
+- **Reverse proxy.** `haproxy -c` never ran under the API or the boot service
+  (the binary was not pinned), so a reload went ahead unchecked. It is pinned,
+  and a validator that cannot run now refuses the reload.
+
+### Fixed
+
+- Management-transaction recovery no longer starts a unit every second
+  (86,400 a day): the transaction journal activates it.
+- `lookup` PTR answers and the installer's release of swap and device-mapper
+  holders no longer depend on the caller's `PATH`.
+- Saving a configuration into a directory you own as a non-root user no longer
+  fails when you are not in `wheel` (or in a rootless sandbox).
+
 ## [1.0.0]
 
 The first release with a stable configuration language. The release date is
