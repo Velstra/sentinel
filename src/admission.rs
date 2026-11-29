@@ -333,6 +333,19 @@ port = 23
         let message = check(None, &candidate).unwrap_err().to_string();
         assert!(message.contains("services.snmp.community"), "{message}");
         assert!(check(Some(&candidate), &candidate).is_err());
+        // The box still loads it, and says which secret to set again; setting
+        // it is what admission then accepts.
+        let warnings = candidate.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("services.snmp.community") && w.contains("must be set again")),
+            "{warnings:?}"
+        );
+        let mut fixed = candidate.clone();
+        fixed.services.snmp.community = Some("rotated-community-1".into());
+        check(Some(&candidate), &fixed).unwrap();
+        assert!(crate::redact::stored_marker_warning(&fixed).is_none());
         // A non-secret field that happens to carry the word is not a secret.
         let mut plain = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
         plain.services.snmp.location = Some(marker.into());

@@ -293,6 +293,22 @@ fn counterpart<'a>(item: &Value, originals: &'a [Value]) -> Option<&'a Value> {
     same.next().is_none().then_some(found)
 }
 
+/// What to say about a saved configuration that holds the marker as a
+/// secret — one an older release stored (1.0.0's `PUT /config`). The box
+/// boots on it as it is; admission refuses every change until the secret is
+/// set again, and this is how the operator learns which, before they try.
+pub fn stored_marker_warning(appliance: &Appliance) -> Option<String> {
+    let paths = marker_paths(&serde_json::to_value(appliance).ok()?);
+    (!paths.is_empty()).then(|| {
+        format!(
+            "{} reads as the redaction marker {REDACTED:?}, not a secret: an earlier \
+             release stored the placeholder in its place. That secret must be set \
+             again — no configuration change is admitted until it is",
+            paths.join(", ")
+        )
+    })
+}
+
 /// Where a serialised configuration holds the marker as a secret's value.
 ///
 /// The redaction marker is a reader's placeholder. Every write door restores

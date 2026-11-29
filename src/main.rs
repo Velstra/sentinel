@@ -1509,6 +1509,11 @@ fn apply_boot(
         },
     )?;
     let appliance = resolve(&selected);
+    // Booted as it is — admission, not boot, refuses a stored marker — but
+    // said where the operator will look first.
+    if let Some(warning) = redact::stored_marker_warning(&selected) {
+        eprintln!("warning: {warning}");
+    }
 
     // Compile BOTH configs before writing either, so a compile error can't leave
     // a half-seeded system (velstra written, wren missing). Rendering is pure and
