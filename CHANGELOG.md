@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.1]
 
 See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do before upgrading.
 
