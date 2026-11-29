@@ -11848,6 +11848,10 @@ impl Appliance {
     ///   (the zone's default became accept). Dropping it instead would close a
     ///   zone that was open on the previous boot — possibly the one management
     ///   is reached through.
+    ///
+    /// The boot reads [`Self::neutralise_for_boot_noted`]; this sentence-only
+    /// form is what the tests compare.
+    #[cfg(test)]
     fn neutralise_for_boot(&mut self) -> Vec<String> {
         self.neutralise_for_boot_noted()
             .into_iter()

@@ -77,14 +77,20 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
         let want = entry.compiled.as_deref().unwrap();
         match booted(&entry.toml) {
             Ok(got) if got == want => {}
-            Ok(_) => problems.push(format!("{}: the boot compiles it differently", entry.source)),
+            Ok(_) => problems.push(format!(
+                "{}: the boot compiles it differently",
+                entry.source
+            )),
             Err(e) => problems.push(format!("{}: no longer boots: {e}", entry.source)),
         }
         match Appliance::from_toml(&entry.toml) {
             Ok(strict) => {
                 let got = sha256(&compile_with(&strict, Schedules::All).to_toml().unwrap());
                 if got != want {
-                    problems.push(format!("{}: still valid, compiles differently", entry.source));
+                    problems.push(format!(
+                        "{}: still valid, compiles differently",
+                        entry.source
+                    ));
                 }
             }
             Err(e) => refused.push(format!("{}: {e:#}", entry.source)),
