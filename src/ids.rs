@@ -289,7 +289,7 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
     match suricata_yaml_body(ids) {
         Some(yaml) => {
             let rules_body = rules_body(ids).unwrap_or_default();
-            let watch_conf = watch_conf_body(ids);
+            let watch_conf = watch_conf_body(appliance);
             let changed = crate::net::file_changed(conf, &yaml)
                 || crate::net::file_changed(rules, &rules_body);
             // Rules first: the config names the rule file, so writing them the
@@ -357,6 +357,10 @@ pub struct WatchConfig {
     pub seconds: u64,
     #[serde(default)]
     pub never_block: Vec<String>,
+    /// The hosts the configuration itself depends on ([`configured_peers`]),
+    /// protected whether or not the operator listed them in `never-block`.
+    #[serde(default)]
+    pub protected: Vec<String>,
 }
 
 impl WatchConfig {
@@ -370,10 +374,170 @@ impl WatchConfig {
         };
         ids.is_never_blocked(addr)
     }
+
+    /// Whether `addr` is one of the configuration's own peers.
+    fn is_protected_peer(&self, addr: &str) -> bool {
+        let ids = Ids {
+            never_block: self.protected.clone(),
+            ..Default::default()
+        };
+        ids.is_never_blocked(addr)
+    }
+}
+
+/// Keys whose values name a host this appliance itself depends on or is: its
+/// own addresses, gateways and next hops, DNS and NTP upstreams, routing, HA,
+/// config-sync and conntrack-sync peers, AAA, syslog and mail servers, tunnel
+/// endpoints, health-check targets. Compared with `_` read as `-`, because not
+/// every struct in the model serialises kebab-case.
+const PEER_KEYS: &[&str] = &[
+    "address",
+    "address6",
+    "local",
+    "remote",
+    "via",
+    "gateway",
+    "server",
+    "server6",
+    "peer",
+    "upstream",
+    "secure-upstream",
+    "host",
+    "relay",
+    "endpoint",
+    "targets",
+    "witness",
+    "heartbeat-peer",
+    "heartbeat-listen",
+    "member",
+    "management-endpoint",
+    "srv6-peer",
+    "rp-address",
+    "virtual-address",
+    "local-address",
+    "listen",
+    "listen-address",
+    "state-listen",
+    "controller-url",
+    "update-source",
+    "default-router",
+    "dns",
+];
+
+/// Top-level sections that hold policy about *other* hosts — rules, groups,
+/// NAT, route policy, certificates — not peers of this box. An address there is
+/// something the operator matches on, and protecting it would exempt exactly
+/// the hosts a rule was written about.
+const POLICY_SECTIONS: &[&str] = &[
+    "firewall",
+    "rule",
+    "nat",
+    "zone",
+    "policy",
+    "load-balancer",
+    "pki",
+    "update",
+];
+
+/// Keys under which addresses are clients, pools or matches, never peers.
+const CLIENT_KEYS: &[&str] = &[
+    "static-mapping",
+    "user",
+    "never-block",
+    "home-net",
+    "allowed-ips",
+    "pool",
+    "routes",
+    "local-subnet",
+    "remote-subnet",
+    "allow",
+    "allow-from",
+    "dont-query",
+    "blocklist",
+    "host-override",
+    "serve-on",
+];
+
+/// The single hosts this configuration names as its own peers or addresses,
+/// as host prefixes (audit 2026-11-27 §4.4).
+///
+/// An alert's source address is whatever the packet says, so one alert with a
+/// forged source can name any address — and an automatic block of the default
+/// gateway, a DNS upstream, a BGP or HA peer or the box itself is an outage the
+/// attacker chose. These are protected without the operator listing each one
+/// in `never-block`. Hosts only, never networks: an interface's `10.0.0.1/24`
+/// protects 10.0.0.1, not the LAN, so a compromised LAN host still blocks.
+/// Names that are not literal addresses are not resolved here.
+pub fn configured_peers(appliance: &Appliance) -> Vec<String> {
+    fn walk(value: &serde_json::Value, top: bool, out: &mut std::collections::BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, v) in map {
+                    let key = key.replace('_', "-");
+                    if (top && POLICY_SECTIONS.contains(&key.as_str()))
+                        || CLIENT_KEYS.contains(&key.as_str())
+                    {
+                        continue;
+                    }
+                    if PEER_KEYS.contains(&key.as_str()) {
+                        let strings: Vec<&str> = match v {
+                            serde_json::Value::String(s) => vec![s.as_str()],
+                            serde_json::Value::Array(items) => {
+                                items.iter().filter_map(|i| i.as_str()).collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        out.extend(strings.into_iter().filter_map(host_of));
+                    }
+                    walk(v, false, out);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, false, out)),
+            _ => {}
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    if let Ok(value) = serde_json::to_value(appliance) {
+        walk(&value, true, &mut out);
+    }
+    out.into_iter().collect()
+}
+
+/// The one host a peer value names, as a host prefix: a bare address, an
+/// interface address `ip/len` (its host part), `ip:port`, `[v6]:port`, a
+/// `proto:ip:port` listener, or a URL with a literal address. `None` for a
+/// name, `dhcp`, or the unspecified address.
+fn host_of(value: &str) -> Option<String> {
+    use std::net::IpAddr;
+    let value = value.trim();
+    let value = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let value = value.split('/').next().unwrap_or(value);
+    let value = ["udp:", "tcp:", "udp6:", "tcp6:"]
+        .iter()
+        .find_map(|p| value.strip_prefix(p))
+        .unwrap_or(value);
+    let ip = value
+        .parse::<IpAddr>()
+        .ok()
+        .or_else(|| value.parse::<std::net::SocketAddr>().ok().map(|s| s.ip()))
+        .or_else(|| {
+            value
+                .rsplit_once(':')
+                .filter(|(host, port)| !host.contains(':') && port.parse::<u16>().is_ok())
+                .and_then(|(host, _)| host.parse::<IpAddr>().ok())
+        })?;
+    if ip.is_unspecified() {
+        return None;
+    }
+    Some(match ip {
+        IpAddr::V4(v4) => format!("{v4}/32"),
+        IpAddr::V6(v6) => format!("{v6}/128"),
+    })
 }
 
 /// The watcher's settings, or `None` when alerts should not block.
-pub fn watch_conf_body(ids: &Ids) -> Option<String> {
+pub fn watch_conf_body(appliance: &Appliance) -> Option<String> {
+    let ids = &appliance.services.ids;
     if ids.is_empty() || !ids.blocks_on_alert() {
         return None;
     }
@@ -381,6 +545,7 @@ pub fn watch_conf_body(ids: &Ids) -> Option<String> {
         severity: ids.block_severity(),
         seconds: ids.block_duration(),
         never_block: ids.never_block.clone(),
+        protected: configured_peers(appliance),
     };
     toml::to_string_pretty(&conf).ok()
 }
@@ -422,30 +587,93 @@ pub fn watch() -> Result<()> {
         .take()
         .ok_or_else(|| anyhow::anyhow!("journalctl produced no output stream"))?;
     let reader = std::io::BufReader::new(stdout);
-    // What has already been asked for, and until when. A noisy signature fires
-    // many times a second, and re-asking would turn one attack into a second load
-    // problem on the box meant to be handling it.
-    //
-    // It **expires with the block itself** rather than being remembered forever.
-    // Otherwise a source an operator deliberately unblocked could never be
-    // blocked again while the watcher ran — and nothing would show why. A manual
-    // `clear ids block` is therefore a reprieve for the rest of the period, not a
-    // permanent exemption; `never-block` is how you make one permanent.
-    let mut asked: BTreeMap<String, std::time::Instant> = BTreeMap::new();
+    let mut gate = BlockGate::new(ids);
     for line in std::io::BufRead::lines(reader) {
         let line = line.context("reading the alert stream")?;
         let Some(alert) = parse_alert(&line) else {
             continue;
         };
+        let target = match gate.decide(&alert, std::time::Instant::now()) {
+            Verdict::Block(target) => target,
+            Verdict::Skip(Some(reason)) => {
+                eprintln!("not blocking after {:?}: {reason}", alert.signature);
+                continue;
+            }
+            Verdict::Skip(None) => continue,
+        };
+        match crate::velstra::query(&format!("block {target} {seconds}")) {
+            Ok(reply) => eprintln!(
+                "blocked {} after {:?}: {}",
+                target,
+                alert.signature,
+                reply.trim()
+            ),
+            Err(e) => {
+                eprintln!("could not block {target}: {e:#}");
+                // Forgotten, so the next alert from the same source tries again —
+                // an agent that was briefly away must not mean that source goes
+                // unblocked for the rest of the period.
+                gate.forget(&target);
+            }
+        }
+    }
+    let _ = child.wait();
+    anyhow::bail!("the alert stream ended")
+}
+
+/// How many new blocks the watcher asks for in any one minute. A real attack
+/// comes from few sources; a flood that names a new one per packet is a forged
+/// one, and every block it got would be an address the attacker chose.
+const MAX_NEW_BLOCKS_PER_MINUTE: usize = 30;
+
+/// What the watcher does with one alert.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Ask the data plane to block this address.
+    Block(String),
+    /// Leave it, saying why when the reason is worth a journal line.
+    Skip(Option<String>),
+}
+
+/// The watcher's decision, apart from the journal it reads and the agent it
+/// asks, so what it decides is what the tests decide.
+struct BlockGate {
+    conf: WatchConfig,
+    /// What has already been asked for, and until when. A noisy signature fires
+    /// many times a second, and re-asking would turn one attack into a second
+    /// load problem on the box meant to be handling it.
+    ///
+    /// It **expires with the block itself** rather than being remembered
+    /// forever. Otherwise a source an operator deliberately unblocked could
+    /// never be blocked again while the watcher ran — and nothing would show
+    /// why. A manual `clear ids block` is therefore a reprieve for the rest of
+    /// the period, not a permanent exemption; `never-block` is how you make one
+    /// permanent.
+    asked: BTreeMap<String, std::time::Instant>,
+    /// When each block of the last minute was asked for: the
+    /// [`MAX_NEW_BLOCKS_PER_MINUTE`] ceiling.
+    recent: std::collections::VecDeque<std::time::Instant>,
+}
+
+impl BlockGate {
+    fn new(conf: WatchConfig) -> Self {
+        Self {
+            conf,
+            asked: BTreeMap::new(),
+            recent: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn decide(&mut self, alert: &IdsAlert, now: std::time::Instant) -> Verdict {
+        let ceiling = u64::from(self.conf.severity);
         if alert.severity > ceiling || alert.severity == 0 {
             // Silently dropping an alert makes "the detector fired but nothing
             // happened" impossible to diagnose from the outside — which is
             // exactly the position this was in before the line existed.
-            eprintln!(
-                "not blocking after {:?}: severity {} is outside the ceiling of {ceiling}",
-                alert.signature, alert.severity
-            );
-            continue;
+            return Verdict::Skip(Some(format!(
+                "severity {} is outside the ceiling of {ceiling}",
+                alert.severity
+            )));
         }
         // Which end to block is the whole difference between an intrusion and a
         // refused destination. An attack comes *from* a source; a forbidden
@@ -459,43 +687,52 @@ pub fn watch() -> Result<()> {
             &alert.src_ip
         };
         if target.is_empty() {
-            continue;
+            return Verdict::Skip(None);
         }
-        let target = target.clone();
-        if ids.is_never_blocked(&target) {
-            eprintln!(
-                "not blocking {} ({}): it is in never-block",
-                target, alert.signature
-            );
-            continue;
+        if self.conf.is_never_blocked(target) {
+            return Verdict::Skip(Some(format!("{target} is in never-block")));
         }
-        let now = std::time::Instant::now();
-        asked.retain(|_, until| *until > now);
-        if asked.contains_key(&target) {
-            continue;
+        // The source of an alert is whatever the packet claims. A peer the
+        // configuration names is never blocked on that claim (§4.4).
+        if self.conf.is_protected_peer(target) {
+            return Verdict::Skip(Some(format!(
+                "{target} is a peer or address of this appliance's own configuration"
+            )));
         }
-        asked.insert(
+        self.asked.retain(|_, until| *until > now);
+        if self.asked.contains_key(target) {
+            return Verdict::Skip(None);
+        }
+        // A forged-source flood names a new address with every packet; a
+        // ceiling on new blocks keeps it from filling the blocklist with
+        // addresses the attacker chose. Not remembered as asked, so the same
+        // source blocks once the minute has passed.
+        let minute = std::time::Duration::from_secs(60);
+        while self
+            .recent
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= minute)
+        {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= MAX_NEW_BLOCKS_PER_MINUTE {
+            return Verdict::Skip(Some(format!(
+                "{target}: {MAX_NEW_BLOCKS_PER_MINUTE} new blocks in the last minute already \
+                 (a flood of forged sources must not fill the blocklist)"
+            )));
+        }
+        self.recent.push_back(now);
+        self.asked.insert(
             target.clone(),
-            now + std::time::Duration::from_secs(seconds),
+            now + std::time::Duration::from_secs(self.conf.seconds),
         );
-        match crate::velstra::query(&format!("block {target} {seconds}")) {
-            Ok(reply) => eprintln!(
-                "blocked {} after {:?}: {}",
-                target,
-                alert.signature,
-                reply.trim()
-            ),
-            Err(e) => {
-                eprintln!("could not block {target}: {e:#}");
-                // Forgotten, so the next alert from the same source tries again —
-                // an agent that was briefly away must not mean that source goes
-                // unblocked for the rest of the period.
-                asked.remove(&target);
-            }
-        }
+        Verdict::Block(target.clone())
     }
-    let _ = child.wait();
-    anyhow::bail!("the alert stream ended")
+
+    /// Forget a block the agent did not take, so the next alert tries again.
+    fn forget(&mut self, target: &str) {
+        self.asked.remove(target);
+    }
 }
 
 /// One decoded EVE alert, reduced to what an operator reads in a list.
@@ -816,12 +1053,15 @@ mod tests {
     #[test]
     fn the_watcher_config_is_rendered_from_what_was_applied() {
         // Nothing rendered while alerts only detect.
-        assert!(watch_conf_body(&ids(&[RULE])).is_none());
+        let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        appliance.services.ids = ids(&[RULE]);
+        assert!(watch_conf_body(&appliance).is_none());
 
         let mut blocking = ids(&[RULE]);
         blocking.block_on_alert = Some(true);
         blocking.never_block = vec!["10.9.0.0/16".into()];
-        let body = watch_conf_body(&blocking).expect("blocking");
+        appliance.services.ids = blocking;
+        let body = watch_conf_body(&appliance).expect("blocking");
         let parsed: WatchConfig = toml::from_str(&body).expect("round-trips");
         assert_eq!(parsed.severity, 1);
         assert_eq!(parsed.seconds, 3600);
@@ -866,5 +1106,127 @@ mod tests {
         let decoded = parse_alert(icmp).expect("an alert");
         assert_eq!(decoded.src, "10.0.0.1");
         assert_eq!(decoded.dst, "10.0.0.2");
+    }
+
+    /// An alert whose source address is a forged one.
+    fn alert_from(src: &str) -> IdsAlert {
+        IdsAlert {
+            timestamp: "t".into(),
+            signature: "forged".into(),
+            severity: 1,
+            src: src.into(),
+            dst: "10.0.0.5".into(),
+            proto: "UDP".into(),
+            src_ip: src.into(),
+            dest_ip: "10.0.0.5".into(),
+            sid: 1,
+        }
+    }
+
+    /// The gate the watcher runs, built from the configuration file apply
+    /// renders for it — the path that ships.
+    fn rendered_gate(appliance: &Appliance) -> BlockGate {
+        let body = watch_conf_body(appliance).expect("blocking is on");
+        BlockGate::new(toml::from_str(&body).expect("round-trips"))
+    }
+
+    /// Audit 2026-11-27 §4.4: an alert's source address is whatever the packet
+    /// says, so an attacker who can get one alert through can name any address
+    /// as its source. Blocking a configured peer — the default gateway, a DNS
+    /// upstream, a BGP neighbour, the HA pair, an AAA server, the box itself —
+    /// is an outage the attacker chose. Those are protected without anybody
+    /// having to list them in never-block; everything else still blocks.
+    #[test]
+    fn an_alert_cannot_block_a_peer_the_configuration_names() {
+        let appliance = Appliance::from_toml(
+            r#"
+[system]
+hostname = "fw"
+[system.config-sync]
+peer = ["10.0.0.2"]
+secret = "67d0a04c9e6010954873106342dc89c03a00430a29f5eb5295e33894d03ab07d"
+[[system.aaa.radius]]
+server = "10.0.0.9"
+secret = "radius-secret"
+[[interface]]
+name = "eth0"
+zone = "lan"
+address = "10.0.0.1/24"
+[[interface]]
+name = "eth1"
+zone = "wan"
+address = "198.51.100.2/24"
+[zone.lan]
+[zone.wan]
+[[protocols.static]]
+prefix = "0.0.0.0/0"
+via = "198.51.100.1"
+[protocols.bgp]
+local-as = 65001
+router-id = "10.0.0.1"
+[[protocols.bgp.neighbor]]
+address = "192.0.2.9"
+remote-as = 65002
+[services.dns]
+upstream = ["9.9.9.9", "2620:fe::fe"]
+[services.ids]
+interface = ["eth1"]
+rule = ["alert ip any any -> any any (msg:\"x\"; sid:1; rev:1;)"]
+block-on-alert = true
+never-block = ["10.9.0.0/16"]
+"#,
+        )
+        .expect("the configuration parses");
+        let mut gate = rendered_gate(&appliance);
+        let now = std::time::Instant::now();
+        for peer in [
+            "198.51.100.1", // the default gateway
+            "9.9.9.9",      // a DNS upstream
+            "2620:fe::fe",
+            "192.0.2.9", // a BGP neighbour
+            "10.0.0.2",  // the config-sync peer
+            "10.0.0.9",  // the RADIUS server
+            "10.0.0.1",  // the box itself
+            "198.51.100.2",
+            "10.9.4.4", // and never-block still holds
+        ] {
+            assert!(
+                matches!(gate.decide(&alert_from(peer), now), Verdict::Skip(_)),
+                "{peer} was blocked"
+            );
+        }
+        // A protected peer is a host, never its network.
+        for outsider in ["198.51.100.77", "203.0.113.50", "10.0.0.77"] {
+            assert_eq!(
+                gate.decide(&alert_from(outsider), now),
+                Verdict::Block(outsider.into())
+            );
+        }
+    }
+
+    /// A forged-source flood names a new address with every packet. Without a
+    /// ceiling every one becomes a block, and the blocklist fills with
+    /// addresses the attacker picked. The watcher takes a bounded number of new
+    /// blocks a minute and says when it stops.
+    #[test]
+    fn a_forged_source_flood_cannot_fill_the_blocklist() {
+        let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        appliance.services.ids = ids(&[RULE]);
+        appliance.services.ids.block_on_alert = Some(true);
+        let mut gate = rendered_gate(&appliance);
+        let start = std::time::Instant::now();
+        let blocked = (0..200u32)
+            .filter(|n| {
+                let src = format!("203.0.{}.{}", n / 250, n % 250 + 1);
+                matches!(gate.decide(&alert_from(&src), start), Verdict::Block(_))
+            })
+            .count();
+        assert_eq!(blocked, MAX_NEW_BLOCKS_PER_MINUTE);
+        // The ceiling is a rate, not a lifetime cap.
+        let later = start + std::time::Duration::from_secs(61);
+        assert_eq!(
+            gate.decide(&alert_from("198.51.100.200"), later),
+            Verdict::Block("198.51.100.200".into())
+        );
     }
 }
