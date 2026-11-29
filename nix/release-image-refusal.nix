@@ -141,15 +141,17 @@ pkgs.testers.runNixOSTest {
                     try:
                         lines.append(machine.last_lines.get(timeout=0.2))
                     except queue.Empty:
-                        if machine.process.poll() is not None:
+                        process = machine.process
+                        if process is not None and process.poll() is not None:
                             break
                     if classify(lines)[0]:
                         break
             finally:
                 (output / "refusal.serial.log").write_text("\n".join(lines) + "\n")
-                if machine.process is not None and machine.process.poll() is None:
-                    machine.process.terminate()
-                    machine.process.wait(timeout=10)
+                process = machine.process
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
                 peer.close()
                 starter.shutdown(wait=False, cancel_futures=True)
             report["refusal"] = require_refusal(lines)
