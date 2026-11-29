@@ -2462,7 +2462,9 @@ fn interactive_install(
     install::execute(&chosen, answers.raid, source, &crypto)?;
     // Seeded after the image is written, because the data partition it lands on
     // is created by the install.
-    install::seed_config(&chosen, answers.raid, &toml, &crypto)?;
+    install::seed_config(&chosen, answers.raid, &toml, &crypto).context(
+        "the image is written but the initial configuration could not be saved; the installation is incomplete",
+    )?;
     println!("\nInstalled. Remove the medium and reboot; the box comes up configured.");
     Ok(())
 }

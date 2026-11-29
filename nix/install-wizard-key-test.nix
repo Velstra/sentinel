@@ -69,6 +69,11 @@ in pkgs.testers.runNixOSTest {
     installer.succeed("mkdir -p /run/qa-wizard-seed; mount -t ext4 -o ro,noload /dev/vdb6 /run/qa-wizard-seed")
     seeded = installer.succeed("cat /run/qa-wizard-seed/appliance.toml")
     assert public in seeded and 'hostname = "wizard-key-fw"' in seeded, "Supplied public key was not seeded"
+    # It carries the password hash: 0640 root:wheel, never the installer's umask,
+    # and no staging file left beside it.
+    owner = installer.succeed("stat -c '%a %u %G' /run/qa-wizard-seed/appliance.toml").strip()
+    assert owner == "640 0 wheel", owner
+    installer.fail("ls -A /run/qa-wizard-seed | grep -F .sentinel-config-")
     installer.succeed("umount /run/qa-wizard-seed")
     installer.shutdown()
     target = installer.state_dir / "empty0.qcow2"
