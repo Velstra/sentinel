@@ -129,6 +129,7 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import hashlib
       import os
       import shutil
       import subprocess
@@ -224,8 +225,10 @@ pkgs.testers.runNixOSTest {
               machine.start()
               machine.wait_for_unit("sentinel-boot.service", timeout=300)
               log = boot_log()
+              # The document is a host store path the guest does not have.
+              expected = hashlib.sha256(open("${document ""}", "rb").read()).hexdigest()
               check("nocloud: the document is the saved configuration",
-                    machine.execute(f"cmp ${document ""} {saved}")[0] == 0, log)
+                    machine.succeed(f"sha256sum {saved}").split()[0] == expected, log)
               check("nocloud: the journal names the medium", "imported the first-boot configuration from /dev/vd" in log, log)
               mode = machine.succeed(f"stat -c '%a %U %G' {saved}").strip()
               check("nocloud: saved 0640 root:wheel", mode == "640 root wheel", mode)
