@@ -183,6 +183,10 @@ pkgs.testers.runNixOSTest {
                     links.get(i["name"], {}).get("address") == i["hw"], links.get(i["name"]))
           stray = sorted(n for n in links if n.startswith(("enp", "ens", "nic")))
           check(f"boot {boot}: no bound NIC kept another name", stray == [], stray)
+          if boot > 1:
+              # A blessed entry is not a counted boot, so nothing pulls the
+              # verdict in: ask for the same unit by hand (no retry can follow).
+              machine.execute("systemctl start velstra-boot-verify.service")
           verdict = machine.execute(
               "timeout 200 sh -c 'until s=$(systemctl show velstra-boot-verify.service -p ActiveState --value);"
               " [ \"$s\" = active ] || [ \"$s\" = failed ]; do sleep 1; done; echo $s'")[1].strip()

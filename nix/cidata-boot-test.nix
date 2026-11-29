@@ -167,7 +167,11 @@ pkgs.testers.runNixOSTest {
       def boot_log():
           return machine.succeed("journalctl -b -u sentinel-boot.service --no-pager -o cat")
 
-      def healthy(label):
+      def healthy(label, counted=True):
+          if not counted:
+              # A blessed entry is not a counted boot, so nothing pulls the
+              # verdict in: ask for the same unit by hand (no retry can follow).
+              machine.execute("systemctl start velstra-boot-verify.service")
           verdict = machine.execute(
               "timeout 200 sh -c 'until s=$(systemctl show velstra-boot-verify.service -p ActiveState --value);"
               " [ \"$s\" = active ] || [ \"$s\" = failed ]; do sleep 1; done; echo $s'")[1].strip()
@@ -200,7 +204,7 @@ pkgs.testers.runNixOSTest {
           check(f"{label}: a reboot with the medium attached keeps the saved configuration",
                 machine.succeed(f"sha256sum {saved}") == before, boot_log())
           check(f"{label}: nothing is imported over a saved configuration", "imported" not in boot_log(), boot_log())
-          healthy(f"{label} reboot")
+          healthy(f"{label} reboot", counted=False)
 
       try:
           if "${medium}" == "nocloud":
