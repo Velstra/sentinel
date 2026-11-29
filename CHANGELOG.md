@@ -169,6 +169,12 @@ See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do be
   and CVE-2026-99792 in ksmbd, which the kernel no longer builds) and 19 have
   no kernel.org CNA record. It needs the owner's review
   before a release.
+- The release's exact-disk boot gate proves Secure Boot from the firmware
+  vars each boot runs under (on, user mode, release keys enrolled), checked
+  before and after every boot, plus a negative control once per package job:
+  the same disk with every UKI unsigned must be refused under those vars.
+  Linux 6.18's EFI stub no longer prints "UEFI Secure Boot is enabled", which
+  the gate used to require.
 - The data plane is fabric 2e515a8: the agent verifies its eBPF programs on
   several threads at start-up, which shortens every agent (re)start. On 6.18
   the verifier does more work for the same object than on 6.12, and a serial

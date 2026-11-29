@@ -36,7 +36,10 @@ says what an operator has to know **before** upgrading.
 4. **Accept the management certificate once more in the browser.** The
    automatic certificate is reissued at the first start, with the same key
    ([below](#management-certificate)).
-5. **Keep console or out-of-band access for the first boot**, as for every
+5. **HA with a witness: upgrade the witness too.** The default witness-mode
+   lease is now one second ([below](#ha-a-sole-member-keeps-its-vips)); a
+   member honours the shorter of its own and the witness's lease.
+6. **Keep console or out-of-band access for the first boot**, as for every
    update. A NIC bound by `hw-id` now takes its configured name at boot
    ([below](#interfaces-hw-id-names-at-boot)); if a 1.0.0 box came up with
    its addresses on the wrong cards, 1.0.1 moves them to the cards the
@@ -271,6 +274,19 @@ Operator certificates are never replaced.
 - The data plane verifies its eBPF programs on several threads at start-up
   (fabric 2e515a8), which shortens every agent (re)start on 6.18.
 
+## HA: a sole member keeps its VIPs
+
+With 1.0.0's witness-mode defaults (a 250 ms lease, an 80 ms exchange budget),
+a member whose partner was down dropped its VIPs and took them again under a
+new term whenever its data plane, routing daemon or host stalled for more than
+about 170 ms, so a loaded box flapped every few seconds while it was the only
+member. The default witness-mode lease is now 1000 ms with a 250 ms exchange
+budget. A takeover after a member dies therefore takes up to about a second
+longer. Explicit `lease-ms` and `io-timeout-ms` values are kept;
+`lease-ms 250` and `io-timeout-ms 80` restore the old timing. Two-node mode
+keeps 250/80 (see [Known limitations](#known-limitations);
+[HA handbook](handbook/ha.md)).
+
 ## Routing: a warning before wren restarts
 
 Wren applies static-route changes on a reload. Any other routing change
@@ -318,6 +334,10 @@ document.
   the hosts the configuration names and is rate-limited; blocking only
   sources of established connections is not possible from Suricata's alert
   records.
+- **Two-node HA (no witness) still drops the VIPs of a sole member on a
+  stall** of its agent or routing daemon over about 170 ms: its lease cannot
+  grow inside the two-node timing budget. Use witness mode where HA must ride
+  out a loaded host; the fix is planned for 1.1.
 - `sentinel-api` still runs with broad privileges for configuration apply;
   the privileged-helper split is planned for 1.1.
 - Serial-console setup of an unseeded box (no config drive, no seed) is not
