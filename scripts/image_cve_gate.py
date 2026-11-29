@@ -8,9 +8,11 @@ reported a clean image. This gate:
 * rewrites Nix CPEs from a maintained table (`nix_cpe_map.json`, shared with
   the enterprise pipeline) and keeps syft's linux-kernel cataloger entry;
 * fails closed when a critical package that ships has no CPE grype can match;
-* merges grype with vulnix as an independent second source;
-* subtracts only CVEs a nixpkgs patch names for that very package, and
-  reviewed, expiring, per-CVE waivers — never a blanket ignore.
+* merges grype with vulnix as an independent second source, read from
+  verified NVD feeds it fetched itself (`nvd_feeds.py`);
+* subtracts only CVEs that a patch of the derivation which built that very
+  store path names, and reviewed, expiring, per-CVE waivers — never a
+  blanket ignore. A High/Critical match without a fix needs such a waiver too.
 
 Subcommands: rewrite, evaluate, patched, waive, run. Stdlib only.
 """
@@ -30,6 +32,10 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_image_closure import parse_store_name  # noqa: E402
+from patch_credit import (PATCHED_SCHEMA, credit_wrappers, patched_cves,  # noqa: E402,F401
+                          store_path_of, symlink_targets)
+from nvd_feeds import (DEFAULT_NVD_FEEDS, feed_dates, fetch_nvd_feeds, local_feeds,  # noqa: E402,F401
+                       nvd_feed_names, serve_directory)
 
 TABLE_SCHEMA = "velstra-nix-cpe-map/1"
 WAIVER_SCHEMA = "velstra-cve-waivers/1"
@@ -41,7 +47,6 @@ CPE_SOURCE = "velstra-nix-cpe-map"
 SEVERITY = {"Unknown": 0, "Negligible": 0, "Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 MAX_WAIVER_DAYS = 90
 WAIVER_ID = re.compile(r"^(CVE-\d{4}-\d+|GHSA(-[23456789cfghjmpqrvwx]{4}){3}|GO-\d{4}-\d{4,})$")
-PATCH_CVE = re.compile(r"cve-\d{4}-\d{4,}", re.IGNORECASE)
 VERSION_RULES = {"as-is", "strip-nix-revision"}
 REQUIRED_WAIVER = ("reason", "reviewed-by", "reviewed", "expires")
 
@@ -203,6 +208,10 @@ class Finding:
     fixed: tuple = ()
     fix_state: str = ""
     sources: set = field(default_factory=set)
+    # Where it was found: store paths (grype) and derivations (vulnix). A
+    # patch is credited only if it reaches every one of them.
+    paths: set = field(default_factory=set)
+    drvs: set = field(default_factory=set)
 
 
 def severity_from_cvss(score):
@@ -240,6 +249,16 @@ def merge(findings, item):
     if existing.kind != KERNEL and item.kind == KERNEL:
         existing.kind = KERNEL
     existing.sources |= item.sources
+    existing.paths |= item.paths
+    existing.drvs |= item.drvs
+
+
+def artifact_store_paths(artifact):
+    """The store paths a grype artifact was read from; empty if unknown."""
+    metadata = artifact.get("metadata") if isinstance(artifact.get("metadata"), dict) else {}
+    found = [metadata.get("path")] + [loc.get("path") for loc in artifact.get("locations") or []
+                                      if isinstance(loc, dict)]
+    return {store for store in map(store_path_of, found) if store}
 
 
 def collect(grype, vulnix, table):
@@ -251,15 +270,17 @@ def collect(grype, vulnix, table):
         merge(findings, Finding(vulnerability["id"].upper(), package_of(table, artifact),
                                 artifact.get("version", ""), vulnerability.get("severity") or "Unknown",
                                 artifact.get("type", ""), tuple(fix.get("versions") or ()),
-                                fix.get("state") or "", {"grype"}))
+                                fix.get("state") or "", {"grype"}, artifact_store_paths(artifact)))
     for entry in vulnix:
         package = canonical(table, entry.get("pname", ""))
         if package in first_party or generated(table, entry.get("pname", ""), entry.get("version", "")):
             continue
         scores = entry.get("cvssv3_basescore") or {}
         for cve in entry.get("affected_by", []):
+            drv = entry.get("derivation")
             merge(findings, Finding(cve.upper(), package, entry.get("version", ""),
-                                    severity_from_cvss(scores.get(cve)), "nix", (), "", {"vulnix"}))
+                                    severity_from_cvss(scores.get(cve)), "nix", (), "", {"vulnix"},
+                                    drvs={drv} if isinstance(drv, str) and drv else set()))
     return list(findings.values())
 
 
@@ -391,8 +412,23 @@ def newer_fix(finding, table):
     return any(version_tuple(v.lstrip("*")) > installed for v in finding.fixed)
 
 
+def credited(finding, patched):
+    """A patch counts only for the output that contains it: every store path
+    and derivation the finding was seen in must carry a patch naming it."""
+    evidence = [patched["outputs"].get(p) for p in finding.paths] + \
+               [patched["derivations"].get(d) for d in finding.drvs]
+    return bool(evidence) and all(finding.id in (cves or ()) for cves in evidence)
+
+
+def uncredited(finding, patched):
+    """Store names of the paths and derivations no patch for the CVE reaches."""
+    missing = [p for p in finding.paths if finding.id not in patched["outputs"].get(p, ())]
+    missing += [d for d in finding.drvs if finding.id not in patched["derivations"].get(d, ())]
+    return sorted({Path(m).name.split("-", 1)[-1] for m in missing})
+
+
 def classify(finding, threshold, patched, waivers, table):
-    if finding.id in patched.get(finding.package, set()):
+    if credited(finding, patched):
         return "nix-patched"
     if any(waiver_matches(w, finding, table) for w in waivers):
         return "waived"
@@ -405,10 +441,12 @@ def classify(finding, threshold, patched, waivers, table):
     return "blocking"  # vulnix-only: no fix data, so never assume none exists
 
 
-def row(finding, status):
+def row(finding, status, patched=None):
     entry = {"id": finding.id, "package": finding.package, "version": finding.version,
              "severity": finding.severity, "sources": sorted(finding.sources),
              "fixed": list(finding.fixed), "status": status}
+    if patched is not None and finding.kind != KERNEL:
+        entry["uncredited"] = uncredited(finding, patched)
     if finding.kind == KERNEL:
         entry["kernel"] = "same-branch-fix" if same_branch_fix(finding.version, finding.fixed) else "unresolved"
     return entry
@@ -423,12 +461,26 @@ def per_package(findings, statuses):
     return {name: dict(counter) for name, counter in sorted(counts.items())}
 
 
+def load_patched(patched):
+    """The per-output / per-derivation patch credits (`patched` subcommand)."""
+    if not patched:
+        return {"schema": PATCHED_SCHEMA, "outputs": {}, "derivations": {}}
+    if patched.get("schema") != PATCHED_SCHEMA:
+        raise ValueError(f"patched CVE map is not {PATCHED_SCHEMA}: a map keyed by package name credits "
+                         "one derivation's patches to every package of that name; re-run `patched`")
+    result = {"schema": PATCHED_SCHEMA}
+    for key in ("outputs", "derivations"):
+        value = patched.get(key)
+        if not isinstance(value, dict):
+            raise ValueError(f"patched CVE map lacks {key}")
+        result[key] = {path: {c.upper() for c in cves} for path, cves in value.items()}
+    return result
+
+
 def evaluate(grype, vulnix, waivers, patched, sbom, closure, table, today, severity="High", grype_raw=None):
     threshold = SEVERITY[severity]
     findings = collect(grype, vulnix, table)
-    patched_sets = {}
-    for name, cves in patched.items():
-        patched_sets.setdefault(canonical(table, name), set()).update(c.upper() for c in cves)
+    patched_sets = load_patched(patched)
     entries = waivers.get("waivers", []) if isinstance(waivers.get("waivers"), list) else []
     kernel = kernel_version_of(sbom)
     policy = validate_waivers(waivers, findings, today, kernel, table)
@@ -454,16 +506,22 @@ def evaluate(grype, vulnix, waivers, patched, sbom, closure, table, today, sever
             policy.append(f"kernel-baseline names {len(stale)} CVEs no unresolved kernel match carries "
                           f"(stale; remove them): {' '.join(stale)}")
     coverage = critical_coverage(sbom, closure, table)
-    blocking = sorted((row(f, s) for f, s in zip(findings, statuses) if s == "blocking"),
-                      key=lambda r: (-SEVERITY.get(r["severity"], 0), r["package"], r["id"]))
+    ranked = lambda r: (-SEVERITY.get(r["severity"], 0), r["package"], r["id"])  # noqa: E731
+    blocking = sorted((row(f, s, patched_sets) for f, s in zip(findings, statuses) if s == "blocking"),
+                      key=ranked)
+    # A High/Critical match without a fix is not a pass: like the kernel
+    # baseline, it needs a reviewed decision (a per-CVE waiver).
+    no_fix = sorted((row(f, s, patched_sets) for f, s in zip(findings, statuses) if s == "no-fix"),
+                    key=ranked)
     sources = Counter("both" if len(f.sources) == 2 else f"{next(iter(f.sources))}-only" for f in findings)
     summary = Counter(statuses)
     summary.update({"findings": len(findings), "grype-only": sources["grype-only"],
                     "vulnix-only": sources["vulnix-only"], "both": sources["both"]})
     verdict = {
-        "pass": not (coverage or policy or blocking),
+        "pass": not (coverage or policy or blocking or no_fix),
         "severity-threshold": severity, "kernel": kernel,
         "coverage-errors": coverage, "policy-errors": policy, "blocking": blocking,
+        "no-fix-unreviewed": no_fix,
         "kernel-unresolved": unresolved,
         "summary": {key: summary.get(key, 0) for key in (
             "findings", "blocking", "waived", "nix-patched", "no-fix", "below-threshold",
@@ -486,6 +544,9 @@ def render(verdict):
     for item in verdict["blocking"]:
         lines.append(f"BLOCKING {item['severity']:<8} {item['id']:<20} {item['package']} {item['version']} "
                      f"fixed in {', '.join(item['fixed']) or '?'} [{'+'.join(item['sources'])}]")
+    for item in verdict.get("no-fix-unreviewed", []):
+        lines.append(f"NO-FIX   {item['severity']:<8} {item['id']:<20} {item['package']} {item['version']} "
+                     f"[{'+'.join(item['sources'])}]: needs a reviewed waiver")
     lines += [f"COVERAGE {error}" for error in verdict["coverage-errors"]]
     lines += [f"POLICY {error}" for error in verdict["policy-errors"]]
     lines.append("summary: " + json.dumps(verdict["summary"], sort_keys=True))
@@ -493,43 +554,15 @@ def render(verdict):
     return "\n".join(lines)
 
 
-# --- patched CVEs and waiver generation -------------------------------------
-
-def patch_names(value):
-    if isinstance(value, str):
-        return value.split()
-    if isinstance(value, list):
-        return [str(item) for item in value]
-    return []
-
-
-def patched_cves(derivations):
-    drvs = derivations.get("derivations", derivations)
-    result = {}
-    for drv in drvs.values():
-        if not isinstance(drv, dict):
-            continue
-        env = drv.get("env") or {}
-        attrs = drv.get("structuredAttrs") or {}
-        pname = env.get("pname") or attrs.get("pname")
-        if not pname:
-            name = drv.get("name", "")
-            if not name:
-                continue
-            pname = parse_store_name("/nix/store/" + "0" * 32 + "-" + name)[0]
-        names = patch_names(env.get("patches")) + patch_names(attrs.get("patches"))
-        cves = {m.upper() for patch in names for m in PATCH_CVE.findall(os.path.basename(patch))}
-        if cves:
-            result.setdefault(pname, set()).update(cves)
-    return {name: sorted(cves) for name, cves in sorted(result.items())}
-
+# --- waiver generation ---------------------------------------------------------
 
 def waive(verdict, ids, reason, reviewer, today, days):
     if not reason.strip() or not reviewer.strip():
         raise ValueError("a waiver needs a reason and a reviewer")
     if not 0 < days <= MAX_WAIVER_DAYS:
         raise ValueError(f"a waiver lasts 1..{MAX_WAIVER_DAYS} days")
-    known = {item["id"]: item for item in verdict.get("blocking", []) + verdict.get("kernel-unresolved", [])}
+    known = {item["id"]: item for item in verdict.get("blocking", []) + verdict.get("no-fix-unreviewed", [])
+             + verdict.get("kernel-unresolved", [])}
     entries = []
     for cve in ids:
         item = known.get(cve.upper())
@@ -592,39 +625,80 @@ def shipped_toplevel(shipped):
     return systems[0]
 
 
+def run_vulnix(vulnix, toplevel, mirror, cache_dir, runner=subprocess.run):
+    """vulnix's findings for the system closure, or RuntimeError.
+
+    vulnix exits 0 when it finds nothing and 2 when it finds something, but
+    also 2 for its own errors (a store path without a known deriver raises
+    DeriverLookupError), with nothing on stdout. An exit 2 without findings
+    is therefore a failure, never "no findings"."""
+    result = runner([vulnix, "--json", "-C", "--mirror", mirror, "--cache-dir", str(cache_dir), toplevel],
+                    capture_output=True, text=True, check=False)
+    tail = result.stderr[-2000:]
+    if result.returncode not in (0, 2):
+        raise RuntimeError(f"vulnix failed ({result.returncode}): {tail}")
+    try:
+        found = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"vulnix exited {result.returncode} without a JSON answer: {tail}") from None
+    if not isinstance(found, list):
+        raise RuntimeError("vulnix answered something other than a JSON list")
+    if result.returncode == 2 and not found:
+        raise RuntimeError(f"vulnix exited 2 (its error status as well) without findings: {tail}")
+    return found
+
+
+def nvd_source(args, work):
+    """Verified NVD feeds for vulnix: fetched now, or an offline copy."""
+    names = nvd_feed_names(date.today())
+    if args.nvd_feeds:
+        directory = Path(args.nvd_feeds)
+        local_feeds(directory, names)
+        return directory, {"source": "local", "directory": str(directory), "feeds": feed_dates(directory, names)}
+    directory = work / "nvd"
+    fetch_nvd_feeds(directory, names, args.nvd_url, attempts=args.nvd_attempts, backoff=args.nvd_backoff)
+    return directory, {"source": args.nvd_url, "feeds": feed_dates(directory, names)}
+
+
 def run(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     table = load_table(args.table)
     with tempfile.TemporaryDirectory(prefix="sentinel-cve-gate-", dir=args.work_dir) as temporary:
         work = Path(temporary)
+        # The feeds first: without them there is no verdict, so do not
+        # extract an image for nothing.
+        feeds, nvd = nvd_source(args, work)
         root = extract_store(Path(args.image), work, args.sfdisk, args.fsck_erofs) if args.image else Path(args.rootfs)
         shipped = sorted(f"/nix/store/{p.name}" for p in (root / "nix" / "store").iterdir()
                          if not p.name.startswith("."))
         (out / "closure.txt").write_text("\n".join(shipped) + "\n")
         tool([args.syft, f"dir:{root}", "--source-name", "velstra-sentinel-image",
               "-o", f"syft-json={out / 'syft-raw.json'}"], env={**os.environ, "SYFT_CHECK_FOR_APP_UPDATE": "false"})
+        # vulnix is the independent second source, never optional: without the
+        # toplevel's derivations in the local store the gate refuses to judge.
+        toplevel = args.toplevel or shipped_toplevel(shipped)
+        patched = patched_cves(json.loads(tool([args.nix, "derivation", "show", "-r", toplevel])))
+        patched = credit_wrappers(patched, root, shipped)
+        (out / "patched.json").write_text(json.dumps(patched, indent=1))
         if args.image:
             remove_tree(root)
-    raw = json.loads((out / "syft-raw.json").read_text())
-    corrected, report = rewrite(raw, table)
-    (out / "syft-corrected.json").write_text(json.dumps(corrected))
-    (out / "rewrite-report.json").write_text(json.dumps(report, indent=1))
-    grype_env = {**os.environ, "GRYPE_CHECK_FOR_APP_UPDATE": "false"}
-    for name, sbom in (("grype.json", "syft-corrected.json"), ("grype-raw.json", "syft-raw.json")):
-        tool([args.grype, f"sbom:{out / sbom}", "-o", "json", "--file", str(out / name)], env=grype_env)
-    # vulnix is the independent second source, never optional: without the
-    # toplevel's derivations in the local store the gate refuses to judge.
-    toplevel = args.toplevel or shipped_toplevel(shipped)
-    vulnix = tool([args.vulnix, "--json", "-C", toplevel], ok=(0, 2)) or "[]"
-    (out / "vulnix.json").write_text(vulnix)
-    patched = patched_cves(json.loads(tool([args.nix, "derivation", "show", "-r", toplevel])))
-    (out / "patched.json").write_text(json.dumps(patched, indent=1))
-    verdict = evaluate(json.loads((out / "grype.json").read_text()), json.loads(vulnix),
+        raw = json.loads((out / "syft-raw.json").read_text())
+        corrected, report = rewrite(raw, table)
+        (out / "syft-corrected.json").write_text(json.dumps(corrected))
+        (out / "rewrite-report.json").write_text(json.dumps(report, indent=1))
+        grype_env = {**os.environ, "GRYPE_CHECK_FOR_APP_UPDATE": "false"}
+        for name, sbom in (("grype.json", "syft-corrected.json"), ("grype-raw.json", "syft-raw.json")):
+            tool([args.grype, f"sbom:{out / sbom}", "-o", "json", "--file", str(out / name)], env=grype_env)
+        with serve_directory(feeds) as mirror:
+            vulnix = run_vulnix(args.vulnix, toplevel, mirror, work / "vulnix-cache")
+    (out / "vulnix.json").write_text(json.dumps(vulnix))
+    verdict = evaluate(json.loads((out / "grype.json").read_text()), vulnix,
                        json.loads(Path(args.waivers).read_text()), patched, corrected, shipped, table,
                        date.fromisoformat(args.today) if args.today else date.today(), args.severity,
                        grype_raw=json.loads((out / "grype-raw.json").read_text()))
     verdict["rewrite"] = {"rewritten": report["rewritten"], "unmapped": len(report["unmapped"])}
+    verdict["nvd"] = nvd
     return verdict
 
 
@@ -684,6 +758,10 @@ def main(argv=None):
     p.add_argument("--toplevel", help="NixOS toplevel for vulnix -C and patch names (default: the one nixos-system-* path in the image)")
     p.add_argument("--out", required=True)
     p.add_argument("--work-dir")
+    p.add_argument("--nvd-url", default=DEFAULT_NVD_FEEDS, help="where to fetch the NVD 2.0 feeds for vulnix")
+    p.add_argument("--nvd-feeds", help="use these verified feed files instead of fetching (offline)")
+    p.add_argument("--nvd-attempts", type=int, default=5)
+    p.add_argument("--nvd-backoff", type=int, default=30, help="seconds before the 2nd attempt; doubles")
     for name, default in (("syft", "syft"), ("grype", "grype"), ("vulnix", "vulnix"), ("nix", "nix"),
                           ("sfdisk", "sfdisk"), ("fsck-erofs", "fsck.erofs")):
         p.add_argument("--" + name, default=default)

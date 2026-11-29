@@ -1996,6 +1996,8 @@
         image-gate-unit = pkgs.runCommand "sentinel-image-gate-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           mkdir -p scripts tests
           cp ${./scripts/image_cve_gate.py} scripts/image_cve_gate.py
+          cp ${./scripts/patch_credit.py} scripts/patch_credit.py
+          cp ${./scripts/nvd_feeds.py} scripts/nvd_feeds.py
           cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
           cp ${./scripts/nix_cpe_map.json} scripts/nix_cpe_map.json
           cp ${./scripts/cve-waivers.json} scripts/cve-waivers.json
