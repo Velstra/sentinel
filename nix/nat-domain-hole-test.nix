@@ -122,7 +122,12 @@ in pkgs.testers.runNixOSTest {
         backend.wait_until_succeeds("ss -Hln sport = :9000 | grep -q 9000", timeout=30)
         fw.wait_until_succeeds("${command} snapshot --output /run/qa-hole-initial.json", timeout=30)
         initial = read_json(fw, "/run/qa-hole-initial.json")
-        fw.succeed("systemctl restart velstra.service")
+        # The agent persists its state maps across restarts (DP-27): release
+        # what it pinned while it is stopped to get fresh maps, as
+        # nat-capacity-pressure-test.nix does.
+        fw.succeed("systemctl stop velstra.service")
+        fw.succeed("${self.packages.x86_64-linux.velstra}/bin/velstra release-datapath")
+        fw.succeed("systemctl start velstra.service")
         fw.wait_until_succeeds("${command} snapshot --output /run/qa-hole-baseline.json", timeout=30)
         baseline = read_json(fw, "/run/qa-hole-baseline.json")
         assert all(ids(initial)[name] != ids(baseline)[name] for name in shared.MAP_LAYOUTS)

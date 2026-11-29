@@ -52,8 +52,15 @@ let
     ];
     environment.systemPackages = [ pkgs.python3 pkgs.tcpdump pkgs.bpftools pkgs.iproute2 ];
   };
+  # The test driver forwards every journal line, debug included, to the serial
+  # console synchronously; the members' debug logging then stalls journald,
+  # wren's lease renewals miss the witness lease and ownership flaps before any
+  # fault (the cause ha-failover-test.nix documents). Keep the full journal.
+  quietConsole = { lib, ... }: {
+    services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+  };
   member = node: { lib, ... }: {
-    imports = [ self.nixosModules.sentinel scratch ];
+    imports = [ self.nixosModules.sentinel scratch quietConsole ];
     virtualisation = { vlans = [ 1 2 3 ]; memorySize = 2048; cores = 2; };
     networking.firewall.enable = lib.mkForce false;
     services.velstra.interface = lib.mkForce "eth1";
@@ -68,7 +75,7 @@ in pkgs.testers.runNixOSTest {
     primary = member 1;
     secondary = member 2;
     witness = { lib, ... }: {
-      imports = [ self.nixosModules.sentinel ];
+      imports = [ self.nixosModules.sentinel quietConsole ];
       virtualisation = { vlans = [ 3 ]; memorySize = 1536; };
       networking.firewall.enable = lib.mkForce false;
       services.velstra.interface = lib.mkForce "eth1";
