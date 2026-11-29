@@ -4130,6 +4130,18 @@ function showResult(r, committed, blamed, sent) {{
       el("span", {{ class: "what", text: n.text }}),
     ]));
   }}
+  // A key or seed the appliance minted for this change (`generate`): the far
+  // end needs it, and no later read shows a secret to an account, so this
+  // dialog is the one time it appears. Only from the committing response.
+  if (committed && Array.isArray(r.generated) && r.generated.length) {{
+    box.append(el("div", {{ class: "change generated" }}, [
+      el("span", {{ class: "dot warn" }}),
+      el("div", {{ class: "what" }}, [
+        el("span", {{ class: "lbl", text: "Copy this now — it is shown only once" }}),
+        el("pre", {{ class: "cmds", text: r.generated.join("\n") }}),
+      ]),
+    ]));
+  }}
   for (const a of advice) {{
     box.append(el("div", {{ class: "change advice" }}, [
       el("span", {{ class: "dot warn" }}),

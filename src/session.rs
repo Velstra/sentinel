@@ -4598,13 +4598,19 @@ impl Session {
                 // what a QR code encodes — so both are printed rather than
                 // leaving somebody to assemble it.
                 let host = self.draft.hostname.as_deref().unwrap_or("sentinel");
-                println!("generated a one-time-code secret for {name}: {secret}");
-                println!("  otpauth://totp/{host}:{name}?secret={secret}&issuer={host}");
+                announce(format!(
+                    "generated a one-time-code secret for {name}: {secret}"
+                ));
+                announce(format!(
+                    "  otpauth://totp/{host}:{name}?secret={secret}&issuer={host}"
+                ));
                 // What the phone should be showing right now. Somebody who
                 // enrolled the wrong account finds out here rather than at the
                 // next sign-in, locked out of the appliance.
                 if let Ok(code) = crate::aaa::totp_at(&secret, crate::aaa::unix_now()) {
-                    println!("  the code right now is {code} — check the phone agrees");
+                    announce(format!(
+                        "  the code right now is {code} — check the phone agrees"
+                    ));
                 }
             }
             ["system", "login", name, "totp", v] => {
@@ -6009,7 +6015,9 @@ impl Session {
                 let (private, public) = crate::wgkey::generate_keypair()?;
                 self.draft.wireguard_mut(name).private_key = Some(private);
                 // The operator needs the public key to hand to the far end.
-                println!("generated wireguard key for {name}; public key: {public}");
+                announce(format!(
+                    "generated wireguard key for {name}; public key: {public}"
+                ));
             }
             ["vpn", "wireguard", name, "private-key", v] => {
                 validate_wg_key(v)?;
@@ -6066,7 +6074,9 @@ impl Session {
             ] => {
                 validate_wg_key(pk)?;
                 let key = crate::wgkey::generate_preshared_key()?;
-                println!("generated wireguard pre-shared key for {name} peer {pk}: {key}");
+                announce(format!(
+                    "generated wireguard pre-shared key for {name} peer {pk}: {key}"
+                ));
                 self.draft.wireguard_mut(name).peer_mut(pk).preshared_key = Some(key);
             }
             ["vpn", "wireguard", name, "peer", pk, "preshared-key", v] => {
@@ -9945,6 +9955,13 @@ impl Session {
         }
     }
 
+    /// The candidate as it stands, unvalidated and unadmitted: what a caller
+    /// needs to fetch before it takes the configuration lock
+    /// ([`crate::repl::refresh_groups`]).
+    pub(crate) fn preview(&self) -> Result<Appliance> {
+        self.materialize()
+    }
+
     /// Validate and admit the candidate. Activation is performed by the caller.
     pub fn commit(&mut self) -> Result<Appliance> {
         let _lock = crate::system::apply_lock()?;
@@ -10141,6 +10158,27 @@ fn render_draft(draft: &Draft, skip_empty_ifaces: bool) -> String {
 /// set every subscriber's password to four asterisks and nothing said so. This
 /// marker cannot be replayed at all; a replay carrying it stops on that line.
 pub const KEY_NOT_SHOWN: &str = "<not-shown>";
+
+thread_local! {
+    /// What a `generate` setter minted that the operator has to carry
+    /// somewhere else: a TOTP seed for the phone, a WireGuard pre-shared key
+    /// for the far end. No later read shows a secret to an account (audit
+    /// 2026-11-27, P0-5b), so this is the one time it is shown — by whoever
+    /// ran the `set`: the CLI prints it, `/api/v1/configure` returns it in the
+    /// committing response. Never printed by the API process itself, where
+    /// stdout is the journal.
+    static GENERATED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record a line about a value a `generate` setter just minted.
+fn announce(line: String) {
+    GENERATED.with(|generated| generated.borrow_mut().push(line));
+}
+
+/// The lines [`announce`]d on this thread since the last call, in order.
+pub(crate) fn take_generated() -> Vec<String> {
+    GENERATED.with(|generated| std::mem::take(&mut *generated.borrow_mut()))
+}
 
 /// Whether a rendering prints secrets or stands in for them.
 ///

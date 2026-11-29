@@ -456,6 +456,14 @@ pub(crate) fn verify(config: &Path, act: &crate::repl::Apply) -> Result<()> {
         // where somebody standing at a dark box looks first.
         eprintln!("{}", status.describe());
     }
+    // A secret an earlier release replaced with the redaction marker: the box
+    // runs, but no change is admitted until it is set — said on the console.
+    if let Some(warning) = crate::config::Appliance::load_lenient(config)
+        .ok()
+        .and_then(|a| crate::redact::stored_marker_warning(&a))
+    {
+        eprintln!("warning: {warning}");
+    }
     if !dataplane_selected(Path::new(crate::repl::DEFAULT_VELSTRA_OUT)) {
         // No interface is zoned: nothing is held down, so nothing can be dark,
         // and an unprovisioned agent's state is not a readiness signal. Such a

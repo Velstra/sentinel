@@ -47,34 +47,62 @@ const MAX_ENTRIES: usize = 10_000;
 /// How long to wait for a publisher.
 const TIMEOUT_SECS: u32 = 20;
 
-/// Fetch every feed group and return a copy of `appliance` with the results
-/// merged into its address groups.
+/// Lists fetched by this process, kept beside the on-disk cache: a CLI session
+/// that may not write `/var/lib/sentinel` still applies what it just fetched,
+/// as it did when fetching happened inside the apply.
+static FETCHED: std::sync::Mutex<BTreeMap<String, Cached>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The last good copy of every feed: the on-disk cache, overlaid with what
+/// this process fetched more recently.
+fn on_record() -> BTreeMap<String, Cached> {
+    let mut cache = load_cache();
+    if let Ok(fetched) = FETCHED.lock() {
+        for (url, copy) in fetched.iter() {
+            if cache.get(url).is_none_or(|old| old.fetched <= copy.fetched) {
+                cache.insert(url.clone(), copy.clone());
+            }
+        }
+    }
+    cache
+}
+
+/// Fetch every feed in `groups` whose copy is missing or older than the TTL,
+/// and record the result.
 ///
-/// Never fails: a feed that cannot be fetched falls back to its cached copy, and
-/// one that has none yet contributes nothing but a warning. A hard error here
-/// would refuse a whole commit because somebody else's web server was down.
-pub fn with_fetched(appliance: &Appliance) -> Appliance {
-    if appliance.firewall.group.feed.is_empty() {
-        return appliance.clone();
+/// This is the half that waits on somebody else's web server — up to
+/// [`TIMEOUT_SECS`] a URL — so it runs **before** the configuration lock is
+/// taken, never under it: a download there makes every other configuration
+/// transaction wait with it (audit 2026-11-27 §5.5). Called with the lock held
+/// it does nothing but say so; the apply then uses the copies on record.
+///
+/// Never fails: a feed that cannot be fetched keeps its last good copy. A hard
+/// error here would refuse a whole commit because somebody else's web server
+/// was down.
+pub fn refresh(groups: &BTreeMap<String, Vec<String>>) {
+    if groups.is_empty() {
+        return;
+    }
+    if crate::system::holds_config_lock() {
+        eprintln!(
+            "warning: feed groups were not refreshed: a download must not hold the \
+             configuration lock; the last good copies are used"
+        );
+        return;
     }
     let now = crate::aaa::unix_now();
-    let mut cache = load_cache();
-    let mut out = appliance.clone();
-
-    for (name, urls) in &appliance.firewall.group.feed {
-        let mut addrs: BTreeSet<String> = BTreeSet::new();
+    let record = on_record();
+    let mut fresh = BTreeMap::new();
+    for (name, urls) in groups {
         for url in urls {
-            let fresh = cache
+            let current = record
                 .get(url)
                 .is_some_and(|c| now.saturating_sub(c.fetched) < TTL_SECS);
-            if fresh {
-                addrs.extend(cache[url].addresses.iter().cloned());
+            if current || fresh.contains_key(url) {
                 continue;
             }
             match fetch(url) {
                 Ok(list) => {
-                    addrs.extend(list.iter().cloned());
-                    cache.insert(
+                    fresh.insert(
                         url.clone(),
                         Cached {
                             fetched: now,
@@ -82,22 +110,76 @@ pub fn with_fetched(appliance: &Appliance) -> Appliance {
                         },
                     );
                 }
-                Err(e) => match cache.get(url) {
+                Err(e) => match record.get(url) {
                     // Stale is not the same as absent. A list that is an hour
                     // out of date still blocks what it blocked an hour ago.
-                    Some(cached) => {
-                        eprintln!(
-                            "warning: feed group {name:?}: {url} could not be fetched ({e}); \
-                             keeping the copy from {}s ago",
-                            now.saturating_sub(cached.fetched)
-                        );
-                        addrs.extend(cached.addresses.iter().cloned());
-                    }
+                    Some(cached) => eprintln!(
+                        "warning: feed group {name:?}: {url} could not be fetched ({e}); \
+                         keeping the copy from {}s ago",
+                        now.saturating_sub(cached.fetched)
+                    ),
                     None => eprintln!(
                         "warning: feed group {name:?}: {url} could not be fetched ({e}) and \
                          nothing is cached — this group contributes nothing"
                     ),
                 },
+            }
+        }
+    }
+    if fresh.is_empty() {
+        return;
+    }
+    if let Ok(mut fetched) = FETCHED.lock() {
+        fetched.extend(fresh.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let mut cache = load_cache();
+    cache.extend(fresh);
+    if let Err(e) = store_cache(&cache) {
+        // A cache that cannot be written costs the safety net on the *next*
+        // run, not this one, so it is a warning rather than a failure.
+        eprintln!("warning: could not persist the feed-group cache: {e}");
+    }
+}
+
+/// The feed URLs of `appliance` with no copy on record yet.
+pub fn unfetched(appliance: &Appliance) -> Vec<String> {
+    let record = on_record();
+    let mut out: Vec<String> = appliance
+        .firewall
+        .group
+        .feed
+        .values()
+        .flatten()
+        .filter(|url| !record.contains_key(*url))
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Return a copy of `appliance` with every feed group's last good copy merged
+/// into its address groups.
+///
+/// Nothing is fetched here: this runs under the configuration lock, and the
+/// downloads happen before it ([`refresh`]). A feed with no copy yet
+/// contributes nothing but a warning.
+pub fn with_fetched(appliance: &Appliance) -> Appliance {
+    if appliance.firewall.group.feed.is_empty() {
+        return appliance.clone();
+    }
+    let cache = on_record();
+    let mut out = appliance.clone();
+
+    for (name, urls) in &appliance.firewall.group.feed {
+        let mut addrs: BTreeSet<String> = BTreeSet::new();
+        for url in urls {
+            match cache.get(url) {
+                Some(cached) => addrs.extend(cached.addresses.iter().cloned()),
+                None => eprintln!(
+                    "warning: feed group {name:?}: {url} has not been fetched yet — \
+                     this group contributes nothing until it is"
+                ),
             }
         }
         if addrs.is_empty() {
@@ -110,12 +192,6 @@ pub fn with_fetched(appliance: &Appliance) -> Appliance {
             .entry(name.clone())
             .or_default()
             .extend(addrs);
-    }
-
-    if let Err(e) = store_cache(&cache) {
-        // A cache that cannot be written costs the safety net on the *next*
-        // run, not this one, so it is a warning rather than a failure.
-        eprintln!("warning: could not persist the feed-group cache: {e}");
     }
     out
 }
@@ -186,7 +262,12 @@ fn store_cache(cache: &BTreeMap<String, Cached>) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, toml::to_string_pretty(cache)?)?;
+    // Whole or not at all: refreshes now run outside the configuration lock,
+    // so two may overlap, and a reader must never see half a file — an
+    // unreadable cache reads as empty, and an empty blocking group allows.
+    let staged = path.with_extension(format!("toml.{}.tmp", std::process::id()));
+    std::fs::write(&staged, toml::to_string_pretty(cache)?)?;
+    std::fs::rename(&staged, &path)?;
     Ok(())
 }
 
@@ -272,12 +353,54 @@ not-an-address
              [firewall.group.feed]\nbogons = [\"https://example.invalid/bogons.txt\"]\n",
         )
         .expect("parses");
+        // The refresh is what tries the publisher; the apply reads the record.
+        refresh(&appliance.firewall.group.feed);
         let out = with_fetched(&appliance);
         assert_eq!(
             out.firewall.group.address.get("bogons").map(Vec::as_slice),
             Some(["203.0.113.0/24".to_string()].as_slice()),
             "the cached list was dropped when the publisher was unreachable"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-11-27 §5.5: the download happens in [`refresh`], before the
+    /// configuration lock, and never while this thread holds it.
+    #[test]
+    fn a_refresh_downloads_only_outside_the_configuration_lock() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut groups = BTreeMap::new();
+        groups.insert(
+            "probe".to_string(),
+            vec![format!(
+                "https://127.0.0.1:{port}/refresh-{}.txt",
+                std::process::id()
+            )],
+        );
+        let dir = std::env::temp_dir().join(format!("sentinel-feed-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let _held = crate::system::lock_config_at(&dir.join("apply.lock")).unwrap();
+            assert!(crate::system::holds_config_lock());
+            refresh(&groups);
+            assert!(
+                listener.accept().is_err(),
+                "a download ran under the configuration lock"
+            );
+        }
+        assert!(!crate::system::holds_config_lock());
+        // Outside it, the publisher is asked. Nothing answers TLS here, so the
+        // fetch fails fast once the connection has been seen.
+        std::thread::scope(|scope| {
+            let accept = scope.spawn(|| {
+                listener.set_nonblocking(false).unwrap();
+                drop(listener.accept().expect("the refresh asked the publisher"));
+            });
+            refresh(&groups);
+            accept.join().unwrap();
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

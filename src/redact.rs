@@ -13,14 +13,17 @@
 //!
 //! - the **machine credential** (no account behind it — a peer firewall, or the
 //!   operator holding the 0600 token file) sees everything;
-//! - a **read-write account** sees every secret except the machine credential.
-//!   It could set any of the others anyway, so hiding them protects nothing,
-//!   while the machine credential is the one thing an account must not be able
-//!   to turn into: it is the credential the pair's members accept from each
-//!   other (config-sync pushes and pairing), it has no account to withdraw,
-//!   and it is what lets a request skip the account's own limits;
-//! - a **read-only account** sees no secret at all — "may read everything" is
-//!   about the configuration's shape, never about the keys inside it.
+//! - **every account**, read-write or read-only, local or signed in through
+//!   RADIUS, TACACS+ or LDAP, sees no secret at all. "May change everything"
+//!   is not "may read every key": a read-write account that could read the
+//!   document could take every other administrator's TOTP seed and password
+//!   hash, and every VPN and routing key, off the box in one request — and a
+//!   stolen session token could do the same (audit 2026-11-27, P0-5b).
+//!
+//! Editing does not need the cleartext. Every door that takes a document back
+//! reads the marker as "keep the secret that is there" ([`restore_redacted`]),
+//! and admission refuses a marker that survives to a candidate
+//! ([`marker_paths`]), so the marker is never stored as a value.
 
 use std::ffi::OsStr;
 
@@ -111,11 +114,14 @@ pub enum Disclosure {
 impl Disclosure {
     /// What an authenticated caller may see: `user` is `None` for the machine
     /// credential, which has no account behind it.
+    ///
+    /// [`Self::NoMachineCredential`] is never the answer: it is still
+    /// understood when a peer asks for it in [`ENV`] or the stack proxy's
+    /// header, so an older member's request keeps meaning what it meant.
     pub fn for_caller(user: Option<&str>, permission: Permission) -> Self {
         match (user, permission.may_write()) {
-            (_, false) => Disclosure::NoSecrets,
-            (Some(_), true) => Disclosure::NoMachineCredential,
             (None, true) => Disclosure::Full,
+            _ => Disclosure::NoSecrets,
         }
     }
 
@@ -204,32 +210,142 @@ pub fn appliance(a: &Appliance, level: Disclosure) -> Result<Appliance> {
     serde_json::from_value(value).context("re-reading the redacted configuration")
 }
 
-/// Put back the machine credential a reader was not shown.
+/// The fields that name an element of a list, in order of preference: an
+/// interface, tunnel, group or channel by `name`, a login by `username`, a BGP
+/// neighbour by `address`, an AAA server by `server`, a WireGuard peer by its
+/// `public-key`. A marker inside a list element keeps the secret of the element
+/// with the same name — never of whatever now sits at its old position, which
+/// after a reorder or a delete is somebody else's secret.
+const IDENTITY_FIELDS: &[&str] = &["name", "username", "address", "server", "public-key"];
+
+/// Put back every secret a reader was shown only as [`REDACTED`].
 ///
-/// A read-write account edits the full document with the machine credential
-/// replaced by [`REDACTED`]; when that document comes back, the marker means
-/// "unchanged", not "set the credential to this word". Any other value is a
-/// deliberate change and is kept.
-pub fn restore_machine_credential(candidate: &mut Value, current: &Value) {
-    for path in MACHINE_CREDENTIALS {
-        let Some(slot) = pointer_mut(candidate, path) else {
-            continue;
-        };
-        if slot.as_str() != Some(REDACTED) {
-            continue;
-        }
-        match pointer(current, path) {
-            Some(original) => *slot = original.clone(),
-            // There was no credential to keep, and the marker is not one
-            // either: the field goes, as if it had never been written.
-            None => {
-                let (field, parent) = path.split_last().expect("a non-empty path");
-                if let Some(Value::Object(map)) = pointer_mut(candidate, parent) {
-                    map.remove(*field);
+/// A reader edits a document with its secrets replaced by the marker; when the
+/// document comes back, the marker means "unchanged", never "set the secret to
+/// this word". Each marker under a [`SECRET_FIELDS`] key is replaced by the
+/// string at the same place in `current`, list elements matched by
+/// [`IDENTITY_FIELDS`]. Any other value is a deliberate change and is kept.
+///
+/// Returns where a marker stands with no secret behind it — the element is
+/// new, was renamed, or never had that secret. The caller refuses those: the
+/// marker is no secret either, and storing it would make it the password.
+pub fn restore_redacted(candidate: &mut Value, current: &Value) -> Vec<String> {
+    let mut unmatched = Vec::new();
+    restore_at(candidate, Some(current), "", &mut unmatched);
+    unmatched
+}
+
+fn restore_at(
+    candidate: &mut Value,
+    current: Option<&Value>,
+    path: &str,
+    unmatched: &mut Vec<String>,
+) {
+    match candidate {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let here = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                let original = current.and_then(|c| c.get(key));
+                if value.as_str() == Some(REDACTED) && SECRET_FIELDS.contains(&key.as_str()) {
+                    match original.filter(|o| o.is_string()) {
+                        Some(original) => *value = original.clone(),
+                        None => unmatched.push(here),
+                    }
+                } else {
+                    restore_at(value, original, &here, unmatched);
                 }
             }
         }
+        Value::Array(items) => {
+            let originals = current.and_then(Value::as_array);
+            for (index, item) in items.iter_mut().enumerate() {
+                let label = identity(item)
+                    .and_then(|(_, v)| v.as_str())
+                    .map_or_else(|| format!("#{index}"), str::to_string);
+                let original = originals.and_then(|o| counterpart(item, o));
+                restore_at(item, original, &format!("{path}[{label}]"), unmatched);
+            }
+        }
+        _ => {}
     }
+}
+
+/// The field and value that name a list element, if it has one.
+fn identity(item: &Value) -> Option<(&'static str, &Value)> {
+    IDENTITY_FIELDS.iter().find_map(|key| {
+        item.get(*key)
+            .filter(|v| v.is_string() && v.as_str() != Some(REDACTED))
+            .map(|v| (*key, v))
+    })
+}
+
+/// The one element of `originals` with the same name as `item`. None when the
+/// element has no name, or the name is not unique: guessing would hand one
+/// element's secret to another.
+fn counterpart<'a>(item: &Value, originals: &'a [Value]) -> Option<&'a Value> {
+    let (key, name) = identity(item)?;
+    let mut same = originals.iter().filter(|o| o.get(key) == Some(name));
+    let found = same.next()?;
+    same.next().is_none().then_some(found)
+}
+
+/// What to say about a saved configuration that holds the marker as a
+/// secret — one an older release stored (1.0.0's `PUT /config`). The box
+/// boots on it as it is; admission refuses every change until the secret is
+/// set again, and this is how the operator learns which, before they try.
+pub fn stored_marker_warning(appliance: &Appliance) -> Option<String> {
+    let paths = marker_paths(&serde_json::to_value(appliance).ok()?);
+    (!paths.is_empty()).then(|| {
+        format!(
+            "{} reads as the redaction marker {REDACTED:?}, not a secret: an earlier \
+             release stored the placeholder in its place. That secret must be set \
+             again — no configuration change is admitted until it is",
+            paths.join(", ")
+        )
+    })
+}
+
+/// Where a serialised configuration holds the marker as a secret's value.
+///
+/// The redaction marker is a reader's placeholder. Every write door restores
+/// it before parsing ([`restore_redacted`]); one that survives to admission
+/// came through a door that does not, was typed as a value, or was stored by
+/// an older release — and admitted, it would be a password everybody knows.
+pub fn marker_paths(value: &Value) -> Vec<String> {
+    fn walk(value: &Value, path: &str, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map {
+                    let here = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    if v.as_str() == Some(REDACTED) && SECRET_FIELDS.contains(&key.as_str()) {
+                        out.push(here);
+                    } else {
+                        walk(v, &here, out);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let label = identity(item)
+                        .and_then(|(_, v)| v.as_str())
+                        .map_or_else(|| format!("#{index}"), str::to_string);
+                    walk(item, &format!("{path}[{label}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, "", &mut out);
+    out
 }
 
 /// Every secret string in `a`, longest first — what [`scrub_text`] looks for in
@@ -289,10 +405,6 @@ pub fn scrub_text(text: &str, secrets: &[String]) -> String {
         }
     }
     out
-}
-
-fn pointer<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    path.iter().try_fold(value, |v, key| v.get(*key))
 }
 
 fn pointer_mut<'a>(value: &'a mut Value, path: &[&str]) -> Option<&'a mut Value> {
@@ -449,9 +561,10 @@ mod tests {
     fn who_is_asking_decides_what_is_disclosed() {
         use Permission::*;
         assert_eq!(Disclosure::for_caller(None, ReadWrite), Disclosure::Full);
+        // P0-5b: a read-write account is shown no secret either.
         assert_eq!(
             Disclosure::for_caller(Some("vera"), ReadWrite),
-            Disclosure::NoMachineCredential
+            Disclosure::NoSecrets
         );
         assert_eq!(
             Disclosure::for_caller(Some("viewer"), ReadOnly),
@@ -552,17 +665,62 @@ mod tests {
     }
 
     #[test]
-    fn a_redacted_machine_credential_written_back_means_unchanged() {
+    fn a_redacted_secret_written_back_means_unchanged() {
         let current = serde_json::json!({"system":{"config-sync":{"secret":"real"}}});
         let mut same = serde_json::json!({"system":{"config-sync":{"secret":REDACTED}}});
-        restore_machine_credential(&mut same, &current);
+        assert!(restore_redacted(&mut same, &current).is_empty());
         assert_eq!(same["system"]["config-sync"]["secret"], "real");
         let mut changed = serde_json::json!({"system":{"config-sync":{"secret":"new"}}});
-        restore_machine_credential(&mut changed, &current);
+        assert!(restore_redacted(&mut changed, &current).is_empty());
         assert_eq!(changed["system"]["config-sync"]["secret"], "new");
+        // A marker with nothing behind it is reported, and left for the
+        // caller to refuse — not quietly dropped, not stored.
         let mut invented = serde_json::json!({"system":{"ha-witness":{"secret":REDACTED}}});
-        restore_machine_credential(&mut invented, &current);
-        assert_eq!(invented, serde_json::json!({"system":{"ha-witness":{}}}));
+        assert_eq!(
+            restore_redacted(&mut invented, &current),
+            vec!["system.ha-witness.secret".to_string()]
+        );
+        assert_eq!(
+            marker_paths(&invented),
+            vec!["system.ha-witness.secret".to_string()]
+        );
+        // A non-secret field carrying the word is a value, not a marker.
+        let mut plain = serde_json::json!({"system":{"hostname":REDACTED}});
+        assert!(restore_redacted(&mut plain, &current).is_empty());
+        assert!(marker_paths(&plain).is_empty());
+    }
+
+    /// List elements are matched by name, so a reorder or a delete never hands
+    /// one element's secret to its neighbour, and an element without a unique
+    /// name gets none.
+    #[test]
+    fn a_marker_in_a_list_keeps_its_own_elements_secret() {
+        let current = serde_json::json!({"system":{"aaa":{"radius":[
+            {"server":"10.0.0.1","secret":"one"},
+            {"server":"10.0.0.2","secret":"two"},
+        ]}}});
+        let mut moved = serde_json::json!({"system":{"aaa":{"radius":[
+            {"server":"10.0.0.2","secret":REDACTED},
+        ]}}});
+        assert!(restore_redacted(&mut moved, &current).is_empty());
+        assert_eq!(moved["system"]["aaa"]["radius"][0]["secret"], "two");
+        let mut renamed = serde_json::json!({"system":{"aaa":{"radius":[
+            {"server":"10.0.0.3","secret":REDACTED},
+            {"secret":REDACTED},
+        ]}}});
+        assert_eq!(
+            restore_redacted(&mut renamed, &current),
+            vec![
+                "system.aaa.radius[10.0.0.3].secret".to_string(),
+                "system.aaa.radius[#1].secret".to_string(),
+            ]
+        );
+        let twice = serde_json::json!({"x":[{"name":"a","psk":"1"},{"name":"a","psk":"2"}]});
+        let mut ambiguous = serde_json::json!({"x":[{"name":"a","psk":REDACTED}]});
+        assert_eq!(
+            restore_redacted(&mut ambiguous, &twice),
+            vec!["x[a].psk".to_string()]
+        );
     }
 
     #[test]

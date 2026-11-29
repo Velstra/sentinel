@@ -783,6 +783,14 @@ thread_local! {
 /// The single lockfile that serialises the apply/persist critical section.
 const APPLY_LOCK_PATH: &str = "/run/sentinel/apply.lock";
 
+/// Whether this thread holds any configuration lock (apply.lock or a
+/// transaction lock). Work that waits on the outside world — a feed download,
+/// a DNS lookup — must not run then: every other configuration transaction
+/// would wait with it (audit 2026-11-27 §5.5).
+pub(crate) fn holds_config_lock() -> bool {
+    APPLY_OWNERS.with(|owners| owners.borrow().values().any(|w| w.strong_count() > 0))
+}
+
 /// Serialise the config apply/persist critical section across processes.
 ///
 /// Staging always uses fixed temp filenames under `/run/sentinel`

@@ -2013,6 +2013,8 @@
         wren-static-reload = import ./nix/sentinel-wren-adapter-test.nix { inherit pkgs self; };
         apply-ordering = import ./nix/apply-ordering-test.nix { inherit pkgs self; };
         config-fallback = import ./nix/config-fallback-test.nix { inherit pkgs self; };
+        # A 1.0.0-stored redaction marker: boots, warns, refuses until re-set.
+        stored-marker-boot = import ./nix/stored-marker-boot-test.nix { inherit pkgs self; };
         # A power cut after the first-boot seed must not keep later boots dark.
         seed-crash = import ./nix/seed-crash-test.nix { inherit pkgs self; };
         data-status-readonly = import ./nix/data-status-readonly-test.nix { inherit pkgs self; };

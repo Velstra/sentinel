@@ -12097,6 +12097,7 @@ impl Appliance {
     /// outgoing interface; unsupported source/broad forms can be wider still.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
+        out.extend(crate::redact::stored_marker_warning(self));
         out.extend(crate::ha::witness_warnings(self));
         out.extend(crate::compile::destination_zone_warnings(self));
         out.extend(crate::compile::rule_key_warnings(self));

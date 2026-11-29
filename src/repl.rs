@@ -171,7 +171,12 @@ pub fn exec_line(session: &mut Session, act: &Apply, ctx: &mut Vec<String>, line
         "set" => {
             let full = with_ctx(rest);
             let view: Vec<&str> = full.iter().map(String::as_str).collect();
-            session.set(&view)
+            let result = session.set(&view);
+            // A key or seed `generate` just minted: the one time it is shown.
+            for line in crate::session::take_generated() {
+                println!("{line}");
+            }
+            result
         }
         "delete" | "del" => {
             let full = with_ctx(rest);
@@ -500,6 +505,12 @@ fn unknown_command(cmd: &str, rest: &[&str], ctx: &[String]) -> anyhow::Error {
 /// plane, and set the hostname live. No rebuild, no reboot. Never exits the
 /// shell. Returns `false`.
 fn commit(session: &mut Session, act: &Apply) -> bool {
+    // Before the lock: the downloads and lookups the apply will fold in.
+    if act.enabled
+        && let Ok(candidate) = session.preview()
+    {
+        refresh_groups(&candidate);
+    }
     let _transaction = match system::apply_lock() {
         Ok(lock) => lock,
         Err(error) => {
@@ -715,6 +726,12 @@ fn commit_admitted(
 /// C21). Parses the optional window (default [`crate::confirm::
 /// DEFAULT_CONFIRM_MINUTES`]) and never exits the shell. Returns `false`.
 fn commit_confirm_line(session: &mut Session, act: &Apply, rest: &[&str]) -> bool {
+    // Before the lock `commit_confirm` takes: the downloads and lookups.
+    if act.enabled
+        && let Ok(candidate) = session.preview()
+    {
+        refresh_groups(&candidate);
+    }
     let minutes = match rest.first() {
         None => crate::confirm::DEFAULT_CONFIRM_MINUTES,
         Some(s) => match s.parse::<u32>() {
@@ -1909,6 +1926,69 @@ fn mixed_or_rolled_message(
 /// to the honest MIXED-STATE report (see [`unwind_err_mixed`]). This is the case
 /// for the revert paths themselves (`confirm`/archive rollback): reconciling a
 /// failed revert back to the config it is trying to leave would defeat it.
+/// Fetch the feed groups and resolve the domain groups `appliance` names, so
+/// the apply that follows folds in fresh answers.
+///
+/// Call it **before** taking the configuration lock: it waits on other
+/// people's web and name servers, and everything that needs the lock would
+/// wait with it (audit 2026-11-27 §5.5). The apply itself only reads what this
+/// recorded; with the lock already held this does nothing but say so.
+pub(crate) fn refresh_groups(appliance: &crate::config::Appliance) {
+    crate::domain::refresh(&appliance.firewall.group.domain);
+    crate::feed::refresh(&appliance.firewall.group.feed);
+}
+
+/// [`refresh_groups`] for a document that has not been parsed into a
+/// configuration yet — a request body, still unvalidated and possibly still
+/// carrying redaction markers. Only the group lists are read; anything else,
+/// or a body that does not parse at all, fetches nothing.
+pub(crate) fn refresh_groups_in(document: &serde_json::Value) {
+    #[derive(serde::Deserialize, Default)]
+    struct Lists {
+        #[serde(default)]
+        domain: std::collections::BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        feed: std::collections::BTreeMap<String, Vec<String>>,
+    }
+    let Some(group) = document.get("firewall").and_then(|f| f.get("group")) else {
+        return;
+    };
+    let Ok(lists) = serde_json::from_value::<Lists>(group.clone()) else {
+        return;
+    };
+    crate::domain::refresh(&lists.domain);
+    crate::feed::refresh(&lists.feed);
+}
+
+/// Groups an apply under the lock had no answer on record for (a document
+/// that arrived through a door that did not fetch first: config-sync, HA
+/// pairing, fleet, an archived revision). The firewall refresh unit fetches
+/// outside the lock and re-applies; enqueued, never waited for, because the
+/// caller still holds the lock that unit will take.
+fn schedule_group_refresh(appliance: &crate::config::Appliance, act: &Apply) {
+    if !act.enabled {
+        return;
+    }
+    let missing: Vec<String> = crate::feed::unfetched(appliance)
+        .into_iter()
+        .chain(crate::domain::unresolved(appliance))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    eprintln!(
+        "note: {} has no answer on record yet; fetching it outside the configuration lock \
+         and re-applying the firewall",
+        missing.join(", ")
+    );
+    if let Err(e) = system::service_start_nowait("sentinel-fwsched.service") {
+        eprintln!(
+            "warning: could not schedule the group refresh ({e:#}); \
+             run `sentinel refresh-firewall` to fetch them"
+        );
+    }
+}
+
 pub(crate) fn apply_live(
     appliance: &crate::config::Appliance,
     act: &Apply,
@@ -1948,8 +2028,10 @@ fn apply_live_as(
 
     // ---- Phase 1: prepare (fallible, NO live side effects) ----
     // Domain groups become address groups here: the compiler matches addresses and
-    // knows nothing about names. Resolution never fails the commit — a name that
-    // will not resolve falls back to its cached answer.
+    // knows nothing about names. Only answers on record are read: the lookups
+    // and downloads ran before the lock (`refresh_groups`), and one missing
+    // here is fetched after it (`schedule_group_refresh`).
+    schedule_group_refresh(appliance, act);
     let appliance = &crate::identity::with_resolved(&crate::feed::with_fetched(
         &crate::domain::with_resolved(appliance),
     ));
