@@ -1,0 +1,50 @@
+# First-boot configuration for a cloud import, read from a local seed medium:
+# put it at /appliance.toml on a NoCloud seed (vfat or iso9660 labelled
+# cidata), or pass it as the user data of an OpenStack instance with a config
+# drive. It is imported once, on a box with no saved configuration, and must
+# pass `sentinel config check`; a refused one leaves the factory default.
+#
+# Replace the key, and the MAC with the instance port's (`openstack port show`).
+# `hw-id` gives that NIC the name below whatever the cloud's naming calls it.
+[system]
+hostname = "edge-cloud"
+
+[[system.group]]
+name = "admins"
+permission = "read-write"
+
+[[system.login]]
+username = "admin"
+group = "admins"
+ssh-key = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExam operator"]
+
+[zone.mgmt]
+default_action = "drop"
+
+[zone.firewall]
+local = true
+
+[[interface]]
+name = "mgmt0"
+hw-id = "fa:16:3e:00:00:01"
+zone = "mgmt"
+address = "dhcp"
+
+# DHCP replies cannot be matched as an established flow before the address.
+[[rule]]
+name = "mgmt-dhcp"
+from = "mgmt"
+proto = "udp"
+port = "68"
+action = "accept"
+
+[[rule]]
+name = "mgmt-ssh"
+from = "mgmt"
+to = "firewall"
+proto = "tcp"
+port = "22"
+action = "accept"
+
+[services.ssh]
+enable = true

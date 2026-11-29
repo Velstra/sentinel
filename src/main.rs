@@ -24,6 +24,7 @@ mod boot_fallback;
 mod build_info;
 mod capture;
 mod clock;
+mod cloud_seed;
 mod commit_guard;
 mod compile;
 mod config;
@@ -447,6 +448,10 @@ enum Command {
         /// The editable configuration to seed.
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
+        /// First look for a local config drive / NoCloud seed (`cidata`,
+        /// `config-2`) and import what it offers, when there is nothing saved.
+        #[arg(long)]
+        import_datasource: bool,
     },
     /// Protect persisted revision credentials before management/login starts.
     #[command(hide = true)]
@@ -942,7 +947,11 @@ async fn main() -> Result<()> {
             wren_out,
         } => apply_boot(&config, &out, &wren_out),
         Command::ApplyBootLate { config } => apply_boot_late(config.as_deref()),
-        Command::SeedFactory { factory, config } => factory_seed::run(&factory, &config),
+        Command::SeedFactory {
+            factory,
+            config,
+            import_datasource,
+        } => factory_seed::run(&factory, &config, import_datasource),
         Command::ProtectArchives { config, create } => archive::protect_archives(&config, create),
         Command::OwnedFileProbe { path } => {
             print!("{}", system::owned_file_probe(&path)?);

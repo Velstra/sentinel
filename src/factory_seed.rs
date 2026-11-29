@@ -35,19 +35,60 @@ pub(crate) enum Seed {
     Repaired,
 }
 
-/// Install `factory` as `config` unless `config` already holds a document.
-pub(crate) fn seed_factory(factory: &Path, config: &Path) -> Result<Seed> {
-    let outcome = match std::fs::symlink_metadata(config) {
-        Ok(info) if info.file_type().is_file() && info.len() > 0 => return Ok(Seed::Kept),
-        Ok(info) if info.file_type().is_file() => Seed::Repaired,
+/// A document imported from a local seed medium may carry secrets (password
+/// hashes, VPN keys): the mode and group every saved configuration has.
+const IMPORT_MODE: u32 = 0o640;
+
+/// Whether `config` needs seeding: `None` when it already holds a document.
+fn needs_seed(config: &Path) -> Result<Option<Seed>> {
+    match std::fs::symlink_metadata(config) {
+        Ok(info) if info.file_type().is_file() && info.len() > 0 => Ok(None),
+        Ok(info) if info.file_type().is_file() => Ok(Some(Seed::Repaired)),
         Ok(_) => anyhow::bail!(
             "{} is not a regular file; not seeding over it",
             config.display()
         ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Seed::Seeded,
-        Err(error) => {
-            return Err(error).with_context(|| format!("inspecting {}", config.display()));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(Seed::Seeded)),
+        Err(error) => Err(error).with_context(|| format!("inspecting {}", config.display())),
+    }
+}
+
+/// Install `contents` as `config`, crash-safe.
+fn install_seed(config: &Path, contents: &[u8], mode: u32, group: Option<u32>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::AsRawFd;
+    anyhow::ensure!(!contents.is_empty(), "refusing to seed an empty document");
+    let parent = config
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Stage beside the destination, flush, rename, flush the directory: the
+    // destination is never visible with less than the whole document, and
+    // the rename is durable before apply-boot reads it.
+    let mut stage = crate::system::PrivateStage::create(parent, mode)
+        .with_context(|| format!("staging the seed in {}", parent.display()))?;
+    if let Some(gid) = group {
+        anyhow::ensure!(
+            unsafe { libc::fchown(stage.file.as_raw_fd(), !0, gid) } == 0,
+            std::io::Error::last_os_error()
+        );
+    }
+    // Creation mode is masked by umask; set it before any byte is written.
+    stage
+        .file
+        .set_permissions(std::fs::Permissions::from_mode(mode))?;
+    stage.file.write_all(contents)?;
+    stage.file.sync_all()?;
+    std::fs::rename(&stage.path, config)
+        .with_context(|| format!("installing {}", config.display()))?;
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+/// Install `factory` as `config` unless `config` already holds a document.
+pub(crate) fn seed_factory(factory: &Path, config: &Path) -> Result<Seed> {
+    let Some(outcome) = needs_seed(config)? else {
+        return Ok(Seed::Kept);
     };
     let contents = std::fs::read(factory)
         .with_context(|| format!("reading the factory default {}", factory.display()))?;
@@ -56,26 +97,50 @@ pub(crate) fn seed_factory(factory: &Path, config: &Path) -> Result<Seed> {
         "the factory default {} is empty",
         factory.display()
     );
-    let parent = config
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    // Stage beside the destination, flush, rename, flush the directory: the
-    // destination is never visible with less than the whole document, and
-    // the rename is durable before apply-boot reads it.
-    let mut stage = crate::system::PrivateStage::create(parent, SEED_MODE)
-        .with_context(|| format!("staging the factory default in {}", parent.display()))?;
-    stage.file.write_all(&contents)?;
-    stage.file.sync_all()?;
-    std::fs::rename(&stage.path, config)
-        .with_context(|| format!("installing {}", config.display()))?;
-    std::fs::File::open(parent)?.sync_all()?;
+    install_seed(config, &contents, SEED_MODE, None)?;
     Ok(outcome)
 }
 
-/// `sentinel seed-factory`: the first step of the boot seed stage.
-pub(crate) fn run(factory: &Path, config: &Path) -> Result<()> {
-    if seed_factory(factory, config)? == Seed::Repaired {
+/// The factory default's hostname, for an imported configuration that names
+/// none of its own.
+fn factory_hostname(factory: &Path) -> String {
+    std::fs::read_to_string(factory)
+        .ok()
+        .and_then(|text| crate::config::Appliance::from_toml(&text).ok())
+        .map(|appliance| appliance.system.hostname)
+        .unwrap_or_else(|| "sentinel".into())
+}
+
+/// `sentinel seed-factory`: the first step of the boot seed stage. With
+/// `datasource`, an unseeded box first looks for a local seed medium (see
+/// `cloud_seed`) and installs what it offers; anything else, including a
+/// refused document, falls back to the factory default.
+pub(crate) fn run(factory: &Path, config: &Path, datasource: bool) -> Result<()> {
+    let Some(outcome) = needs_seed(config)? else {
+        return Ok(());
+    };
+    if datasource {
+        match crate::cloud_seed::import(&factory_hostname(factory)) {
+            crate::cloud_seed::Imported::Document { text, origin } => {
+                install_seed(
+                    config,
+                    text.as_bytes(),
+                    IMPORT_MODE,
+                    crate::system::wheel_gid(),
+                )?;
+                eprintln!("imported the first-boot configuration from {origin}");
+                return Ok(());
+            }
+            crate::cloud_seed::Imported::Refused(why) => eprintln!(
+                "warning: the first-boot configuration on the seed medium was refused, so the box starts from the factory default: {why}"
+            ),
+            crate::cloud_seed::Imported::Nothing(why) => {
+                eprintln!("first-boot import: {why}; using the factory default")
+            }
+        }
+    }
+    seed_factory(factory, config)?;
+    if outcome == Seed::Repaired {
         eprintln!(
             "warning: {} was empty (a first-boot seed interrupted by a power loss); restored the factory default",
             config.display()
@@ -174,6 +239,37 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
+    }
+
+    #[test]
+    fn an_imported_document_is_installed_private_and_never_over_a_saved_one() {
+        let (_dir, factory, config) = scratch("imported");
+        install_seed(
+            &config,
+            b"[system]\nhostname = \"imported\"\n",
+            IMPORT_MODE,
+            None,
+        )
+        .unwrap();
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, IMPORT_MODE);
+        assert!(leftovers(&config).is_empty(), "{:?}", leftovers(&config));
+        // Seeded now: neither the importer nor the factory seed touches it.
+        assert_eq!(needs_seed(&config).unwrap(), None);
+        assert_eq!(seed_factory(&factory, &config).unwrap(), Seed::Kept);
+        assert!(
+            std::fs::read_to_string(&config)
+                .unwrap()
+                .contains("imported")
+        );
+        assert!(install_seed(&config, b"", IMPORT_MODE, None).is_err());
+    }
+
+    #[test]
+    fn the_factory_hostname_is_read_from_the_factory_default() {
+        let (_dir, factory, _config) = scratch("hostname");
+        assert_eq!(factory_hostname(&factory), "sentinel-fw");
+        assert_eq!(factory_hostname(Path::new("/nonexistent")), "sentinel");
     }
 
     #[test]
