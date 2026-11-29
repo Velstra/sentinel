@@ -245,13 +245,13 @@ fn peer_states_at(path: &Path) -> Result<BTreeMap<String, &'static str>> {
 pub fn enqueue(appliance: &Appliance, previous: Option<&Appliance>) -> Result<()> {
     let _transaction = system::apply_lock()?;
     if appliance.system.config_sync.peers.is_empty() {
-        system::remove_file(Path::new(PENDING))?;
-        return stop_when_empty();
+        // A running worker sees the empty outbox and exits.
+        return system::remove_file(Path::new(PENDING));
     }
     system::ensure_dir_mode(Path::new(DIRECTORY), "0750")?;
     enqueue_previous_at(Path::new(PENDING), appliance, previous)?;
-    // The timer also retries after reboot or a temporarily unavailable peer.
-    system::service_start_nowait("sentinel-configsync.timer")?;
+    // The worker retries until every peer has it; a boot restarts it for an
+    // outbox this boot inherited.
     system::service_start_nowait("sentinel-configsync.service")
 }
 
@@ -341,10 +341,11 @@ fn enqueue_previous_at(
     system::install_ha_secret(path, &serde_json::to_string(&pending)?)
 }
 
-pub fn flush() -> Result<()> {
+/// One delivery attempt of the outbox (`sentinel sync-config`).
+pub fn flush_once() -> Result<()> {
     let path = Path::new(PENDING);
     if !system::owned_file_exists(path)? {
-        return stop_when_empty();
+        return Ok(());
     }
     // After a reboot, an unsaved CLI commit is no longer desired state. Never
     // send its persisted outbox over the configuration this boot actually uses.
@@ -372,7 +373,68 @@ pub fn flush() -> Result<()> {
             }
         }
     })?;
-    stop_when_empty()
+    Ok(())
+}
+
+/// How often the delivery worker retries an outbox a peer has not taken.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `sentinel sync-config --watch`: the delivery worker. Started by the commit
+/// that queues a push (and once per boot, for an outbox a previous boot left),
+/// it retries every [`RETRY`] while a peer has not taken its push and exits
+/// once the outbox is empty — one process for as long as a peer is away, where
+/// a one-second timer started a unit per try (86,400 a day for a standby that
+/// is down). Nothing but an empty outbox ends it.
+pub fn watch() -> Result<()> {
+    watch_with(flush_once, has_pending, || std::thread::sleep(RETRY))
+}
+
+fn watch_with(
+    mut attempt: impl FnMut() -> Result<()>,
+    mut pending: impl FnMut() -> Result<bool>,
+    mut tick: impl FnMut(),
+) -> Result<()> {
+    // The per-peer reason is logged by every attempt; the summary once.
+    let mut last = String::new();
+    let mut note = |error: &anyhow::Error| {
+        let text = format!("{error:#}");
+        if text != last {
+            eprintln!("config-sync: {text}");
+            last = text;
+        }
+    };
+    loop {
+        if let Err(error) = attempt() {
+            note(&error);
+        }
+        match pending() {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(error) => note(&error),
+        }
+        tick();
+    }
+}
+
+/// `sentinel sync-config --rearm`, the worker's ExecStopPost: a commit
+/// queued between the worker's last look and its exit started nothing (the
+/// unit still counted as active), so a worker that ends with a push queued is
+/// started again. An empty outbox starts nothing, so this cannot loop.
+pub fn rearm() -> Result<()> {
+    rearm_with(has_pending(), || {
+        system::service_start_nowait("sentinel-configsync.service")
+    })
+}
+
+fn rearm_with(pending: Result<bool>, start: impl FnOnce() -> Result<()>) -> Result<()> {
+    match pending {
+        Ok(false) => Ok(()),
+        Ok(true) => start(),
+        Err(error) => {
+            eprintln!("config-sync: {error:#}; starting the delivery worker to look again");
+            start()
+        }
+    }
 }
 
 /// Whether a delivery failed because the peer refused it as a conflict.
@@ -380,16 +442,6 @@ fn is_conflict(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<system::HttpStatus>()
         .is_some_and(|e| e.status == 409)
-}
-
-fn stop_when_empty() -> Result<()> {
-    // Serialize the check and stop with enqueue's write and timer start. A
-    // successful older worker must not disable retries for a newer commit.
-    let _transaction = system::apply_lock()?;
-    if !system::owned_file_exists(Path::new(PENDING))? {
-        system::service_stop("sentinel-configsync.timer")?;
-    }
-    Ok(())
 }
 
 fn flush_at(
@@ -488,6 +540,74 @@ fn flush_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The worker lives exactly as long as the outbox: a peer that is away is
+    /// retried every second without a unit start per try, and the worker
+    /// exits once every peer has its push.
+    #[test]
+    fn the_delivery_worker_retries_until_the_outbox_is_empty() {
+        let attempts = std::cell::Cell::new(0);
+        let mut ticks = 0;
+        watch_with(
+            || {
+                attempts.set(attempts.get() + 1);
+                anyhow::ensure!(
+                    attempts.get() >= 4,
+                    "1 HA peer(s) awaiting configuration delivery"
+                );
+                Ok(())
+            },
+            || Ok(attempts.get() < 4),
+            || ticks += 1,
+        )
+        .unwrap();
+        assert_eq!((attempts.get(), ticks), (4, 3));
+        // Nothing queued: one look, no tick.
+        let mut ticks = 0;
+        watch_with(|| Ok(()), || Ok(false), || ticks += 1).unwrap();
+        assert_eq!(ticks, 0);
+    }
+
+    /// An outbox that cannot be read for a moment is looked at again, not
+    /// abandoned: it is the only copy of a commit a peer has not received.
+    #[test]
+    fn an_unreadable_outbox_does_not_end_the_worker() {
+        let looks = std::cell::Cell::new(0);
+        let mut ticks = 0;
+        watch_with(
+            || Ok(()),
+            || {
+                looks.set(looks.get() + 1);
+                match looks.get() {
+                    1 => Err(anyhow::anyhow!("reading pending HA configuration")),
+                    2 => Ok(true),
+                    _ => Ok(false),
+                }
+            },
+            || ticks += 1,
+        )
+        .unwrap();
+        assert_eq!(ticks, 2);
+    }
+
+    /// The worker's ExecStopPost: a commit queued as the worker was exiting
+    /// (its start was then a no-op) is delivered by a new worker.
+    #[test]
+    fn a_worker_that_ends_with_a_queued_push_is_started_again() {
+        for (pending, wanted) in [
+            (Ok(true), true),
+            (Ok(false), false),
+            (Err(anyhow::anyhow!("unreadable")), true),
+        ] {
+            let mut started = false;
+            rearm_with(pending, || {
+                started = true;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(started, wanted);
+        }
+    }
 
     fn member(name: &str, login: &str) -> Appliance {
         Appliance::from_toml(&format!(

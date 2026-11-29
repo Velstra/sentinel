@@ -1121,22 +1121,36 @@
             };
           };
 
+          # HA config-sync delivery: one worker for as long as the durable
+          # outbox holds a push a peer has not taken. The commit that queues a
+          # push starts it; it retries every second and exits when the outbox
+          # is empty. It used to be a one-second timer: a unit start per try,
+          # 86,400 a day while a standby was down.
           systemd.services.sentinel-configsync = {
-            description = "Retry the durable Sentinel HA configuration outbox";
-            # A disconnected peer is expected. The one-second timer already
-            # bounds retries; service start limiting must not suppress recovery.
+            description = "Deliver the durable Sentinel HA configuration outbox";
+            # A disconnected peer is expected; start limiting must never
+            # suppress delivery.
             startLimitIntervalSec = 0;
             after = [ "network-online.target" "sentinel-boot.service" ];
             wants = [ "network-online.target" ];
             serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${sentinel}/bin/sentinel sync-config";
+              Type = "exec";
+              ExecStart = "${sentinel}/bin/sentinel sync-config --watch";
+              # A commit queued between the worker's last look and its exit
+              # started nothing (the unit still counted as active): look once
+              # more after every stop. An empty outbox starts nothing.
+              ExecStopPost = "-${sentinel}/bin/sentinel sync-config --rearm";
+              Restart = "on-failure";
+              RestartSec = "1s";
               UMask = "0077";
             };
           };
+          # Once per boot, for an outbox a previous boot left behind. Not
+          # wantedBy multi-user: ordered after network-online, the worker
+          # would hold the boot for an uplink that never comes up.
           systemd.timers.sentinel-configsync = {
             wantedBy = [ "timers.target" ];
-            timerConfig = { OnBootSec = "5s"; OnUnitInactiveSec = "1s"; AccuracySec = "100ms"; Unit = "sentinel-configsync.service"; };
+            timerConfig = { OnBootSec = "5s"; AccuracySec = "100ms"; Unit = "sentinel-configsync.service"; };
           };
 
           # A standby that cannot take over (its policy awaits config sync, or
@@ -16788,26 +16802,39 @@
                   raise AssertionError("API configuration worker did not finish")
               primary.succeed("curl -fsSk -H \"Authorization: Bearer $(cat /var/lib/sentinel/api-token)\" -H 'Content-Type: application/json' --data-binary " + shlex.quote(json.dumps(dict(id=pending_revision["id"]))) + " https://127.0.0.1:8080/api/v1/config/confirm")
               primary.succeed("grep -q api-synced-rule /var/lib/sentinel/configsync/pending.json; test $(stat -c %a /var/lib/sentinel/configsync/pending.json) = 600")
-              primary.succeed("systemctl is-active --quiet sentinel-configsync.timer")
+              primary.succeed("systemctl is-active --quiet sentinel-configsync.service")
               backup.fail("grep -q api-synced-rule /var/lib/sentinel/appliance.toml")
+              invocation = primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip()
               import time
               time.sleep(8)
-              # A running retry resets systemd's Result temporarily to success.
-              # Count completed failures beyond the default five-start burst
-              # instead of racing the gap between two one-second attempts.
+              # One worker keeps retrying the away peer every second: at least
+              # six attempts, and no unit start per attempt (the old one-second
+              # timer started one per try).
               primary.wait_until_succeeds(
                   "test -f /var/lib/sentinel/configsync/pending.json && "
                   "test $(journalctl -u sentinel-configsync.service --no-pager -o cat "
-                  "--grep='awaiting configuration delivery' | wc -l) -ge 6",
+                  "--grep='remains pending' | wc -l) -ge 6",
                   timeout=10,
               )
-              primary.succeed("systemctl is-active --quiet sentinel-configsync.timer")
+              primary.succeed("systemctl is-active --quiet sentinel-configsync.service")
+              assert primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip() == invocation, "a unit start per retry"
               primary.fail("systemctl show sentinel-configsync.service -p Result --value | grep -qx start-limit-hit")
+              # A commit queued just as a worker exits, or a worker that ended
+              # with a push queued, gets a new worker: SIGTERM is a clean exit
+              # that Restart= does not undo; only the re-check starts it.
+              primary.succeed("kill -TERM $(systemctl show -P MainPID sentinel-configsync.service)")
+              primary.wait_until_succeeds(
+                  "test \"$(systemctl show -P InvocationID sentinel-configsync.service)\" != " + invocation
+                  + " && systemctl is-active --quiet sentinel-configsync.service", timeout=20)
               backup.succeed("systemctl start sentinel-api.service")
               backup.wait_until_succeeds("grep -q api-synced-rule /var/lib/sentinel/appliance.toml",timeout=45)
               primary.wait_until_succeeds("test ! -f /var/lib/sentinel/configsync/pending.json",timeout=20)
-              primary.wait_until_succeeds("! systemctl is-active --quiet sentinel-configsync.timer",timeout=20)
-              backup.succeed("! systemctl is-active --quiet sentinel-configsync.timer")
+              primary.wait_until_succeeds("! systemctl is-active --quiet sentinel-configsync.service",timeout=20)
+              backup.succeed("! systemctl is-active --quiet sentinel-configsync.service")
+              # Idle: nothing queued, nothing runs.
+              idle = primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip()
+              time.sleep(5)
+              assert primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip() == idle, "the worker ran on an idle box"
               backup.succeed("ip -o link show eth1 | grep -q 'mtu 1450'; ip -o address show eth1 | grep -q 10.9.0.2; ! ip -o address show eth1 | grep -q 10.9.0.1")
             '';
           };

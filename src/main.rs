@@ -283,7 +283,15 @@ enum Command {
     },
     /// Retry the durable HA configuration outbox (systemd worker).
     #[command(hide = true)]
-    SyncConfig,
+    SyncConfig {
+        /// Keep retrying while a peer has not taken its push; exit when the
+        /// outbox is empty (the service).
+        #[arg(long, conflicts_with = "rearm")]
+        watch: bool,
+        /// Start the worker again if a push is still queued (its ExecStopPost).
+        #[arg(long)]
+        rearm: bool,
+    },
     /// Refresh time-, DNS- and feed-dependent firewall state from live intent.
     #[command(hide = true)]
     RefreshFirewall,
@@ -847,7 +855,9 @@ async fn main() -> Result<()> {
             configure(&config, no_apply)
         }
         Command::ServiceReadiness { unit } => repl::service_readiness(&unit),
-        Command::SyncConfig => configsync::flush(),
+        Command::SyncConfig { watch: true, .. } => configsync::watch(),
+        Command::SyncConfig { rearm: true, .. } => configsync::rearm(),
+        Command::SyncConfig { .. } => configsync::flush_once(),
         Command::RefreshFirewall => refresh_firewall(),
         Command::Show { args } => show_op(&args),
         Command::Observe { operation } => observe::run(operation),
