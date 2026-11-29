@@ -10,8 +10,10 @@
 //! In order, the first that is present decides:
 //!
 //! 1. `/appliance.toml` on either medium: the whole configuration.
-//! 2. `openstack/latest/user_data` (config drive) when it is an appliance
-//!    document rather than cloud-init input (`#cloud-config`, a script, MIME).
+//! 2. `openstack/latest/user_data` (config drive, at most 64 KiB) when it is a
+//!    valid appliance document. Anything else there — cloud-init input
+//!    (`#cloud-config`, a script, MIME), other TOML, an invalid document — is
+//!    ignored with a journal line, and the metadata decides.
 //! 3. `openstack/latest/meta_data.json` (config drive): its public SSH keys and
 //!    hostname, put into a minimal configuration that makes the box reachable —
 //!    DHCP and SSH on the first NIC, keys for `admin`, everything else dropped.
@@ -46,6 +48,8 @@ const FILESYSTEMS: [&str; 2] = ["iso9660", "vfat"];
 /// The same bound the offline seeding tool puts on a configuration.
 const MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_METADATA_BYTES: u64 = 256 * 1024;
+/// Nova accepts at most 64 KiB of user data; anything larger is not from it.
+const MAX_USER_DATA_BYTES: u64 = 64 * 1024;
 /// More keys than any real instance carries; bounds what one medium can add.
 const MAX_KEYS: usize = 32;
 const MAX_KEY_BYTES: usize = 16 * 1024;
@@ -376,13 +380,29 @@ pub(crate) fn document_from(
     if source.kind == Kind::NoCloud {
         return Imported::Nothing(format!("{} holds no {APPLIANCE}", source.device));
     }
-    match read(USER_DATA, MAX_DOCUMENT_BYTES) {
-        Err(error) => return Imported::Refused(format!("{error:#}")),
-        Ok(Some(bytes)) => {
-            if let Some(text) = appliance_user_data(&bytes) {
-                return checked(text.to_string(), USER_DATA);
-            }
-        }
+    // user_data is shared with cloud-init and other tools: it is ours only
+    // when it is a complete, valid appliance document. Anything else is
+    // ignored (and said so), and the metadata route decides.
+    match read(USER_DATA, MAX_USER_DATA_BYTES) {
+        Err(error) => eprintln!("first-boot import: ignoring user_data: {error:#}"),
+        Ok(Some(bytes)) => match appliance_user_data(&bytes) {
+            None => eprintln!(
+                "first-boot import: ignoring {}: cloud-init input, not an appliance document",
+                origin(USER_DATA)
+            ),
+            Some(text) => match validate(text) {
+                Ok(()) => {
+                    return Imported::Document {
+                        text: text.to_string(),
+                        origin: origin(USER_DATA),
+                    };
+                }
+                Err(error) => eprintln!(
+                    "first-boot import: ignoring {}: not a valid appliance document: {error:#}",
+                    origin(USER_DATA)
+                ),
+            },
+        },
         Ok(None) => {}
     }
     match read(META_DATA, MAX_METADATA_BYTES) {
@@ -715,6 +735,26 @@ enable = true
             matches!(&imported, Imported::Document { origin, .. } if origin.ends_with("user_data")),
             "{imported:?}"
         );
+        for (name, other) in [
+            ("cloudconfig", "#cloud-config\n".to_string()),
+            ("othertoml", "[tool]\nsetting = 1\n".to_string()),
+            (
+                "badappliance",
+                format!("{REACHABLE}\n[services.unknown-thing]\n"),
+            ),
+            (
+                "oversized",
+                format!("{REACHABLE}\n# {}\n", "x".repeat(70 * 1024)),
+            ),
+        ] {
+            let scratch = medium(name, &[(USER_DATA, &other), (META_DATA, &metadata(""))]);
+            let imported =
+                document_from(&scratch.0, &source(Kind::ConfigDrive), || Some(nic()), "fw");
+            assert!(
+                matches!(&imported, Imported::Document { origin, .. } if origin.ends_with("meta_data.json")),
+                "{name}: {imported:?}"
+            );
+        }
         let scratch = medium(
             "cloudconfig",
             &[(USER_DATA, "#cloud-config\n"), (META_DATA, &metadata(""))],

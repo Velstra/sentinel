@@ -50,7 +50,7 @@ The factory image has no administrator, no address and no SSH key. On its first 
 | NoCloud seed | iso9660 or vfat, `cidata` | `/appliance.toml` |
 | OpenStack config drive | iso9660 or vfat, `config-2` | `/appliance.toml`; then `openstack/latest/user_data` if it is an appliance document; then the SSH keys and hostname in `openstack/latest/meta_data.json` |
 
-- **Whole configuration:** the document is checked like any received configuration (strict schema, capacity, the data plane's validator). If it is refused, the box starts from the factory default, and `journalctl -u sentinel-boot` says why. A refused document is never partly applied. On OpenStack, pass it as user data: `openstack server create --config-drive true --user-data appliance.toml ...`. User data that starts with `#` (`#cloud-config`, a script) or is MIME is cloud-init input and is ignored.
+- **Whole configuration:** the document is checked like any received configuration (strict schema, capacity, the data plane's validator). If it is refused, the box starts from the factory default, and `journalctl -u sentinel-boot` says why. A refused document is never partly applied. On OpenStack, pass it as user data: `openstack server create --config-drive true --user-data appliance.toml ...`. User data is used only if it is a valid appliance document of at most 64 KiB. Anything else, such as cloud-init input (`#cloud-config`, a script, MIME) or an invalid document, is ignored with a line in the journal, and `meta_data.json` decides.
 - **Metadata only:** `meta_data.json` alone gives a minimal configuration. `admin` gets the instance's public keys. The first NIC is bound to its MAC by `hw-id` and takes an address by DHCP. A `mgmt` zone admits only DHCP replies and SSH to the box. The hostname is the first label of the instance's hostname. Log in with the instance's key pair, then configure the rest.
 
 The medium is mounted read-only (no devices, set-id or exec). Files are size-limited and never read through a symlink. The result is saved crash-safe with mode 0640 root:wheel. More than one seed medium is ambiguous, so none is read. A later boot, with or without the medium, never changes a saved configuration.
@@ -62,7 +62,7 @@ mkfs.vfat -n CIDATA -C cidata.img 4096
 mcopy -i cidata.img my-appliance.toml ::/appliance.toml
 ```
 
-Serial-console setup of an unseeded box is not available yet.
+A box seeded offline (below) already has a configuration and never imports. An image builder can turn the import off with the NixOS option `services.velstra.importDatasource = false`. Serial-console setup of an unseeded box is not available yet.
 
 <a id="seeding-a-cloud-import"></a>
 

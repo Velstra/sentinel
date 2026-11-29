@@ -37,7 +37,7 @@ pub(crate) enum Seed {
 
 /// A document imported from a local seed medium may carry secrets (password
 /// hashes, VPN keys): the mode and group every saved configuration has.
-const IMPORT_MODE: u32 = 0o640;
+pub(crate) const IMPORT_MODE: u32 = 0o640;
 
 /// Whether `config` needs seeding: `None` when it already holds a document.
 fn needs_seed(config: &Path) -> Result<Option<Seed>> {
@@ -54,7 +54,12 @@ fn needs_seed(config: &Path) -> Result<Option<Seed>> {
 }
 
 /// Install `contents` as `config`, crash-safe.
-fn install_seed(config: &Path, contents: &[u8], mode: u32, group: Option<u32>) -> Result<()> {
+pub(crate) fn install_seed(
+    config: &Path,
+    contents: &[u8],
+    mode: u32,
+    group: Option<u32>,
+) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::AsRawFd;
     anyhow::ensure!(!contents.is_empty(), "refusing to seed an empty document");
@@ -119,17 +124,36 @@ pub(crate) fn run(factory: &Path, config: &Path, datasource: bool) -> Result<()>
     let Some(outcome) = needs_seed(config)? else {
         return Ok(());
     };
-    if datasource {
-        match crate::cloud_seed::import(&factory_hostname(factory)) {
+    let imported = datasource.then(|| crate::cloud_seed::import(&factory_hostname(factory)));
+    seed_from(factory, config, outcome, imported)
+}
+
+/// The seed once the medium has been read (`imported`, when it was asked).
+fn seed_from(
+    factory: &Path,
+    config: &Path,
+    outcome: Seed,
+    imported: Option<crate::cloud_seed::Imported>,
+) -> Result<()> {
+    if let Some(imported) = imported {
+        match imported {
             crate::cloud_seed::Imported::Document { text, origin } => {
-                install_seed(
+                // A failed write must not leave the box without a seed: the
+                // factory default (console access) is installed instead.
+                match install_seed(
                     config,
                     text.as_bytes(),
                     IMPORT_MODE,
                     crate::system::wheel_gid(),
-                )?;
-                eprintln!("imported the first-boot configuration from {origin}");
-                return Ok(());
+                ) {
+                    Ok(()) => {
+                        eprintln!("imported the first-boot configuration from {origin}");
+                        return Ok(());
+                    }
+                    Err(error) => eprintln!(
+                        "warning: the first-boot configuration from {origin} could not be saved ({error:#}); the box starts from the factory default"
+                    ),
+                }
             }
             crate::cloud_seed::Imported::Refused(why) => eprintln!(
                 "warning: the first-boot configuration on the seed medium was refused, so the box starts from the factory default: {why}"
@@ -263,6 +287,34 @@ mod tests {
                 .contains("imported")
         );
         assert!(install_seed(&config, b"", IMPORT_MODE, None).is_err());
+    }
+
+    #[test]
+    fn an_import_that_cannot_be_saved_falls_back_to_the_factory_default() {
+        use crate::cloud_seed::Imported;
+        let (_dir, factory, config) = scratch("importfail");
+        // An empty document is refused by the writer, like a full disk would be.
+        let failed = Imported::Document {
+            text: String::new(),
+            origin: "/dev/sr0:/appliance.toml".into(),
+        };
+        seed_from(&factory, &config, Seed::Seeded, Some(failed)).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), FACTORY);
+        assert!(leftovers(&config).is_empty(), "{:?}", leftovers(&config));
+        // And a refusal or an empty medium seeds the factory default too.
+        for imported in [Imported::Refused("x".into()), Imported::Nothing("y".into())] {
+            let (_dir, factory, config) = scratch("importnone");
+            seed_from(&factory, &config, Seed::Seeded, Some(imported)).unwrap();
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), FACTORY);
+        }
+        let (_dir, factory, config) = scratch("imported-ok");
+        let document = "[system]\nhostname = \"from-medium\"\n";
+        let imported = Imported::Document {
+            text: document.into(),
+            origin: "/dev/sr0:/appliance.toml".into(),
+        };
+        seed_from(&factory, &config, Seed::Seeded, Some(imported)).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), document);
     }
 
     #[test]
