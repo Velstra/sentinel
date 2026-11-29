@@ -10,7 +10,11 @@
   there" (list entries matched by name, address, server or public key), a
   marker with no secret behind it is refused with its path, and no commit is
   admitted while any secret reads as the marker — including one 1.0.0 already
-  saved: set that secret again before the next change (P0-5a).
+  saved. Such a box still boots and runs on it; the boot journal and console,
+  `sentinel config check` and the web console name the secret, and the next
+  commit must set it again (P0-5a). A secret 1.0.0 replaced with the marker
+  was a publicly known value: rotate it on the other side too (an SNMP
+  poller, a PPPoE or OpenConnect user).
 - **Accounts see no secrets.** Read-write accounts (local, RADIUS, TACACS+,
   LDAP) were shown every secret except the machine credential — other
   administrators' TOTP seeds and password hashes, VPN, AAA and routing keys —
@@ -21,7 +25,9 @@
   seed made with `generate` is returned once, in the response of the commit
   that made it (the console shows it with a "copy now" note; the CLI prints
   it), and never again — no later read shows it. It is no longer printed into
-  the API's journal.
+  the API's journal; a key generated through the 1.0.0 console or API is in
+  that journal (`journalctl -u sentinel-api`) and should be rotated. The TOML
+  editor's note now says secrets read as `__redacted__`.
 - **LDAP sign-in race.** Concurrent LDAP sign-ins shared one bind-password
   file, so a sign-in with a wrong password could bind with another sign-in's
   correct one. Each bind now has its own exclusive 0600 file (P0-5c).
