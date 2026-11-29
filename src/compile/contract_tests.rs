@@ -293,6 +293,39 @@ action = "drop"
     assert_eq!(typed[0]["action"].as_str(), Some("drop"), "{typed:?}");
 }
 
+/// Two denies on one key that differ only in scope: the data plane holds one
+/// entry, and keeping the first one's scope left the other's traffic to the
+/// zone default — under a default accept, IPv6 telnet passed although a rule
+/// said to reject it (audit 2026-11-27: a deny the compiler narrowed). A deny
+/// never loses scope to another deny: the one entry covers both.
+#[test]
+fn dp30_two_denies_on_one_key_keep_both_scopes() {
+    let a = Appliance::from_toml(&with(
+        r#"
+[[rule]]
+name = "no-telnet4"
+from = "wan"
+proto = "tcp"
+port = 23
+family = "ipv4"
+action = "drop"
+[[rule]]
+name = "no-telnet6"
+from = "wan"
+proto = "tcp"
+port = 23
+family = "ipv6"
+action = "reject"
+"#,
+    ))
+    .unwrap();
+    let cfg = emitted(&a);
+    let p23 = on_port(&cfg, "wan", 23);
+    assert_eq!(p23.len(), 1, "{p23:?}");
+    assert!(p23[0].get("family").is_none(), "both families: {p23:?}");
+    assert_eq!(p23[0]["action"].as_str(), Some("reject"), "{p23:?}");
+}
+
 // ---- DP-18: forwards and services carry only protocols with ports -----------
 
 #[test]
