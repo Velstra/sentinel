@@ -675,6 +675,42 @@
 
       nixosModules.sentinel =
         { pkgs, lib, ... }:
+        let
+          # The 1.0.1 privilege stopgap (audit 2026-11-27 §4.4). Every
+          # long-running sentinel-* daemon ran as root with all 41 capabilities
+          # and NoNewPrivs=0, and the units that set AmbientCapabilities= did so
+          # as root, which restricts nothing. They stay uid 0 for now — what they
+          # read (rendered configs, the agent's sockets, the journal) is
+          # root-private — but hold only the capabilities listed, cannot gain
+          # any, and see the rest of the machine read-only.
+          # checks.service-privileges reads the live processes and pins this.
+          sandbox = caps: {
+            CapabilityBoundingSet = lib.concatStringsSep " " caps;
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectKernelLogs = true;
+            ProtectControlGroups = true;
+            ProtectClock = true;
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            LockPersonality = true;
+            SystemCallArchitectures = "native";
+            RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+          };
+          # Sentinel's own daemons (and snmpd): no writable+executable memory,
+          # the service syscall set, no devices. They log to stdout; a private
+          # /dev must not cost a syslog(3) user its /dev/log.
+          sandboxStrict = caps: sandbox caps // {
+            MemoryDenyWriteExecute = true;
+            SystemCallFilter = [ "@system-service" ];
+            PrivateDevices = true;
+          };
+        in
         {
           # Retain the appliance's LTS kernel ABI across base upgrades. The
           # separate three-kernel verifier matrix does not change the image ABI.
@@ -1025,6 +1061,27 @@
               # beside them for session files, child processes and the
               # outbound peer and update requests the API makes.
               LimitNOFILE = 65536;
+              # The API applies configuration through its own children (the
+              # same `sentinel` a CLI commit runs: networkd, tc, wg, users,
+              # the data plane's HA guard, OTA staging onto the inactive
+              # slot), so it keeps root and what those need. A deny list, not
+              # least privilege: the capabilities no apply path uses are
+              # dropped and it cannot gain any. (Kept on purpose: LINUX_IMMUTABLE
+              # for EFI variables, MKNOD for device-mapper nodes.) It can still
+              # start units through systemd, so this bounds a bug, not an
+              # attacker; least privilege needs the privileged-helper split (1.1).
+              CapabilityBoundingSet = "~" + lib.concatStringsSep " " [
+                "CAP_SYS_MODULE" "CAP_SYS_RAWIO" "CAP_SYS_PTRACE" "CAP_SYS_BOOT"
+                "CAP_SYS_TIME" "CAP_SYS_PACCT"
+                "CAP_MAC_ADMIN" "CAP_MAC_OVERRIDE" "CAP_SYSLOG" "CAP_WAKE_ALARM"
+                "CAP_BLOCK_SUSPEND" "CAP_LEASE" "CAP_AUDIT_CONTROL" "CAP_AUDIT_READ"
+                "CAP_CHECKPOINT_RESTORE"
+              ];
+              NoNewPrivileges = true;
+              ProtectKernelModules = true;
+              LockPersonality = true;
+              RestrictRealtime = true;
+              SystemCallArchitectures = "native";
             };
           };
 
@@ -1079,7 +1136,8 @@
             wantedBy = [ "multi-user.target" ];
             after = [ "velstra.service" "sentinel-boot.service" ];
             startLimitIntervalSec = 0;
-            serviceConfig = {
+            # Reads the agent's status socket, alerts over curl/msmtp.
+            serviceConfig = sandboxStrict [ ] // {
               ExecStart = "${sentinel}/bin/sentinel ha watch";
               Restart = "always";
               RestartSec = "5s";
@@ -1122,7 +1180,9 @@
             wantedBy = [ "multi-user.target" ];
             after = [ "sentinel-boot.service" ];
             startLimitIntervalSec = 0;
-            serviceConfig = {
+            # Reads /sys/class/net and the running config, alerts over
+            # curl/msmtp; changes nothing.
+            serviceConfig = sandboxStrict [ ] // {
               ExecStart = "${sentinel}/bin/sentinel link-watch --config /var/lib/sentinel/appliance.toml";
               Restart = "always";
               RestartSec = "5s";
@@ -1167,7 +1227,10 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # UDP 161 is the one privilege it needs. /var stays writable for
+            # net-snmp's persistent state (engine boots).
+            serviceConfig = sandboxStrict [ "CAP_NET_BIND_SERVICE" ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.net-snmp}/bin/snmpd -f -Lo -C -c /run/sentinel/snmpd.conf";
               Restart = "on-failure";
@@ -1213,11 +1276,14 @@
               Restart = "on-failure";
               RestartSec = "10s";
               LogRateLimitIntervalSec = 0;
-              # Packet capture needs the capability, not the whole box.
-              AmbientCapabilities = [
-                "CAP_NET_RAW"
-                "CAP_NET_ADMIN"
-              ];
+            }
+            # Packet capture (AF_PACKET) and the interface settings Suricata
+            # makes for it need these two, not the whole box. As root an
+            # AmbientCapabilities= list restricted nothing; the bounding set
+            # does. No W^X or syscall filter: Suricata may JIT (Lua, Hyperscan).
+            // sandbox [ "CAP_NET_RAW" "CAP_NET_ADMIN" ] // {
+              ProtectSystem = "full";
+              RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];
             };
           };
 
@@ -1232,7 +1298,8 @@
               "sentinel-ids.service"
               "velstra.service"
             ];
-            serviceConfig = {
+            # Follows the journal, asks the agent's socket to block.
+            serviceConfig = sandboxStrict [ ] // {
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel ids-watch";
               Restart = "on-failure";
@@ -1256,10 +1323,12 @@
               "sentinel-boot.service"
             ];
             wants = [ "network-online.target" ];
-            serviceConfig = {
+            # lego answers the internet on :80: the privileged port and the
+            # certificate store under /var/lib/sentinel are all it needs.
+            serviceConfig = sandboxStrict [ "CAP_NET_BIND_SERVICE" ] // {
+              ProtectSystem = "full";
               Type = "oneshot";
               ExecStart = "${sentinel}/bin/sentinel acme-renew";
-              AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
             };
           };
           systemd.timers.sentinel-acme = {
@@ -1288,12 +1357,14 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # CAP_NET_RAW for AF_PACKET and SO_BINDTODEVICE; the relayed
+            # ports (9, 137, 138, ...) are privileged ones.
+            serviceConfig = sandboxStrict [ "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" ] // {
+              RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel broadcast-relay";
               Restart = "on-failure";
               RestartSec = "5s";
-              AmbientCapabilities = [ "CAP_NET_RAW" ];
             };
           };
 
@@ -1309,7 +1380,8 @@
               "sentinel-boot.service"
               "velstra.service"
             ];
-            serviceConfig = {
+            # The page's port is configurable, and may be a privileged one.
+            serviceConfig = sandboxStrict [ "CAP_NET_BIND_SERVICE" ] // {
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel portal";
               Restart = "on-failure";
@@ -1332,7 +1404,7 @@
               "sentinel-boot.service"
               "velstra.service"
             ];
-            serviceConfig = {
+            serviceConfig = sandboxStrict [ ] // {
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel port-map";
               Restart = "on-failure";
@@ -1350,7 +1422,9 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # Reads the journal and sends; its cursor lives under /var/lib.
+            serviceConfig = sandbox [ ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.rsyslog.override rsyslogFlags}/bin/rsyslogd -n -i NONE -f /run/sentinel/rsyslog.conf";
               Restart = "on-failure";
@@ -1374,7 +1448,10 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # avahi drops to its own user (and chroots) by itself, after
+            # handing it /run/avahi-daemon; it keeps only what that takes.
+            serviceConfig = sandbox [ "CAP_SETUID" "CAP_SETGID" "CAP_SYS_CHROOT" "CAP_CHOWN" ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.avahi}/sbin/avahi-daemon -f /run/sentinel/avahi/avahi-daemon.conf";
               Restart = "on-failure";
@@ -1399,7 +1476,9 @@
               pkgs.iproute2
               pkgs.util-linux
             ];
-            serviceConfig = {
+            # An HTTP client with a cache file under /run.
+            serviceConfig = sandbox [ ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.ddclient}/bin/ddclient -foreground -file /run/sentinel/ddclient/ddclient.conf -cache /run/sentinel/ddclient/ddclient.cache";
               Restart = "on-failure";
@@ -1417,7 +1496,11 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # dnsmasq drops to nobody itself, keeping NET_ADMIN + NET_RAW.
+            serviceConfig = sandbox [
+              "CAP_NET_ADMIN" "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" "CAP_SETUID" "CAP_SETGID"
+            ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.dnsmasq}/bin/dnsmasq --keep-in-foreground --conf-file=/run/sentinel/dhcp-relay/relay.conf";
               Restart = "on-failure";
@@ -1518,7 +1601,10 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            serviceConfig = sandbox [
+              "CAP_NET_ADMIN" "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" "CAP_SETUID" "CAP_SETGID"
+            ] // {
+              ProtectSystem = "full";
               Type = "exec";
               # A DHCPv6 *server* (unlike the relay) writes leases: point the lease
               # file at our runtime dir and stay root, else dnsmasq drops to `nobody`
@@ -1573,7 +1659,10 @@
             # Retry indefinitely: unbound binds the serving interface's v6 address,
             # which networkd may not have configured yet on a fresh commit/boot.
             unitConfig.StartLimitIntervalSec = 0;
-            serviceConfig = {
+            # The rendered config keeps unbound as root without a chroot, so
+            # the unit is its sandbox: port 53 and nothing else.
+            serviceConfig = sandbox [ "CAP_NET_BIND_SERVICE" ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.unbound}/bin/unbound -d -p -c /run/sentinel/nat64/unbound.conf";
               Restart = "on-failure";
@@ -1870,6 +1959,7 @@
       #   nix build .#checks.x86_64-linux.commit -L
       checks.${system} = {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
+        service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };
         observe-readonly = import ./nix/observe-readonly-test.nix { inherit pkgs self; };
         wren-static-reload = import ./nix/sentinel-wren-adapter-test.nix { inherit pkgs self; };
@@ -12841,6 +12931,13 @@
             browser.wait_until_succeeds(
                 "avahi-resolve -4 -n responder.local", timeout=120
             )
+            # ...and the reflector really is the one answering: it started and
+            # stayed up. A sandboxed avahi that cannot set up its runtime
+            # directory exits at once, in a loop, and resolution above still
+            # succeeded without it.
+            relay.succeed("journalctl -b -u sentinel-mdns.service | grep -q 'starting up'")
+            restarts = relay.succeed("systemctl show -P NRestarts sentinel-mdns.service").strip()
+            assert restarts == "0", f"the reflector restarted {restarts} times"
           '';
         };
 
