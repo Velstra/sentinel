@@ -55,6 +55,11 @@ pub(crate) enum Step {
         name: String,
         altname: String,
     },
+    /// Give an alternative name back (only when undoing a [`Step::DropAltname`]).
+    AddAltname {
+        name: String,
+        altname: String,
+    },
     Rename {
         from: String,
         to: String,
@@ -273,10 +278,52 @@ pub(crate) fn settle_udev() {
     }
 }
 
+/// The step that undoes `step`.
+fn inverse(step: &Step) -> Step {
+    match step {
+        Step::DropAltname { name, altname } => Step::AddAltname {
+            name: name.clone(),
+            altname: altname.clone(),
+        },
+        Step::AddAltname { name, altname } => Step::DropAltname {
+            name: name.clone(),
+            altname: altname.clone(),
+        },
+        Step::Rename { from, to } => Step::Rename {
+            from: to.clone(),
+            to: from.clone(),
+        },
+    }
+}
+
+/// Run `steps` in order. When one fails, undo the ones already done, newest
+/// first, so the box is left as it was found — never with a NIC parked under
+/// its MAC name or a bound name half-moved. Returns the failure, and any
+/// step of the undo that failed too.
+pub(crate) fn execute(
+    steps: &[Step],
+    mut run: impl FnMut(&Step) -> Result<()>,
+) -> std::result::Result<(), (anyhow::Error, Vec<anyhow::Error>)> {
+    for (done, step) in steps.iter().enumerate() {
+        if let Err(error) = run(step) {
+            let undo_failures = steps[..done]
+                .iter()
+                .rev()
+                .filter_map(|step| run(&inverse(step)).err())
+                .collect();
+            return Err((error, undo_failures));
+        }
+    }
+    Ok(())
+}
+
 fn run_step(step: &Step) -> Result<()> {
     let args: Vec<&str> = match step {
         Step::DropAltname { name, altname } => {
             vec!["link", "property", "del", "dev", name, "altname", altname]
+        }
+        Step::AddAltname { name, altname } => {
+            vec!["link", "property", "add", "dev", name, "altname", altname]
         }
         Step::Rename { from, to } => vec!["link", "set", "dev", from, "name", to],
     };
@@ -313,13 +360,22 @@ pub(crate) fn apply_at_boot(appliance: &Appliance) {
     for problem in &plan.problems {
         eprintln!("warning: hw-id: {problem}");
     }
-    for step in &plan.steps {
-        if let Err(error) = run_step(step) {
-            eprintln!("warning: hw-id: {error:#}; the remaining renames are skipped");
-            return;
+    match execute(&plan.steps, run_step) {
+        Ok(()) => {
+            for step in &plan.steps {
+                if let Step::Rename { from, to } = step {
+                    eprintln!("hw-id: renamed {from} to {to}");
+                }
+            }
         }
-        if let Step::Rename { from, to } = step {
-            eprintln!("hw-id: renamed {from} to {to}");
+        Err((error, undo)) if undo.is_empty() => eprintln!(
+            "warning: hw-id: {error:#}; every rename of this boot was undone, the NICs keep the names they had"
+        ),
+        Err((error, undo)) => {
+            eprintln!("warning: hw-id: {error:#}; undoing the renames failed too:");
+            for failure in undo {
+                eprintln!("warning: hw-id:   {failure:#}");
+            }
         }
     }
     if !plan.steps.is_empty() {
@@ -358,6 +414,10 @@ mod tests {
                 Step::DropAltname { name, altname } => {
                     let nic = nics.iter_mut().find(|n| &n.name == name).expect("holder");
                     nic.altnames.retain(|a| a != altname);
+                }
+                Step::AddAltname { name, altname } => {
+                    let nic = nics.iter_mut().find(|n| &n.name == name).expect("holder");
+                    nic.altnames.push(altname.clone());
                 }
                 Step::Rename { from, to } => {
                     assert!(
@@ -470,6 +530,48 @@ mod tests {
         assert_eq!(name_of(&after, A), "eth0");
         assert_eq!(after[1].name, "enp2s0");
         assert_eq!(after[2].name, "enp3s0");
+    }
+
+    #[test]
+    fn a_failed_rename_undoes_every_earlier_step() {
+        let mut holder = nic(1, "ens3", "52:54:00:5e:00:09");
+        holder.altnames = vec!["eth9".into()];
+        let nics = [
+            nic(2, "eth0", A),
+            nic(3, "eth1", B),
+            nic(4, "eth2", C),
+            nic(5, "eth3", D),
+            holder,
+        ];
+        let b = bind(&[("eth0", D), ("eth1", C), ("eth2", B), ("eth3", A)]);
+        let plan = plan(&b, &nics);
+        let mut with_altname = plan.steps.clone();
+        with_altname.insert(
+            0,
+            Step::DropAltname {
+                name: "ens3".into(),
+                altname: "eth9".into(),
+            },
+        );
+        // Fail at every possible step: the box always ends as it started.
+        for fail_at in 0..with_altname.len() {
+            let mut state = nics.to_vec();
+            let mut count = 0;
+            let result = execute(&with_altname, |step| {
+                count += 1;
+                if count == fail_at + 1 {
+                    anyhow::bail!("refused");
+                }
+                state = simulate(&state, std::slice::from_ref(step));
+                Ok(())
+            });
+            let (_, undo) = result.expect_err("the injected failure");
+            assert!(undo.is_empty());
+            let mut sorted = state.clone();
+            sorted.iter_mut().for_each(|n| n.altnames.sort());
+            assert_eq!(sorted, nics.to_vec(), "failing at step {fail_at}");
+        }
+        assert!(execute(&with_altname, |_| Ok(())).is_ok());
     }
 
     #[test]
