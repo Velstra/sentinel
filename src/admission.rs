@@ -97,6 +97,21 @@ pub(crate) fn check(previous: Option<&Appliance>, candidate: &Appliance) -> Resu
     // boots and pairs with it (boot does not use this gate), but no change is
     // accepted until it is rotated.
     candidate.refuse_weak_sync_secret()?;
+    // P0-5a backstop: the redaction marker is a reader's placeholder, never a
+    // secret. Every write door restores it first; one that reaches here came
+    // through a door that does not, was typed as a value, or was stored by
+    // 1.0.0's `PUT /config` — refused like the weak secret above, not
+    // grandfathered: admitted, it is a password everybody knows.
+    let markers = crate::redact::marker_paths(&serde_json::to_value(&candidate)?);
+    if !markers.is_empty() {
+        bail!(
+            "{} reads as the redaction marker {:?} — a placeholder for a secret that was \
+             not shown, not a value; set the real secret (or remove the setting) before \
+             committing",
+            markers.join(", "),
+            crate::redact::REDACTED
+        );
+    }
     Ok(())
 }
 
@@ -303,5 +318,24 @@ port = 23
             assert!(message.contains(crate::redact::REDACTED));
             assert!(message.contains("explicit destination"));
         }
+    }
+
+    /// P0-5a backstop: whatever door a document came through, a secret that
+    /// reads as the redaction marker is a reader's placeholder, never a value.
+    /// Stored, it would become a password everybody knows. Refused with the
+    /// place named, even when the previous configuration already held it (a
+    /// 1.0.0 write-back): no change is admitted until the secret is set.
+    #[test]
+    fn a_redaction_marker_is_never_admitted_as_a_secret() {
+        let marker = crate::redact::REDACTED;
+        let mut candidate = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        candidate.services.snmp.community = Some(marker.into());
+        let message = check(None, &candidate).unwrap_err().to_string();
+        assert!(message.contains("services.snmp.community"), "{message}");
+        assert!(check(Some(&candidate), &candidate).is_err());
+        // A non-secret field that happens to carry the word is not a secret.
+        let mut plain = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        plain.services.snmp.location = Some(marker.into());
+        check(None, &plain).unwrap();
     }
 }

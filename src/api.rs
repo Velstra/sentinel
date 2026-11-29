@@ -1752,15 +1752,53 @@ async fn get_config(State(state): State<Arc<ApiState>>) -> Result<Json<Value>, A
 /// disabled (off-box) — and persisted through the same save path as the CLI
 /// `save` ([`session::persist_appliance`]). A bad config is rejected (400) with
 /// the validation error before anything is applied or saved.
+///
+/// The body is usually what `GET /config` returned, edited — so every secret in
+/// it reads as [`REDACTED`]. The marker means "keep the secret that is there"
+/// ([`restore_withheld_json`]); stored verbatim it would have replaced every
+/// live secret with a word everybody knows (audit 2026-11-27, P0-5a).
 async fn put_config(
     State(state): State<Arc<ApiState>>,
     axum::Extension(caller): axum::Extension<Caller>,
     body: String,
 ) -> Result<Json<Value>, ApiError> {
-    let appliance = Appliance::from_json(&body).map_err(ApiError::bad_request)?;
-    tokio::task::spawn_blocking(move || management_replace(&state, &caller, appliance))
-        .await
-        .map_err(|error| ApiError::internal(anyhow!("configuration task: {error}")))?
+    tokio::task::spawn_blocking(move || {
+        // The secrets restored are the ones the transaction then replaces:
+        // read under the same lock `management_replace` takes (reentrant).
+        let _transaction = system::apply_lock().map_err(ApiError::internal)?;
+        let body = restore_withheld_json(&state, &body)?;
+        let appliance = Appliance::from_json(&body).map_err(ApiError::bad_request)?;
+        management_replace(&state, &caller, appliance)
+    })
+    .await
+    .map_err(|error| ApiError::internal(anyhow!("configuration task: {error}")))?
+}
+
+/// [`restore_withheld_secrets`] for a JSON document. A body without the marker
+/// is passed through untouched, byte for byte.
+fn restore_withheld_json(state: &ApiState, body: &str) -> Result<String, ApiError> {
+    if !body.contains(REDACTED) {
+        return Ok(body.to_string());
+    }
+    let mut candidate: Value =
+        serde_json::from_str(body).map_err(|e| ApiError::bad_request(e.into()))?;
+    let current = state.appliance().map_err(ApiError::internal)?;
+    let current = serde_json::to_value(&current).map_err(|e| ApiError::internal(e.into()))?;
+    refuse_unmatched_markers(redact::restore_redacted(&mut candidate, &current))?;
+    serde_json::to_string(&candidate).map_err(|e| ApiError::internal(e.into()))
+}
+
+/// A marker the restore could not match stands for no secret on this
+/// appliance; it is refused rather than stored as the value.
+fn refuse_unmatched_markers(unmatched: Vec<String>) -> Result<(), ApiError> {
+    if unmatched.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::bad_request(anyhow!(
+        "{} reads as the redaction marker {REDACTED:?}, but this appliance holds no secret \
+         there to keep (a new or renamed entry, or one that never had it); set the value itself",
+        unmatched.join(", ")
+    )))
 }
 
 /// Advisories are public operator guidance, not another configuration export.
@@ -2016,7 +2054,7 @@ fn apply_document(
     let _file = system::lock_config_at(&state.config_path.with_extension("transaction.lock"))
         .map_err(ApiError::internal)?;
     let previous = state.appliance().map_err(ApiError::internal)?;
-    let text = restore_withheld_credential(&request.toml, &previous)?;
+    let text = restore_withheld_secrets(&request.toml, &previous)?;
     let candidate = Appliance::from_toml(&text).map_err(ApiError::bad_request)?;
     if crate::ha::revision(&previous).map_err(ApiError::internal)? != request.expected_revision {
         return Err(ApiError::new(
@@ -2052,19 +2090,19 @@ fn apply_document(
         .map_err(ApiError::internal)
 }
 
-/// Put back the machine credential an account's copy of the document carried
-/// only as [`REDACTED`] (see [`get_config_document`]), before the document is
-/// parsed: the marker is no credential, and the witness credential's length
-/// rule would refuse it outright. A document without the marker is passed
-/// through untouched, byte for byte.
-fn restore_withheld_credential(text: &str, current: &Appliance) -> Result<String, ApiError> {
+/// Put back every secret a reader's copy of the document carried only as
+/// [`REDACTED`] (see [`get_config_document`]), before the document is parsed:
+/// the marker is no secret, and stored it would become one everybody knows. A
+/// marker with no secret behind it is refused. A document without the marker
+/// is passed through untouched, byte for byte.
+fn restore_withheld_secrets(text: &str, current: &Appliance) -> Result<String, ApiError> {
     if !text.contains(REDACTED) {
         return Ok(text.to_string());
     }
     let parsed: toml::Value = toml::from_str(text).map_err(|e| ApiError::bad_request(e.into()))?;
     let mut candidate = serde_json::to_value(parsed).map_err(|e| ApiError::internal(e.into()))?;
     let current = serde_json::to_value(current).map_err(|e| ApiError::internal(e.into()))?;
-    redact::restore_machine_credential(&mut candidate, &current);
+    refuse_unmatched_markers(redact::restore_redacted(&mut candidate, &current))?;
     let restored: toml::Value =
         serde_json::from_value(candidate).map_err(|e| ApiError::internal(e.into()))?;
     toml::to_string(&restored).map_err(|e| ApiError::internal(e.into()))
@@ -3526,6 +3564,8 @@ mod tests {
     // Dedicated failed-show disclosure regressions reuse this module's real
     // account/HTTPS fixtures rather than introducing a second auth setup.
     include!("api_show_disclosure_tests.rs");
+    // P0-5a/P0-5b: secrets survive every read-then-write door (audit 2026-11-27).
+    include!("api_secret_writeback_tests.rs");
 
     fn observer_context_fixture() -> crate::update_jobs::Snapshot {
         crate::update_jobs::Snapshot {
@@ -6208,7 +6248,7 @@ action="reject"
         }
         let current = Appliance::load(&st.config_path).unwrap();
         let restored =
-            Appliance::from_toml(&restore_withheld_credential(&edited, &current).unwrap()).unwrap();
+            Appliance::from_toml(&restore_withheld_secrets(&edited, &current).unwrap()).unwrap();
         assert_eq!(
             restored.system.config_sync.secret.as_deref(),
             Some(MACHINE_CREDENTIALS[0])
