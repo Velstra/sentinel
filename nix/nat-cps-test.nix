@@ -11,7 +11,7 @@
 # one of them completed, the firewall refusing nothing but repeated server RSTs
 # for flows a first RST already closed (each refusal logged and attributed),
 # and at most
-# 2 % needing a SYN retransmission (the links between test VMs drop packets
+# 10 % needing a SYN retransmission (the links between test VMs drop packets
 # on their own; the receipt measures every hop). That is
 # 4x the live collapse and well under what the routed path did on the same
 # hardware (14k/s). A cleanly closed binding holds its port for 120 s, so the
@@ -123,9 +123,11 @@ pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
+    ${import ./uplink-ready.nix { inherit pkgs; }}
     import json
     import os
     import re
+    import time
     from pathlib import Path
     from typing import Any
 
@@ -249,6 +251,7 @@ pkgs.testers.runNixOSTest {
     fw.wait_until_succeeds("ip -4 address show eth2 | grep -q 198.18.20.1/24", timeout=30)
     for interface in ["eth1", "eth2"]:
         fw.wait_until_succeeds("ip -details link show " + interface + " | grep -q prog/xdp", timeout=60)
+    uplink_ready.wait_uplink_addressed(fw, "eth1", "198.18.10.100")
     wan_index = int(fw.succeed("cat /sys/class/net/eth1/ifindex"))
     links = json.loads(fw.succeed("bpftool -j link show"))
     assert any(l.get("type") == "tcx" and l.get("ifindex") == wan_index
@@ -269,6 +272,10 @@ pkgs.testers.runNixOSTest {
     )
     client.wait_until_succeeds("test -s /tmp/held.ready", timeout=60)
 
+    # A client socket the probe has closed retransmits its FIN at most this
+    # many times (0 means the kernel's built-in 8).
+    orphan_retries = int(client.succeed("sysctl -n net.ipv4.tcp_orphan_retries").strip()) or 8
+    receipt["client_orphan_retries"] = orphan_retries
     receipt["server_listen"] = {
         "sysctl": backend.succeed("sysctl net.core.somaxconn net.ipv4.tcp_max_syn_backlog net.ipv4.tcp_syncookies").strip(),
         "sockets": backend.succeed("ss -ltn 'sport = :9200'").strip(),
@@ -294,13 +301,23 @@ pkgs.testers.runNixOSTest {
         ))
         after = egress_runtime()
         result["phase"] = phase
-        result["counters"] = delta(counters, stats())
         result["path"] = path_delta(path, path_counters())
         result["hop_loss"] = hop_loss(result["path"])
+        # Late repeated server RSTs are still refused after the probe returns,
+        # and the drop log trails the counters. Read both until the refusals
+        # the counters hold match the ones logged, so the two describe the
+        # same packets; then stop the RST capture, which then holds every
+        # RST behind a counted refusal.
+        for _ in range(40):
+            refused = refusals(cursor)
+            result["counters"] = delta(counters, stats())
+            if len(refused) == result["counters"].get("dropped_default", 0):
+                break
+            time.sleep(0.5)
+        result["refusals"] = refused
         result["dataplane_drops"] = {k: result["counters"][k] for k in DATAPLANE_DROPS if result["counters"].get(k)}
         result["nat_drops"] = {k: result["counters"][k] for k in NAT_DROPS if result["counters"].get(k)}
         backend.succeed("systemctl stop server-resets-" + phase)
-        result["refusals"] = refusals(cursor)
         result["server_resets"] = server_resets(capture)
         runs = after[1] - runtime[1]
         result["egress_runs"] = runs
@@ -337,9 +354,11 @@ pkgs.testers.runNixOSTest {
         assert result["wan_ports_shared_by_client_ports"] == 0, (name, result)
         # What the firewall owns. It forwards what it receives: received on
         # one NIC minus sent on the other is the few packets of sampling skew
-        # between the two counter reads (and the odd ARP), not a loss.
-        dropped = sum(result["dataplane_drops"].values())
-        assert abs(result["hop_loss"]["fw lan>wan"]) <= 4, (name, result["hop_loss"])
+        # between the two counter reads (and the odd ARP), not a loss, once
+        # the refusals below are taken off their direction.
+        egress = result["counters"].get("egress_dropped", 0)
+        dropped = sum(result["dataplane_drops"].values()) - egress
+        assert abs(result["hop_loss"]["fw lan>wan"] - egress) <= 4, (name, result["hop_loss"], egress)
         assert abs(result["hop_loss"]["fw wan>lan"] - dropped) <= 4, (name, result["hop_loss"], dropped)
         # The one refusal this load legitimately causes: when a client
         # retransmission reaches a server that has already closed, the server
@@ -348,7 +367,7 @@ pkgs.testers.runNixOSTest {
         # WAN default drop. Every refusal must be exactly that: logged, from
         # the server, TCP, dropped_default, to a WAN port that received more
         # server RSTs than refusals. Anything else is a real drop.
-        assert set(result["dataplane_drops"]) <= {"dropped_default"}, (name, result["dataplane_drops"])
+        assert set(result["dataplane_drops"]) <= {"dropped_default", "egress_dropped"}, (name, result["dataplane_drops"])
         assert len(result["refusals"]) == dropped, (name, "a refusal was not logged", result["refusals"], dropped)
         per_port: dict[int, int] = {}
         for source, proto, port, reason in result["refusals"]:
@@ -356,15 +375,31 @@ pkgs.testers.runNixOSTest {
             per_port[port] = per_port.get(port, 0) + 1
         for port, count in per_port.items():
             assert count < result["server_resets"].get(port, 0), (name, "not a repeated RST", port, count, result["server_resets"].get(port, 0))
+        # The same closure seen from the LAN: the server's first RST ended the
+        # binding, and when that RST is then lost on its way to the client,
+        # the client retransmits its FIN into a binding that is gone. DP-08
+        # refuses that rather than letting a non-opener allocate. Every egress
+        # drop must be exactly that refusal, and only a flow a server RST
+        # closed whose RST never reached the client can cause one, at most
+        # once per FIN retransmission the client's kernel makes for a closed
+        # socket. Such RSTs are among the flows the capture saw reset and
+        # among the packets lost on the fw>client link. The egress drop is
+        # not logged per flow, so it is bounded by those, not attributed.
+        assert egress == result["counters"].get("nat_opener_required", 0), (name, "an egress drop that is not a NAT opener refusal", result["counters"])
+        lost_resets = min(len(result["server_resets"]), max(result["hop_loss"]["fw>client"], 0))
+        assert egress <= orphan_retries * lost_resets, (name, "more opener refusals than lost server RSTs explain", egress, orphan_retries, lost_resets, result["server_resets"])
         assert result["nat_drops"] == {}, (name, result["nat_drops"])
         # A tripwire for the PERF-02 collapse, which left most new connections
-        # retransmitting their SYN (thousands per phase). The test network's
-        # links between VMs lose packets on their own under this open loop:
-        # over twelve phases on an idle builder up to 652 per hop, and up to
-        # 276 connections needed a retransmission while the firewall lost
-        # none. 2 % of the offered connections leaves room for that and still
-        # fails the collapse by an order of magnitude.
-        assert result["retransmit_shaped_connects"] <= result["offered"] // 50, (name, result["hop_loss"], result)
+        # retransmitting their SYN: 99.5 % of them never completed. The test
+        # network's links between VMs lose packets on their own under this
+        # open loop, and how many depends on the host: up to 276 connections
+        # per phase needed a retransmission on an idle builder (up to 652
+        # packets lost per hop), none on a quiet GitHub runner, and 758 on a
+        # loaded one (2014 lost on one hop), each time with the firewall
+        # forwarding everything it received. 10 % of the offered connections
+        # (2000) is 2.6 times the worst of those and still five times below
+        # "most"; the collapse itself also fails the completion asserts above.
+        assert result["retransmit_shaped_connects"] <= result["offered"] // 10, (name, result["hop_loss"], result)
         assert result["completed_rate"] >= 0.95 * ${toString rate}, (name, result)
     fw.succeed("systemctl is-active sentinel-boot.service velstra.service")
   '';

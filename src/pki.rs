@@ -12,7 +12,9 @@
 //! [`crate::wgkey`]). Generation shells out to the pinned `openssl` (via
 //! [`crate::system::openssl`], run privileged so a leaf can be signed with a
 //! 0600 CA key). It is **idempotent**: an existing CA/cert is never regenerated,
-//! so its serial and fingerprint are stable across commits and reboots.
+//! so its serial and fingerprint are stable across commits and reboots — unless
+//! it is damaged (see [`pair_damaged`]). Generation is staged beside the live
+//! files and published by rename, so a power cut never leaves a torn pair.
 //!
 //! Live ACME issuance needs external reachability (an HTTP-01 / DNS-01 challenge)
 //! and is deferred to hardware; here the account descriptor is rendered so the
@@ -61,6 +63,44 @@ pub fn leaf_paths(name: &str) -> (PathBuf, PathBuf) {
     (dir.join(CERT_CRT), dir.join(CERT_KEY))
 }
 
+/// Whether the key/certificate pair at `key`/`crt` is unusable as stored: a
+/// file missing, an empty key, or a certificate file without a whole PEM
+/// certificate. A power cut seconds after a non-atomic write left exactly
+/// such files (ext4 delayed allocation: the inode survives, the data does
+/// not), and an existence check then kept them for good. The key is judged by
+/// its size only: it is 0600 root and the caller may be an operator account,
+/// and a key that cannot be read here must never count as damaged, or every
+/// commit would replace the CA. Every writer now publishes atomically, so a
+/// non-empty key is a whole one.
+pub(crate) fn pair_damaged(key: &Path, crt: &Path) -> bool {
+    let key_present = std::fs::metadata(key).is_ok_and(|m| m.is_file() && m.len() > 0);
+    let crt_whole = std::fs::read_to_string(crt).is_ok_and(|body| {
+        body.find("-----BEGIN CERTIFICATE-----")
+            .is_some_and(|begin| body[begin..].contains("-----END CERTIFICATE-----"))
+    });
+    !(key_present && crt_whole)
+}
+
+/// The staging sibling `<file>.new` a pair is generated into before
+/// [`publish`] renames it over the live file.
+fn staged(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    path.with_file_name(name)
+}
+
+/// Publish a freshly generated pair: flush both staged files, rename the key
+/// and then the certificate into place, and flush the directory. A cut before
+/// the renames leaves the old (damaged) pair, between them a new key beside an
+/// old certificate; either is regenerated next time, never kept.
+fn publish(dir: &Path, key: &Path, crt: &Path) -> Result<()> {
+    let (new_key, new_crt) = (staged(key), staged(crt));
+    system::sync_paths(&[&new_key, &new_crt])?;
+    system::rename_over(&new_key, key)?;
+    system::rename_over(&new_crt, crt)?;
+    system::sync_paths(&[dir])
+}
+
 /// A path as `&str`, or a clear error for a non-UTF-8 path (never expected for
 /// our fixed store layout, but openssl args must be UTF-8).
 fn p(path: &Path) -> Result<&str> {
@@ -97,13 +137,13 @@ pub fn apply(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
 fn generate_ca(ca: &Ca) -> Result<()> {
     let dir = ca_dir(&ca.name);
     let crt = dir.join(CA_CRT);
-    if crt.exists() {
+    let key = dir.join(CA_KEY);
+    if !pair_damaged(&key, &crt) {
         // Never regenerate an existing CA — its serial/fingerprint stays stable.
         return Ok(());
     }
     system::ensure_dir_mode(&dir, "0700")?;
-    let key = dir.join(CA_KEY);
-    gen_key(&key, ca.key_type.as_deref())?;
+    gen_key(&staged(&key), ca.key_type.as_deref())?;
     let days = ca
         .validity_days
         .unwrap_or(DEFAULT_CA_VALIDITY_DAYS)
@@ -114,14 +154,14 @@ fn generate_ca(ca: &Ca) -> Result<()> {
         "-x509",
         "-new",
         "-key",
-        p(&key)?,
+        p(&staged(&key))?,
         "-sha256",
         "-days",
         &days,
         "-subj",
         &subj,
         "-out",
-        p(&crt)?,
+        p(&staged(&crt))?,
         "-addext",
         "basicConstraints=critical,CA:TRUE",
         "-addext",
@@ -137,7 +177,8 @@ fn generate_ca(ca: &Ca) -> Result<()> {
 fn generate_leaf(cert: &Certificate) -> Result<()> {
     let dir = cert_dir(&cert.name);
     let crt = dir.join(CERT_CRT);
-    if crt.exists() {
+    let key = dir.join(CERT_KEY);
+    if !pair_damaged(&key, &crt) {
         return Ok(());
     }
     let cadir = ca_dir(&cert.ca);
@@ -151,8 +192,7 @@ fn generate_leaf(cert: &Certificate) -> Result<()> {
         );
     }
     system::ensure_dir_mode(&dir, "0700")?;
-    let key = dir.join(CERT_KEY);
-    gen_key(&key, cert.key_type.as_deref())?;
+    gen_key(&staged(&key), cert.key_type.as_deref())?;
 
     let stage = Path::new(PKI_STAGE_DIR);
     system::ensure_dir(stage)?;
@@ -164,7 +204,7 @@ fn generate_leaf(cert: &Certificate) -> Result<()> {
         "req",
         "-new",
         "-key",
-        p(&key)?,
+        p(&staged(&key))?,
         "-sha256",
         "-subj",
         &subj,
@@ -176,6 +216,11 @@ fn generate_leaf(cert: &Certificate) -> Result<()> {
         .unwrap_or(DEFAULT_CERT_VALIDITY_DAYS)
         .to_string();
     let srl = cadir.join("ca.srl");
+    // An emptied serial file makes every later signing fail; -CAcreateserial
+    // starts a fresh random serial when it is absent.
+    if std::fs::metadata(&srl).is_ok_and(|m| m.len() == 0) {
+        system::remove_file(&srl)?;
+    }
     system::openssl(&[
         "x509",
         "-req",
@@ -192,7 +237,7 @@ fn generate_leaf(cert: &Certificate) -> Result<()> {
         "-days",
         &days,
         "-out",
-        p(&crt)?,
+        p(&staged(&crt))?,
         "-extfile",
         p(&ext)?,
     ])?;
@@ -227,12 +272,14 @@ fn gen_key(path: &Path, key_type: Option<&str>) -> Result<()> {
     }
 }
 
-/// Lock a freshly generated pair down: key 0600, cert 0644, and relax the
-/// containing directory to 0755 so the cert is statable for future idempotency
-/// checks (the key stays 0600, so it is never readable).
+/// Lock a freshly generated (staged) pair down — key 0600, cert 0644 — publish
+/// it atomically, and relax the containing directory to 0755 so the cert is
+/// statable for future idempotency checks (the key stays 0600, so it is never
+/// readable).
 fn finalize(dir: &Path, key: &Path, crt: &Path) -> Result<()> {
-    system::set_mode(key, "0600")?;
-    system::set_mode(crt, "0644")?;
+    system::set_mode(&staged(key), "0600")?;
+    system::set_mode(&staged(crt), "0644")?;
+    publish(dir, key, crt)?;
     system::set_mode(dir, "0755")?;
     Ok(())
 }
@@ -390,6 +437,63 @@ mod tests {
             body.contains("certificate vpn = vpn.example.com [DNS:www.example.com]"),
             "{body}"
         );
+    }
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+
+    fn pair(name: &str, key: Option<&str>, crt: Option<&str>) -> (Scratch, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sentinel-pki-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (k, c) = (dir.join("cert.key"), dir.join("cert.crt"));
+        if let Some(body) = key {
+            std::fs::write(&k, body).unwrap();
+        }
+        if let Some(body) = crt {
+            std::fs::write(&c, body).unwrap();
+        }
+        (Scratch(dir), k, c)
+    }
+
+    #[test]
+    fn a_whole_pair_is_kept() {
+        let (_d, k, c) = pair("whole", Some("key bytes"), Some(PEM));
+        assert!(!pair_damaged(&k, &c));
+    }
+
+    #[test]
+    fn a_pair_emptied_by_a_power_cut_is_damaged() {
+        for (name, key, crt) in [
+            ("empty-both", Some(""), Some("")),
+            ("empty-key", Some(""), Some(PEM)),
+            ("empty-crt", Some("key bytes"), Some("")),
+            (
+                "torn-crt",
+                Some("key bytes"),
+                Some("-----BEGIN CERTIFICATE-----\nMII"),
+            ),
+            ("garbage-crt", Some("key bytes"), Some("damaged")),
+            ("no-key", None, Some(PEM)),
+            ("no-crt", Some("key bytes"), None),
+        ] {
+            let (_d, k, c) = pair(name, key, crt);
+            assert!(pair_damaged(&k, &c), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_read_is_not_judged_damaged() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, k, c) = pair("unreadable", Some("key bytes"), Some(PEM));
+        std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!pair_damaged(&k, &c));
     }
 
     #[test]

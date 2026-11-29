@@ -154,6 +154,7 @@ in pkgs.testers.runNixOSTest {
   };
   testScript = ''
     import json, re
+    ${import ./uplink-ready.nix { inherit pkgs; }}
 
     def stats():
         text = dut.succeed("sentinel show firewall statistics")
@@ -167,6 +168,15 @@ in pkgs.testers.runNixOSTest {
     lan.wait_for_unit("systemd-networkd.service")
     wan.wait_for_unit("systemd-networkd.service")
     lan.wait_until_succeeds("ping -c1 -W1 198.18.20.1", timeout=60)
+    # Masquerade is in force only once the data plane holds the uplink's
+    # address. The agent brings eth1 up after its hooks are attached, networkd
+    # then configures 198.18.10.100, and the agent learns that address on its
+    # next host-inventory poll. Until then the uplink is unaddressed and every
+    # packet that needs translating is refused at egress: nothing leaks, and
+    # nothing is delivered either, so "translated" cases would fail for a
+    # reason that is not the property under test. Send only once the
+    # MASQUERADE entry holds the uplink address.
+    uplink_ready.wait_uplink_addressed(dut, "eth1", "198.18.10.100")
     wan.succeed("systemd-run --unit=leak-capture tcpdump -U -n -i eth1 -w /tmp/wan.pcap ip")
     wan.wait_until_succeeds("test -s /tmp/wan.pcap", timeout=10)
     before = stats()

@@ -275,8 +275,10 @@ fn obtain(cfg: &AcmeConfig, cert: &AcmeCert) -> Result<()> {
     }
     // `renew` on an existing certificate and `run` on a new one. lego treats the
     // wrong one as an error rather than doing the obvious thing, so the choice is
-    // made from what is on disk.
-    if out_crt.exists() {
+    // made from what is on disk. An emptied or torn certificate (a power cut
+    // during lego's write) counts as none: `renew` on it fails every day
+    // until the certificate it no longer holds has expired.
+    if !crate::pki::pair_damaged(&out_key, &out_crt) {
         args.push("renew".into());
         args.push("--days".into());
         args.push(RENEW_BEFORE_DAYS.to_string());
@@ -297,7 +299,7 @@ fn obtain(cfg: &AcmeConfig, cert: &AcmeCert) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    if !out_crt.exists() {
+    if crate::pki::pair_damaged(&out_key, &out_crt) {
         bail!(
             "lego reported success but wrote no certificate at {}",
             out_crt.display()

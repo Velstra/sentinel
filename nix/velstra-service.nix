@@ -86,10 +86,13 @@ in
       script = ''
         mkdir -p /run/sentinel /var/lib/sentinel
         # Seed the editable config from the factory default on first boot, so
-        # `configure` edits the real config (not an empty draft).
-        if [ ! -f /var/lib/sentinel/appliance.toml ]; then
-          cp ${cfg.appliance} /var/lib/sentinel/appliance.toml
-        fi
+        # `configure` edits the real config (not an empty draft). Atomic and
+        # flushed: a plain cp left a zero-length file after a power cut
+        # seconds into the first boot, and every later boot failed to parse
+        # it. An empty file (that interrupted seed) is seeded again.
+        ${cfg.sentinel}/bin/sentinel seed-factory \
+          --factory ${cfg.appliance} \
+          --config /var/lib/sentinel/appliance.toml
         # Set the hostname + write the agent config from the active config.
         ${cfg.sentinel}/bin/sentinel apply-boot \
           --config /var/lib/sentinel/appliance.toml \

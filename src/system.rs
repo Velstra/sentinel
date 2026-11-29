@@ -1286,9 +1286,15 @@ fn install_runtime_atomic(
         args.extend(["-g", group]);
     }
     args.extend([source, temporary]);
+    let directory = parent.to_str().context("non-UTF-8 directory")?;
     let result = (|| {
         sudo("install", &args)?;
-        sudo("mv", &["-fT", "--", temporary, destination])
+        // Flush before the rename and the directory after it, as the direct
+        // path does: an unflushed rename can survive a power cut that its
+        // data does not, leaving an empty file where the old one was.
+        sudo("sync", &["-f", temporary])?;
+        sudo("mv", &["-fT", "--", temporary, destination])?;
+        sudo("sync", &["-f", directory])
     })();
     if result.is_err() {
         let _ = sudo("rm", &["-f", "--", temporary]);
@@ -1497,16 +1503,29 @@ pub fn install_secret_file(path: &Path, contents: &str) -> Result<()> {
 /// Used for key material Sentinel receives rather than generates: an ACME
 /// certificate's private key arrives as bytes from lego, so it cannot be created
 /// in place inside an already-locked directory the way `pki` generates a leaf.
+///
+/// Atomic and flushed like every other installer here: `install` straight onto
+/// the destination replaced it with a new, unflushed file, and a power cut
+/// soon after (the daily ACME run re-installs its key) left it empty.
 pub fn install_private_file(path: &Path, contents: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        ensure_dir(parent)?;
-    }
-    let tmp = Path::new("/run/sentinel").join(".private.tmp");
-    stage_private(&tmp, contents)?;
-    let (Some(tmp_s), Some(dst_s)) = (tmp.to_str(), path.to_str()) else {
+    install_runtime_atomic(path, contents, "0600", None)
+}
+
+/// Flush files or directories to disk, privileged (the PKI store is root's).
+pub fn sync_paths(paths: &[&Path]) -> Result<()> {
+    let args = paths
+        .iter()
+        .map(|path| path.to_str().context("non-UTF-8 path"))
+        .collect::<Result<Vec<_>>>()?;
+    run_priv("sync", &args)
+}
+
+/// Rename `from` over `to` (siblings on one filesystem), privileged.
+pub fn rename_over(from: &Path, to: &Path) -> Result<()> {
+    let (Some(from), Some(to)) = (from.to_str(), to.to_str()) else {
         bail!("non-UTF-8 path");
     };
-    sudo("install", &["-m", "0600", tmp_s, dst_s])
+    run_priv("mv", &["-fT", "--", from, to])
 }
 
 /// Install a PPPoE credentials file (`chap-secrets`/`pap-secrets`) at a
