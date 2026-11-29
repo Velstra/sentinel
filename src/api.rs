@@ -2673,6 +2673,9 @@ async fn post_configure(
                 return Err(ApiError::bad_request(anyhow!("line {} refused: {error:#}", index + 1)));
             }
         }
+        // Asked before the commit consumes the candidate: a routing change that
+        // restarts wren is said in the console as it is on the CLI.
+        let routing = candidate.routing_restart_warning();
         let appliance = match candidate.commit() {
             Ok(value) => value,
             Err(error) => return Err(ApiError::bad_request(error)),
@@ -2681,7 +2684,8 @@ async fn post_configure(
         // can be admitted by the subsequent commit request.
         crate::admission::check_saved(&state.config_path, state.apply.enabled, &appliance)
             .map_err(ApiError::bad_request)?;
-        let warnings = configuration_advisories(&appliance);
+        let mut warnings = configuration_advisories(&appliance);
+        warnings.extend(routing);
         let mut response = if commit { management_replace(&state, &caller, appliance)?.0 } else { json!({}) };
         if commit && state.apply.enabled {
             // The session showed every rule the boot ran as before the way it is

@@ -601,6 +601,11 @@ fn commit_admitted(
     for w in appliance.warnings() {
         eprintln!("{} {w}", ui::yellow("warning:"));
     }
+    if let Some(before) = running_before.as_ref().or(saved_before.as_ref())
+        && let Some(w) = crate::wren::restart_warning(before, &appliance)
+    {
+        eprintln!("{} {w}", ui::yellow("warning:"));
+    }
     // Not a property of the configuration — a property of the box it is being
     // committed to — so it is said here rather than in `warnings()`, which is
     // pure. This is the moment the operator asked for a schedule to take
@@ -753,6 +758,11 @@ fn do_compare(session: &Session, rest: &[&str]) -> Result<()> {
         eprintln!("no differences");
     } else {
         print!("{diff}");
+        if matches!(rest, [] | ["running"])
+            && let Some(w) = session.routing_restart_warning()
+        {
+            eprintln!("{} {w}", ui::yellow("warning:"));
+        }
     }
     Ok(())
 }

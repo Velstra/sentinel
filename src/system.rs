@@ -292,7 +292,7 @@ pub(crate) fn compiled_dataplane_enabled(bytes: &[u8]) -> Result<bool> {
     Ok(!compiled.interface.is_empty())
 }
 
-fn static_routes_only_changed(previous: Option<&[u8]>, next: &[u8]) -> bool {
+pub(crate) fn static_routes_only_changed(previous: Option<&[u8]>, next: &[u8]) -> bool {
     let parse = |bytes: &[u8]| -> Option<toml::Value> {
         toml::from_str(std::str::from_utf8(bytes).ok()?).ok()
     };

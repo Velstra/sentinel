@@ -99,3 +99,10 @@ with what 1.0.0 compiled, through the boot path and, while still valid, through
 the strict path. All are byte-identical. The HA policy fingerprint, which a
 standby compares before it imports connection state, is computed from that
 document.
+
+## Routing: a warning before wren restarts
+
+Wren applies static-route changes on a reload. Any other routing change
+restarts it, which resets BGP/OSPF/BFD sessions and briefly withdraws their
+routes; on an HA pair the master also hands over. `compare` and `commit`, on
+the CLI and in the console, now print a warning when a change does this.

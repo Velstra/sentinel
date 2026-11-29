@@ -8954,6 +8954,19 @@ impl Session {
         Ok(crate::diff::unified(&old, &new))
     }
 
+    /// Whether committing the candidate would restart the routing daemon
+    /// rather than reload it ([`crate::wren::restart_warning`]), against what
+    /// is running (or, before the first commit since boot, what was saved).
+    /// `None` when the candidate does not materialize yet — `commit` says why.
+    pub(crate) fn routing_restart_warning(&self) -> Option<String> {
+        let candidate = self.materialize().ok()?;
+        let running = match self.current_snapshot().ok()? {
+            Some(text) => Appliance::from_toml(&text).ok()?,
+            None => Self::read_saved_at(&self.path).ok()??,
+        };
+        crate::wren::restart_warning(&running, &candidate)
+    }
+
     pub fn compare(&self) -> Result<String> {
         let baseline = if matches!(self.admission_baseline, AdmissionBaseline::Live) {
             Self::read_saved_at(&self.path)?
