@@ -189,6 +189,27 @@ let
       ];
     });
 
+  # Two packages carry glibc's name and version without being glibc's own
+  # outputs, so the glibc replacement alone left "2.42-103" in the image (12
+  # High/Critical scanner matches each): `getent` (unixtools' wrapper around
+  # glibc's getent, named getent-<libc name>) and the locale archive
+  # (glibc-locales, built by glibc's recipe from its source). Both are
+  # rebuilt from the backported glibc: the wrapper by nixpkgs' own unixtools
+  # recipe with glibc as libc, the archive with the same 2.42-113 patch (the
+  # branch delta does not touch localedata, so the archive's content is the
+  # same; its identity is not).
+  unixtools = pkgs.callPackages "${pkgs.path}/pkgs/top-level/unixtools.nix" {
+    pkgs = pkgs // { libc = glibc; };
+  };
+  getent = assert pkgs.getent.name == "getent-glibc-2.42-103"; unixtools.getent;
+  glibcLocales = assert lib.hasSuffix "-2.42-103" config.i18n.glibcLocales.name;
+    config.i18n.glibcLocales.overrideAttrs (old: {
+      version = "2.42-113";
+      patches = old.patches ++ [
+        ./security-patches/glibc-2.42-113-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758.patch
+      ];
+    });
+
   # gzip 1.15 contains the pin's two CVE patches (CVE-2026-41991/-41992, the
   # LZH decoder); the release makes the fix visible to version scanners.
   gzip = assert pkgs.gzip.version == "1.14";
@@ -275,12 +296,14 @@ in
       ++ replace pkgs.glib glib
       ++ replace pkgs.sudo sudo
       ++ replace pkgs.glibc glibc
+      ++ replace pkgs.getent getent
+      ++ replace config.i18n.glibcLocales glibcLocales
       ++ replace pkgs.gzip gzip
       ++ replace pkgs.krb5 krb5
       ++ replace pkgs.hostapd hostapd;
     system.build.securityBackports = {
       inherit libcap net-snmp libxcrypt suricata lego dnsproxy sqlite linux-pam iproute2 cyrus_sasl
-        glib sudo glibc gzip krb5 hostapd;
+        glib sudo glibc getent glibcLocales gzip krb5 hostapd;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;
