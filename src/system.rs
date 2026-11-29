@@ -2707,6 +2707,19 @@ pub fn bin(name: &str) -> String {
             return exe.to_string_lossy().into_owned();
         }
     }
+    if let Some(var) = bin_var(name)
+        && let Ok(path) = std::env::var(var)
+        && !path.is_empty()
+    {
+        return path;
+    }
+    name.to_string()
+}
+
+/// The environment variable that pins `name` to an absolute store path, set by
+/// the package's wrapper. `None` means a `$PATH` lookup — which, under systemd,
+/// does not include the system profile.
+pub(crate) fn bin_var(name: &str) -> Option<&'static str> {
     let var = match name {
         "hostname" => "SENTINEL_HOSTNAME_BIN",
         "ldapwhoami" => "SENTINEL_LDAPWHOAMI_BIN",
@@ -2770,15 +2783,15 @@ pub fn bin(name: &str) -> String {
         // data-partition encryption (LUKS2): format/open at install, unlock at boot
         "cryptsetup" => "SENTINEL_CRYPTSETUP_BIN",
         "systemd-ask-password" => "SENTINEL_ASK_PASSWORD_BIN",
-        _ => "",
+        // `haproxy -c` gates every reverse-proxy reload.
+        "haproxy" => "SENTINEL_HAPROXY_BIN",
+        "getent" => "SENTINEL_GETENT_BIN",
+        // the installer releases a target disk's holders with these
+        "dmsetup" => "SENTINEL_DMSETUP_BIN",
+        "swapoff" => "SENTINEL_SWAPOFF_BIN",
+        _ => return None,
     };
-    if !var.is_empty()
-        && let Ok(path) = std::env::var(var)
-        && !path.is_empty()
-    {
-        return path;
-    }
-    name.to_string()
+    Some(var)
 }
 
 /// Run a command that needs root: when already root (e.g. the boot service) run
@@ -2978,6 +2991,80 @@ mod tests {
     }
 
     use super::*;
+
+    /// Every tool the source resolves through [`bin`] is pinned by the wrapper.
+    /// An unpinned name falls back to `$PATH`, and a systemd unit's PATH has no
+    /// system profile: `haproxy -c` silently never ran under the API and boot
+    /// services, and `getent` lookups came back empty.
+    #[test]
+    fn every_tool_the_source_runs_is_pinned_by_the_wrapper() {
+        let source;
+        let pins = match option_env!("SENTINEL_TEST_TOOL_PINS") {
+            Some(pins) => pins,
+            None => {
+                source = std::fs::read_to_string(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("flake.nix"),
+                )
+                .expect("local Cargo tests require the repository's actual wrapper definitions");
+                &source
+            }
+        };
+        let pinned: std::collections::BTreeSet<_> = pins
+            .split_whitespace()
+            .filter(|word| word.starts_with("SENTINEL_") && word.ends_with("_BIN"))
+            .collect();
+        let mut names = std::collections::BTreeSet::new();
+        let mut pending = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // The resolver itself, and the helpers that hand a tool name
+                // to it: the privileged runners and the installer's `run`.
+                for call in [
+                    "bin(\"",
+                    "run_priv(\"",
+                    "escalated_output(\"",
+                    "sudo(\"",
+                    "run(\"",
+                    "run_stdin(\"",
+                ] {
+                    for (at, _) in text.match_indices(call) {
+                        let rest = &text[at + call.len()..];
+                        let Some(end) = rest.find('"') else { continue };
+                        let name = &rest[..end];
+                        let preceded = text[..at].chars().next_back();
+                        if !name.is_empty()
+                            && preceded.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+                        {
+                            names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(names.contains("haproxy") && names.len() > 40, "{names:?}");
+        let mut missing = Vec::new();
+        for name in &names {
+            // `sudo` is the setuid wrapper on the wrapper's PATH prefix, and
+            // `sentinel-self` resolves to this very binary.
+            if ["sudo", "sentinel-self"].contains(&name.as_str()) {
+                continue;
+            }
+            match bin_var(name) {
+                Some(var) if pinned.contains(var) => {}
+                other => missing.push(format!("{name} -> {other:?}")),
+            }
+        }
+        assert!(missing.is_empty(), "unpinned tools: {missing:?}");
+    }
 
     /// boothealth: removing the last zone binding stops a persisting agent;
     /// its pinned hooks are released then, and only when there are pins.

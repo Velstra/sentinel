@@ -336,6 +336,10 @@
             --set SENTINEL_FINDMNT_BIN    ${pkgs.util-linux}/bin/findmnt \
             --set SENTINEL_CRYPTSETUP_BIN ${pkgs.cryptsetup}/bin/cryptsetup \
             --set SENTINEL_ASK_PASSWORD_BIN ${pkgs.systemd}/bin/systemd-ask-password \
+            --set SENTINEL_HAPROXY_BIN    ${haproxyFor pkgs}/bin/haproxy \
+            --set SENTINEL_GETENT_BIN     ${pkgs.getent}/bin/getent \
+            --set SENTINEL_DMSETUP_BIN    ${pkgs.lvm2.bin}/bin/dmsetup \
+            --set SENTINEL_SWAPOFF_BIN    ${pkgs.util-linux}/bin/swapoff \
             --prefix PATH : /run/wrappers/bin
         '';
       };
