@@ -27,6 +27,17 @@ FILESYSTEM_SLACK_BYTES = 16*1024**2
 # Offline growth of a large disk writes new group metadata; give it room
 # without letting a stalled disk hold the boot forever.
 FILESYSTEM_TIMEOUT_SECONDS = 240
+# GPT geometry is in LOGICAL sectors, which sfdisk reports per disk; the
+# kernel's sysfs `size`/`start` are always in 512-byte units, whatever the disk.
+LOGICAL_SECTORS = (512, 4096)
+KERNEL_SECTOR = 512
+# The backup GPT: one header sector plus the 128 x 128-byte entry array.
+GPT_ENTRY_BYTES = 128*128
+
+
+def gpt_tail(sector):
+    """Bytes the backup GPT occupies at the end of the disk."""
+    return sector+-(-GPT_ENTRY_BYTES//sector)*sector
 
 
 def require(condition, message):
@@ -54,21 +65,22 @@ def partition_path(disk, index):
 def validate_table(raw, disk, disk_bytes):
     require(isinstance(raw, dict), 'missing GPT table')
     require(raw.get('label') == 'gpt' and raw.get('device') == disk, 'not the selected GPT disk')
-    require(raw.get('sectorsize') == 512, 'factory image requires512-byte sectors')
+    sector = raw.get('sectorsize')
+    require(type(sector) is int and sector in LOGICAL_SECTORS, 'unsupported GPT logical sector size')
     require(raw.get('unit') == 'sectors', 'unknown GPT geometry units')
     disk_bytes = number(disk_bytes)
-    require(disk_bytes > 1024**2 and disk_bytes % 512 == 0, 'invalid physical disk capacity')
+    require(disk_bytes > 1024**2 and disk_bytes % sector == 0, 'invalid physical disk capacity')
     parts = raw.get('partitions')
     require(isinstance(parts, list) and len(parts) == 6, 'not the six-partition appliance factory')
-    result = {'disk':disk, 'disk_bytes':disk_bytes, 'id':identifier(raw['id']), 'parts':[]}
+    result = {'disk':disk, 'disk_bytes':disk_bytes, 'sector':sector, 'id':identifier(raw['id']), 'parts':[]}
     previous_end = 1024**2
     seen = set()
     allowed = [{ESP}, {HASH}, {STORE}, {GENERIC,HASH}, {GENERIC,STORE}, {GENERIC}]
     for index, part in enumerate(parts, 1):
         require(isinstance(part, dict) and part.get('node') == partition_path(disk,index), 'noncontiguous/foreign partition number')
         start, size = number(part.get('start')), number(part.get('size'))
-        require(size > 0 and start*512 >= previous_end, 'empty or overlapping partition')
-        require((start+size)*512 <= disk_bytes-33*512, 'partition exceeds physical GPT capacity')
+        require(size > 0 and start*sector >= previous_end, 'empty or overlapping partition')
+        require((start+size)*sector <= disk_bytes-gpt_tail(sector), 'partition exceeds physical GPT capacity')
         kind, identity = identifier(part['type']), identifier(part['uuid'])
         require(kind in allowed[index-1], 'unexpected factory partition type')
         require(identity not in seen, 'duplicate partition identity')
@@ -78,14 +90,14 @@ def validate_table(raw, disk, disk_bytes):
         seen.add(identity)
         result['parts'].append({'start':start, 'size':size, 'type':kind, 'uuid':identity,
                                 'name':part['name'], 'attrs':part.get('attrs','')})
-        previous_end = (start+size)*512
+        previous_end = (start+size)*sector
     return result
 
 
 def definitions(layout):
     result = {}
     for index, part in enumerate(layout['parts'],1):
-        size = part['size']*512
+        size = part['size']*layout['sector']
         text = '[Partition]\nType='+part['type']+'\nSizeMinBytes='+str(size)+'\n'
         if index < 6:
             text += 'SizeMaxBytes='+str(size)+'\n'
@@ -97,25 +109,26 @@ def definitions(layout):
 
 def validate_plan(layout, plan):
     require(isinstance(plan,list) and len(plan) == 6, 'repart would add/remove an entry')
+    sector = layout['sector']
     for index,(part,row) in enumerate(zip(layout['parts'],plan)):
         require(isinstance(row,dict) and type(row.get('partno')) is int and row['partno'] == index, 'repart assignment is not table order')
         require(identifier(row['uuid']) == part['uuid'] and row.get('label') == part['name'], 'repart identity/label assignment changed')
-        require(number(row.get('offset')) == part['start']*512, 'repart would move a partition')
+        require(number(row.get('offset')) == part['start']*sector, 'repart would move a partition')
         old, new = number(row.get('old_size')), number(row.get('raw_size'))
-        require(old == part['size']*512 and new % 512 == 0, 'repart old geometry differs')
+        require(old == part['size']*sector and new % sector == 0, 'repart old geometry differs')
         if index < 5:
             require(row.get('activity') == 'unchanged' and new == old, 'repart would resize a protected A/B or ESP partition')
         else:
             require(row.get('activity') in ('unchanged','resize') and new >= old, 'repart would recreate/shrink data')
-            require(row['offset']+new <= layout['disk_bytes']-33*512, 'data exceeds device capacity')
+            require(row['offset']+new <= layout['disk_bytes']-gpt_tail(sector), 'data exceeds device capacity')
     return plan[5]['raw_size']
 
 
 def validate_after(before, raw_after, planned_data_bytes):
     after = validate_table(raw_after,before['disk'],before['disk_bytes'])
     expected = deepcopy(before)
-    require(planned_data_bytes % 512 == 0, 'unaligned final data size')
-    expected['parts'][5]['size'] = planned_data_bytes//512
+    require(planned_data_bytes % before['sector'] == 0, 'unaligned final data size')
+    expected['parts'][5]['size'] = planned_data_bytes//before['sector']
     require(after == expected, 'post-write geometry/UUID/type/attrs differ from the sole approved data-size change')
     return after
 
@@ -123,7 +136,7 @@ def validate_after(before, raw_after, planned_data_bytes):
 def validate_capacity(layout, data_bytes):
     # Do not report success while an old GPT usable-end silently hides almost
     # all of a larger disk. Allow only normal GPT/alignment tail overhead.
-    end = layout['parts'][5]['start']*512 + number(data_bytes)
+    end = layout['parts'][5]['start']*layout['sector'] + number(data_bytes)
     require(0 < layout['disk_bytes']-end < 2*1024**2,
             'repart plan leaves unused physical capacity; refusing an incomplete growth plan')
 
@@ -134,11 +147,12 @@ def capacity_already_covered(raw, layout):
     #4KiB even when no growth is possible, producing ENOSPC. A verified full
     # partition requires NO table operation. Both bounds matter: an enlarged
     # disk with an old GPT usable-end must still go through full-capacity planning.
+    sector = layout['sector']
     last = number(raw.get('lastlba'))
-    usable_end = (last+1)*512
+    usable_end = (last+1)*sector
     data = layout['parts'][5]
-    data_end = (data['start']+data['size'])*512
-    require(data_end <= usable_end <= layout['disk_bytes']-33*512,
+    data_end = (data['start']+data['size'])*sector
+    require(data_end <= usable_end <= layout['disk_bytes']-gpt_tail(sector),
             'GPT usable end does not contain the existing data partition')
     return usable_end-data_end < 4096 and layout['disk_bytes']-data_end < 2*1024**2
 
@@ -207,7 +221,7 @@ def physical_disk_identity(disk):
     kernel = Path('/sys/class/block')/Path(disk).name
     require(not (kernel/'partition').exists(), 'boot parent is itself a partition')
     require((kernel/'dev').read_text().strip() == f'{os.major(native.st_rdev)}:{os.minor(native.st_rdev)}', 'kernel/device identity differs')
-    size = int((kernel/'size').read_text().strip())*512
+    size = int((kernel/'size').read_text().strip())*KERNEL_SECTOR
     require(size > 0, 'empty boot disk')
     return disk, size, native.st_rdev
 
@@ -250,7 +264,7 @@ def read_superblock(device):
 
 
 def partition_bytes(device):
-    return int((Path('/sys/class/block')/Path(device).name/'size').read_text().strip())*512
+    return int((Path('/sys/class/block')/Path(device).name/'size').read_text().strip())*KERNEL_SECTOR
 
 
 def filesystem_growth(commands, data):
@@ -302,8 +316,12 @@ class Commands:
         require(len(out.stdout) <= 1024**2, 'oversized '+tool+' response')
         return out.stdout
 
-    def table(self, disk):
-        return json.loads(self.run('sfdisk','--json',disk))['partitiontable']
+    def table(self, disk, sector=None):
+        # A block device reports its own logical sector size. A regular file
+        # (the private planning copy) does not: say it, unless it is 512, so
+        # the 512-byte command lines stay exactly as they were.
+        size = ['--sector-size',str(sector)] if sector not in (None,512) else []
+        return json.loads(self.run('sfdisk',*size,'--json',disk))['partitiontable']
 
     def filesystem(self, device):
         text = self.run('blkid','-p','-o','export',device)
@@ -314,10 +332,11 @@ class Commands:
             result[key] = value
         return result
 
-    def repart(self, disk, directory, apply):
+    def repart(self, disk, directory, apply, sector=None):
+        size = ['--sector-size='+str(sector)] if sector not in (None,512) else []
         text = self.run('repart','--empty=refuse','--factory-reset=no','--discard=no',
                         '--offline=yes','--dry-run='+('no' if apply else 'yes'),
-                        '--json=short','--pretty=no','--definitions='+str(directory),disk)
+                        '--json=short','--pretty=no','--definitions='+str(directory),*size,disk)
         return json.loads(text)
 
     def plan(self, disk, directory, layout, device_identity):
@@ -341,12 +360,14 @@ class Commands:
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
                 and stat.S_IMODE(meta.st_mode) == 0o600 and meta.st_size == layout['disk_bytes'],
                 'planning destination is not the newly created private sparse file')
-        self.run('sfdisk','--lock=yes','--wipe=never','--wipe-partitions=never',
+        sector = layout['sector']
+        size = ['--sector-size',str(sector)] if sector != 512 else []
+        self.run('sfdisk',*size,'--lock=yes','--wipe=never','--wipe-partitions=never',
                  '--relocate','gpt-bak-std',shadow)
-        copied = rebind_shadow_table(self.table(str(shadow)),shadow,disk)
+        copied = rebind_shadow_table(self.table(str(shadow),sector),shadow,disk)
         require(validate_table(copied,disk,layout['disk_bytes']) == layout,
                 'private planning copy differs from the verified real GPT entries')
-        return self.repart(str(shadow),directory,False)
+        return self.repart(str(shadow),directory,False,sector)
 
 
 def run(args):
@@ -374,7 +395,7 @@ def run(args):
     if covered:
         # Preserve the valid installer geometry exactly; do not resize/shrink,
         # ignore a failed repart, or create a substitute plaintext filesystem.
-        current = before['parts'][5]['size']*512
+        current = before['parts'][5]['size']*before['sector']
         report = {'status':'unchanged','disk':disk,'data':data,'old_bytes':current,'planned_bytes':current,
                   'writes':False,'protected_partitions_unchanged':True,
                   'planning':'existing data already covers verified GPT usable capacity within normal tail overhead'}
@@ -388,7 +409,7 @@ def run(args):
         plan = commands.plan(disk,directory,before,identity)
         wanted = validate_plan(before,plan)
         validate_capacity(before,wanted)
-        changed = wanted != before['parts'][5]['size']*512
+        changed = wanted != before['parts'][5]['size']*before['sector']
         if args.apply and changed:
             # Re-read all geometry, kernel identity and mount state immediately
             # before the only mutating command. No label-based target discovery.
@@ -399,11 +420,11 @@ def run(args):
             require(validate_plan(before,applied) == wanted, 'committed plan differs from approved dry-run')
             commands.run('udevadm','settle','--timeout=20')
             validate_after(before,commands.table(disk),wanted)
-            kernel_size = int((Path('/sys/class/block')/Path(data).name/'size').read_text().strip())*512
+            kernel_size = partition_bytes(data)
             require(kernel_size == wanted, 'kernel did not accept the data-partition growth')
             require(identifier(commands.filesystem(data)['UUID']) == filesystem_id, 'data filesystem identity changed')
     report = {'status':'partition-grown' if args.apply and changed else 'unchanged' if not changed else 'dry-run',
-              'disk':disk,'data':data,'old_bytes':before['parts'][5]['size']*512,'planned_bytes':wanted,
+              'disk':disk,'data':data,'old_bytes':before['parts'][5]['size']*before['sector'],'planned_bytes':wanted,
               'writes':bool(args.apply and changed),'protected_partitions_unchanged':True,
               'planning':'verified header-only private sparse copy; no source GPT write before approval'}
     return report | (filesystem_growth(commands,data) if args.apply else {'filesystem_growth':'not-applied'})
