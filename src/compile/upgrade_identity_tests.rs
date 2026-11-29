@@ -15,6 +15,14 @@
 //!   this version refuses included (audit 2026-11-27, P0-2);
 //! * **a configuration that is still valid** compiles byte-identically.
 //!
+//! One deliberate difference: 1.0.1 leases witness-mode HA for 1000 ms with a
+//! 250 ms exchange (1.0.0: 250/80), which moves the data-plane guard's
+//! `role_fresh_ms`. That field is not part of the HA policy fingerprint (fabric
+//! hashes the guard's cluster, interfaces and WireGuard fields only), so it does
+//! not cool an upgrade. A witness-mode configuration that leaves the timing at
+//! its default must compile byte-identically once pinned to 1.0.0's 250/80, and
+//! nothing else may differ.
+//!
 //! Regenerate the fixture only from a 1.0.0 tree:
 //! `SENTINEL_RECORD_CORPUS=<candidates.json>:<out.json> cargo test --bin sentinel upgrade_identity`.
 
@@ -40,12 +48,46 @@ fn sha256(text: &str) -> String {
 
 /// What the boot path compiles `toml` to, or why it does not load.
 fn booted(toml: &str) -> Result<String, String> {
+    booted_with(toml, false)
+}
+
+fn booted_with(toml: &str, pin: bool) -> Result<String, String> {
     let path = std::path::Path::new("appliance.toml");
-    let appliance = Appliance::saved_lenient(path, toml).map_err(|e| format!("{e:#}"))?;
-    compile_with(&appliance, Schedules::All)
+    let mut appliance = Appliance::saved_lenient(path, toml).map_err(|e| format!("{e:#}"))?;
+    if pin {
+        pin_1_0_0_witness_timing(&mut appliance);
+    }
+    digest(&appliance)
+}
+
+fn digest(appliance: &Appliance) -> Result<String, String> {
+    compile_with(appliance, Schedules::All)
         .to_toml()
         .map(|t| sha256(&t))
         .map_err(|e| format!("{e:#}"))
+}
+
+/// 1.0.0's witness-mode defaults written out, where the configuration leaves
+/// them unset. Returns whether anything was pinned.
+fn pin_1_0_0_witness_timing(appliance: &mut Appliance) -> bool {
+    match appliance.system.ha.as_mut() {
+        Some(ha)
+            if ha.mode == crate::config::HaMode::Witness
+                && (ha.lease_ms.is_none() || ha.io_timeout_ms.is_none()) =>
+        {
+            ha.lease_ms.get_or_insert(250);
+            ha.io_timeout_ms.get_or_insert(80);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A difference is the deliberate witness-timing one when the configuration
+/// left that timing unset and pinning 1.0.0's values restores the digest.
+fn only_witness_timing(appliance: &Appliance, want: &str) -> bool {
+    let mut pinned = appliance.clone();
+    pin_1_0_0_witness_timing(&mut pinned) && digest(&pinned).as_deref() == Ok(want)
 }
 
 #[test]
@@ -73,10 +115,14 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
     assert!(corpus.len() > 100, "the corpus shrank to {}", corpus.len());
     let mut problems = Vec::new();
     let mut refused = Vec::new();
+    let mut timing = Vec::new();
     for entry in &corpus {
         let want = entry.compiled.as_deref().unwrap();
         match booted(&entry.toml) {
             Ok(got) if got == want => {}
+            Ok(_) if booted_with(&entry.toml, true).as_deref() == Ok(want) => {
+                timing.push(entry.source.clone())
+            }
             Ok(_) => problems.push(format!(
                 "{}: the boot compiles it differently",
                 entry.source
@@ -86,7 +132,7 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
         match Appliance::from_toml(&entry.toml) {
             Ok(strict) => {
                 let got = sha256(&compile_with(&strict, Schedules::All).to_toml().unwrap());
-                if got != want {
+                if got != want && !only_witness_timing(&strict, want) {
                     problems.push(format!(
                         "{}: still valid, compiles differently",
                         entry.source
@@ -101,6 +147,11 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
         corpus.len(),
         refused.len(),
         refused.join("\n")
+    );
+    eprintln!(
+        "{} differ only by the 1.0.1 witness lease defaults:\n{}",
+        timing.len(),
+        timing.join("\n")
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
