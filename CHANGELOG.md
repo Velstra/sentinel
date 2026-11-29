@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do before upgrading.
+
 ### Security
 
 - **Firewall: `to <zone>` fails closed** (audit 2026-11-27, P0-2). An accept that
@@ -40,72 +42,6 @@
 - **Reverse proxy.** `haproxy -c` never ran under the API or the boot service
   (the binary was not pinned), so a reload went ahead unchecked. It is pinned,
   and a validator that cannot run now refuses the reload.
-
-### Fixed
-
-- Management-transaction recovery no longer starts a unit every second
-  (86,400 a day): the transaction journal activates it. Only giving up ends a
-  watch over a waiting transaction; a watcher that dies or ends while one
-  waits is started again.
-- `lookup` PTR answers and the installer's release of swap and device-mapper
-  holders no longer depend on the caller's `PATH`.
-- Saving a configuration into a directory you own as a non-root user no longer
-  fails when you are not in `wheel` (or in a rootless sandbox).
-
-### Changed
-
-- The appliance kernel is Linux 6.18 (6.18.65), the other longterm series
-  (kernel.org end of life Dec 2028, like 6.12); 1.0.0 shipped 6.12.118. Against
-  the kernel CNA's records 6.18.65 has 92 open CVEs that reach the shipped
-  configuration, 6.12.119 has 133, and Grype's version matching drops from 543
-  kernel matches to 268. `checks.ebpf-verifier-6-18` now verifies the image's
-  own kernel; `checks.ebpf-verifier-6-12` keeps the data plane loading on
-  nixpkgs' 6.12 for hosts that still run it. The security floor requires
-  linux >= 6.18.65.
-- The kernel leaves out subsystems the appliance never uses and whose code
-  carried open High/Critical CVEs: the NFS server, ksmbd, the SMB client, F2FS,
-  Bluetooth, KVM, I3C, InfiniBand and the Intel Xe GPU driver.
-  `checks.image-security-floor` holds the generated configuration to
-  `nix/kernel-config.json`, which also lists what must stay (9p for the test
-  VMs, nftables, cfg80211, mt76, md, KVM guest support, BPF, the Intel IOMMU).
-- Linux 6.6 is no longer a verified kernel: `checks.ebpf-verifier-6-6` is
-  removed. The release's required checks name 6.18 (the appliance kernel)
-  and 6.12 from one list, `VERIFIED_KERNELS` in
-  `scripts/community_release.py`, and a test holds the public CI kernel
-  matrix to the same list.
-- The release CVE gate's kernel baseline is the per-CVE CNA triage of
-  6.18.65 (`scripts/cve-waivers.json`): of the 93 High/Critical kernel matches
-  on the 1.0.1 image, 44 are fixed on 6.18.y, 31 affect 6.18 with no 6.18.y
-  fix yet (CVE-2026-74533 among them, in Bluetooth, which the kernel no longer
-  builds) and 18 have no kernel.org CNA record. It needs the owner's review
-  before a release.
-- The data plane is fabric 2e515a8: the agent verifies its eBPF programs on
-  several threads at start-up, which shortens every agent (re)start. On 6.18
-  the verifier does more work for the same object than on 6.12, and a serial
-  load made HA pairing and the IPsec restart checks run past their limits.
-
-### Fixed
-
-- **`hw-id` renames at boot.** A NIC bound by `hw-id` now takes its
-  configured name on every boot, on Q35/UEFI clouds with predictable names
-  and where the binding swaps names. Before, nothing was renamed: the boot
-  failed health and was retried until the image's tries were spent, or, with
-  kernel `eth*` names, came up healthy with the addresses on the wrong cards
-  (audit 2026-11-27 P0-1). Two interfaces with the same `hw-id` are refused.
-- **No pointless reboots for a missing NIC.** A boot that fails health only
-  because a configured NIC is absent is no longer retried when there is no
-  other blessed image to fall back to.
-
-### Added
-
-- **First-boot import from a local config drive.** An unseeded box reads
-  `appliance.toml` from a NoCloud seed (`cidata`), or an appliance document,
-  the SSH keys and the hostname from an OpenStack config drive (`config-2`),
-  and becomes reachable over SSH (audit 2026-11-27 §2.3). No metadata service
-  is contacted, and a saved configuration is never replaced.
-
-### Security (audit 2026-11-27, API stream)
-
 - **Secrets survive a read-then-write.** `GET /api/v1/config` returns every
   secret as `__redacted__`; `PUT /api/v1/config` stored that word as the new
   secret. Every write door now reads the marker as "keep the secret that is
@@ -138,12 +74,105 @@
   upstream, a BGP/HA peer or the box itself. Hosts the configuration names are
   never blocked automatically, and at most 30 new blocks are taken a minute.
   Blocking remains opt-in (§4.4).
+- **Installer.** The wizard saved the configuration it seeds with a plain
+  write, world-readable (0644) with the administrator's password hash, and a
+  power cut could leave it empty. It is now written crash-safe, 0640
+  root:wheel, and read back.
+- **Image backports everywhere.** The UKI's initrd and the installer ISO carry
+  the system's backports and kernel: 1.0.0's initrd still ran glibc 2.42-103
+  and krb5 1.22.2, and its ISO Linux 6.18.63 with 15 packages below the
+  security floor. `checks.initrd-security-floor`, `checks.iso-security-floor`
+  and `checks.iso-boot` (boots the shipped ISO file) hold them to it.
+  `getent` and the locale archive are rebuilt from glibc 2.42-113, and the
+  signed disk image references nothing outside itself.
+- **Release CVE gate.** A patch is credited only to the store paths built with
+  it (1.0.0 credited glibc 2.42-113's to `glibc-locales-2.42-103`); a
+  High/Critical match without a fix blocks until a reviewed waiver records
+  the decision (28 are proposed for 1.0.1, unreviewed); the gate fetches and
+  verifies vulnix's NVD feeds itself, and a vulnix exit 2 without output is a
+  failure, not "no findings".
 
 ### Fixed
 
+- Management-transaction recovery no longer starts a unit every second
+  (86,400 a day): the transaction journal activates it. Only giving up ends a
+  watch over a waiting transaction; a watcher that dies or ends while one
+  waits is started again.
+- `lookup` PTR answers and the installer's release of swap and device-mapper
+  holders no longer depend on the caller's `PATH`.
+- Saving a configuration into a directory you own as a non-root user no longer
+  fails when you are not in `wheel` (or in a rootless sandbox).
+- **`hw-id` renames at boot.** A NIC bound by `hw-id` now takes its
+  configured name on every boot, on Q35/UEFI clouds with predictable names
+  and where the binding swaps names. Before, nothing was renamed: the boot
+  failed health and was retried until the image's tries were spent, or, with
+  kernel `eth*` names, came up healthy with the addresses on the wrong cards
+  (audit 2026-11-27 P0-1). Two interfaces with the same `hw-id` are refused.
+- **No pointless reboots for a missing NIC.** A boot that fails health only
+  because a configured NIC is absent is no longer retried when there is no
+  other blessed image to fall back to.
 - Feed and domain groups are fetched before the configuration lock is taken,
   not while holding it: a slow publisher or name server no longer stalls every
   other configuration transaction (§5.5).
+- The web console's dashboard shows the saved rules a boot ran as the
+  previous version enforced them (`boot_warnings` of `GET /api/v1/status`),
+  above the collapsible diagnostics; a commit that fixes them clears it.
+- `seed-image` and the state partition's growth read the GPT in the disk's
+  logical sector size; a 4Kn disk was misread as having no GPT.
+- The release build's watched child closes its pipes, and a child that has
+  exited counts as ended even while it is a zombie (as PID 1 in a sandbox,
+  nothing reaps it).
+
+### Changed
+
+- The appliance kernel is Linux 6.18 (6.18.65), the other longterm series
+  (kernel.org end of life Dec 2028, like 6.12); 1.0.0 shipped 6.12.118. Against
+  the kernel CNA's records 6.18.65 has 92 open CVEs that reach the shipped
+  configuration, 6.12.119 has 133, and Grype's version matching drops from 543
+  kernel matches to 268. `checks.ebpf-verifier-6-18` now verifies the image's
+  own kernel; `checks.ebpf-verifier-6-12` keeps the data plane loading on
+  nixpkgs' 6.12 for hosts that still run it. The security floor requires
+  linux >= 6.18.65.
+- The kernel leaves out subsystems the appliance never uses and whose code
+  carried open High/Critical CVEs: the NFS server, ksmbd, the SMB client, F2FS,
+  Bluetooth, KVM, I3C, InfiniBand and the Intel Xe GPU driver.
+  `checks.image-security-floor` holds the generated configuration to
+  `nix/kernel-config.json`, which also lists what must stay (9p for the test
+  VMs, nftables, cfg80211, mt76, md, KVM guest support, BPF, the Intel IOMMU).
+- Linux 6.6 is no longer a verified kernel: `checks.ebpf-verifier-6-6` is
+  removed. The release's required checks name 6.18 (the appliance kernel)
+  and 6.12 from one list, `VERIFIED_KERNELS` in
+  `scripts/community_release.py`, and a test holds the public CI kernel
+  matrix to the same list.
+- The release CVE gate's kernel baseline is the per-CVE CNA triage of
+  6.18.65 (`scripts/cve-waivers.json`): of the 97 High/Critical kernel matches
+  on the 1.0.1 image, 44 are fixed on 6.18.y, 34 affect 6.18 with no 6.18.y
+  fix yet (CVE-2026-74533 among them, in Bluetooth, and CVE-2026-99472 in KVM
+  and CVE-2026-99792 in ksmbd, which the kernel no longer builds) and 19 have
+  no kernel.org CNA record. It needs the owner's review
+  before a release.
+- The data plane is fabric 2e515a8: the agent verifies its eBPF programs on
+  several threads at start-up, which shortens every agent (re)start. On 6.18
+  the verifier does more work for the same object than on 6.12, and a serial
+  load made HA pairing and the IPsec restart checks run past their limits.
+- 25 regression tests that no check imported (commit-confirm, confirm-crash,
+  NAT expiry, HA rejoin, fragment handoff, management ingress and others) run
+  as flake checks again, their stale fixtures repaired, and
+  `checks.test-registry` refuses a `nix/*-test.nix` or test suite that no
+  check reaches.
+- The CLA workflow runs only when the repository variable `CLA_ENFORCED` is
+  set; it failed at set-up on every pull request.
+- The HA handbook says which HA channels are encrypted (configuration sync)
+  and which are only authenticated (state sync, witness), and that a commit
+  that changes the data plane briefly stops traffic.
+
+### Added
+
+- **First-boot import from a local config drive.** An unseeded box reads
+  `appliance.toml` from a NoCloud seed (`cidata`), or an appliance document,
+  the SSH keys and the hostname from an OpenStack config drive (`config-2`),
+  and becomes reachable over SSH (audit 2026-11-27 §2.3). No metadata service
+  is contacted, and a saved configuration is never replaced.
 
 ## [1.0.0]
 
