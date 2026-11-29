@@ -78,6 +78,25 @@ price of not following a faulty "synchronised" peer.
 
 </details>
 
+## The HA link is authenticated, not encrypted
+
+A pair talks over three channels. Only configuration sync is encrypted:
+
+| Channel | Transport | Authenticated | Encrypted |
+| --- | --- | --- | --- |
+| Configuration sync (`PUT /api/v1/config-sync`) | HTTPS to the peer's API | yes: the HA secret and the peer's certificate, pinned at pairing | **yes** (TLS) |
+| Connection state sync (VCS2, TCP 5429 by default) | TCP | yes: mutual challenge, then an HMAC-SHA256 tag and a sequence number on every frame | **no** |
+| Witness and lease exchange | TCP | yes: mutual challenge, then an HMAC-SHA256 tag on every message | **no** |
+
+The state sync carries flow tuples, NAT bindings, SYN-proxy sequence state and
+WireGuard peer endpoints in the clear. Anybody on the path can read them,
+although they cannot forge, replay or reorder a frame. Run the state sync and
+the witness exchange **only over a dedicated cable or VLAN between the members
+and the witness, or inside a tunnel such as WireGuard.** Never run them across
+a shared or untrusted network. Always generate the secret with
+`sentinel ha secret generate` ([The HA secret](#the-ha-secret)); both
+unencrypted channels derive their keys from it.
+
 ## Pair without a witness
 
 ```sh
@@ -494,6 +513,19 @@ A commit on the owner that changes the firewall policy:
 | Starts a new authority term: the witness grants the owner a new term for the new policy and the owner re-announces its VIPs (gratuitous ARP and neighbour advertisements). Expected; ownership does not move. | — |
 | Closes the member's configuration gate for the data-plane transaction. Every attached link drops traffic, the HA sync link included: a few packets and about one witness renewal. The owner keeps its lease. | about 20–30 ms for up to 4,500 changed rule entries in our tests |
 | Leaves the pair without failover until the standby has the new policy and the owner's state for the new term. | about 1–3 s in our tests |
+
+**Every commit that changes the data plane briefly stops traffic, on each
+member that applies it** (the standby when the change replicates to it). The
+configuration gate drops packets before any link-layer handling, so the drop
+includes ARP and neighbour discovery and the member's own BGP, VRRP and
+WireGuard traffic, not only forwarded traffic. Packets are dropped, not
+queued. TCP sessions such as BGP and SSH recover by retransmission, and one
+lost VRRP advertisement does not end mastership, but a WireGuard handshake
+lost in the window is retried only after 5 s. A change to a large address set
+(a GeoIP or threat-feed set with tens of thousands of prefixes) holds the gate
+longer, by estimate a few tenths of a second. A refresh of the member's host
+addresses and a FlowSpec change take the same path. Schedule large changes
+like any other short interruption.
 
 ## Regression entry points
 
