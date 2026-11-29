@@ -396,7 +396,7 @@ export class Management {
         uncertain: false,
         feedback: preserveDraft
           ? "Current baseline reloaded. Your draft is preserved; review the side-by-side changes before applying."
-          : "No changes. Secrets are visible only in this tab.",
+          : "No changes. Every secret reads as __redacted__: leave the marker to keep it, replace it to change it.",
       });
     } catch (e) {
       if (current()) this.edit({ feedback: message(e) });
