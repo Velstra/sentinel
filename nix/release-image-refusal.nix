@@ -85,7 +85,7 @@ pkgs.testers.runNixOSTest {
     mdir = "${pkgs.mtools}/bin/mdir"
     sbattach = "${pkgs.sbsigntool}/bin/sbattach"
     sbverify = "${pkgs.sbsigntool}/bin/sbverify"
-    report = {"scope": "unsigned first-boot UKI of the exact signed Community disk under the release vars",
+    report: dict[str, object] = {"scope": "unsigned first-boot UKI of the exact signed Community disk under the release vars",
               "expected_sha256": expected, "refused": False}
     assert hash_file(source) == expected, "release image hash mismatch"
     report["vars_fixture_sha256"] = hash_file("${vars}")
