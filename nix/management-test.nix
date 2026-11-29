@@ -142,6 +142,78 @@ pkgs.testers.runNixOSTest {
         assert fw.succeed("cat " + config) == baseline
         fw.succeed("hostname | grep -x fw")
 
+    with subtest("an idle box starts no recovery unit"):
+        # The recovery watcher is started by the transaction journal, not by
+        # a one-second timer (audit 2026-11-27 §5.1: 86,400 starts a day).
+        fw.succeed("test ! -f " + pending)
+        fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=30)
+        before = fw.succeed("systemctl show -P InvocationID sentinel-apply-recovery.service").strip()
+        time.sleep(10)
+        after = fw.succeed("systemctl show -P InvocationID sentinel-apply-recovery.service").strip()
+        assert before == after, "the recovery unit ran on an idle box"
+        fw.fail("systemctl list-timers --all --no-legend | grep -q sentinel-apply-recovery")
+        # ...and the watch that starts it is armed.
+        fw.succeed("systemctl is-active sentinel-apply-recovery.path")
+
+    with subtest("recovery survives a killed recovery watcher"):
+        request("config/document", candidate("watcher-dies"))
+        fw.succeed("hostname | grep -x watcher-dies")
+        fw.succeed("systemctl is-active sentinel-apply-recovery.service")
+        fw.succeed("systemctl kill --signal=KILL sentinel-apply-recovery.service")
+        fw.wait_until_succeeds("test ! -f " + pending, timeout=40)
+        assert fw.succeed("cat " + config) == baseline
+        fw.succeed("hostname | grep -x fw")
+        fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=30)
+
+    def watcher_invocation():
+        return fw.succeed("systemctl show -P InvocationID sentinel-apply-recovery.service").strip()
+
+    def reverted():
+        fw.wait_until_succeeds("test ! -f " + pending, timeout=40)
+        assert fw.succeed("cat " + config) == baseline
+        fw.succeed("hostname | grep -x fw")
+
+    with subtest("a watcher that ends while a transaction waits is started again"):
+        # SIGTERM is a clean exit to systemd, so Restart= does not bring it
+        # back, and no further journal event will: the same end state as a
+        # journal written between the watcher's last look and its exit.
+        request("config/document", candidate("watcher-ends"))
+        before = watcher_invocation()
+        fw.succeed("kill -TERM $(systemctl show -P MainPID sentinel-apply-recovery.service)")
+        fw.wait_until_succeeds(
+            "test \"$(systemctl show -P InvocationID sentinel-apply-recovery.service)\" != " + before
+            + " && systemctl is-active sentinel-apply-recovery.service", timeout=20)
+        reverted()
+
+    with subtest("a journal written while the watcher is deactivating is recovered"):
+        # Hold the unit in deactivating after its own re-check has run.
+        fw.succeed("mkdir -p /run/systemd/system/sentinel-apply-recovery.service.d")
+        fw.succeed("printf '[Service]\\nExecStopPost=/bin/sh -c \"sleep 15\"\\n' > /run/systemd/system/sentinel-apply-recovery.service.d/hold.conf")
+        fw.succeed("systemctl daemon-reload")
+        fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=30)
+        fw.succeed("systemctl start --no-block sentinel-apply-recovery.service")
+        fw.wait_until_succeeds("systemctl show -P ActiveState sentinel-apply-recovery.service | grep -x deactivating", timeout=20)
+        request("config/document", candidate("while-deactivating"), wait=False)
+        assert fw.succeed("systemctl show -P ActiveState sentinel-apply-recovery.service").strip() == "deactivating"
+        fw.succeed("test -f " + pending)
+        reverted()
+        fw.succeed("rm /run/systemd/system/sentinel-apply-recovery.service.d/hold.conf && systemctl daemon-reload")
+
+    with subtest("a journal replaced while no watcher runs starts one"):
+        request("config/document", candidate("rename-over"))
+        # Keep the watcher dead: masked, neither its re-check nor Restart= can
+        # start it. Then replace the journal the way the writer does, by
+        # renaming a new file over it.
+        fw.succeed("systemctl mask --runtime sentinel-apply-recovery.service")
+        fw.succeed("kill -KILL $(systemctl show -P MainPID sentinel-apply-recovery.service)")
+        fw.wait_until_fails("systemctl is-active sentinel-apply-recovery.service", timeout=20)
+        fw.succeed("systemctl unmask --runtime sentinel-apply-recovery.service")
+        fw.succeed("systemctl reset-failed sentinel-apply-recovery.service || true")
+        fw.succeed("test -f " + pending)
+        fw.succeed("cp -p " + pending + " " + pending + ".new && mv -f " + pending + ".new " + pending)
+        fw.wait_until_succeeds("systemctl is-active sentinel-apply-recovery.service", timeout=20)
+        reverted()
+
     with subtest("confirmation is explicit and survives the expiry window"):
         result = request("config/document", candidate("confirmed"))
         request("config/confirm", dict(id=result["pending"]["id"]))

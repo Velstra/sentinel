@@ -85,8 +85,8 @@ const RECOVERY_FAILED_HINT: &str = "automatic recovery of the configuration tran
      /api/v1/config/recovery/accept) to end the transaction, or reboot to apply the \
      saved configuration";
 
-/// A restore attempt failed and the timer will try again after a backoff. Its
-/// own type so the timer's unit can report it without failing: only giving up
+/// A restore attempt failed and the watcher will try again after a backoff. Its
+/// own type so the recovery unit can report it without failing: only giving up
 /// is an incident worth an `OnFailure=` alert, not every attempt on the way.
 #[derive(Debug)]
 pub struct RecoveryRetrying {
@@ -338,12 +338,15 @@ fn begin_with(
     let previous = Appliance::from_toml(&running)?;
     crate::admission::check(Some(&previous), candidate)?;
     if act.enabled {
+        // The journal written below is what starts the independent recovery
+        // service; without its watcher an unconfirmed revision would never
+        // be reverted.
         let out = std::process::Command::new(system::bin("systemctl"))
-            .args(["is-active", "sentinel-apply-recovery.timer"])
+            .args(["is-active", "sentinel-apply-recovery.path"])
             .output()?;
         ensure!(
             out.status.success(),
-            "independent configuration recovery timer is not active; refusing unsafe apply"
+            "independent configuration recovery watcher is not active; refusing unsafe apply"
         );
     }
     let mut nonce = [0u8; 32];
@@ -585,11 +588,11 @@ fn recover_with(
     booting: bool,
     apply: impl FnOnce(&Appliance) -> Result<()>,
 ) -> Result<bool> {
-    // The timer ticks every second. Without a journal there is nothing to
-    // recover, and holding the configuration locks for that tick made
-    // nonblocking writers (an update job's final checkpoint, the API's update
-    // admission) fail as busy. A writer creates the journal under the same
-    // locks, so one that appears after this look is seen by the next tick.
+    // The watcher looks every second while a journal exists. Without one
+    // there is nothing to recover, and holding the configuration locks for a
+    // look made nonblocking writers (an update job's final checkpoint, the
+    // API's update admission) fail as busy. A writer creates the journal under
+    // the same locks, and writing it starts the watcher again.
     // Boot and explicit requests keep taking the locks: the boot run is what
     // creates the transaction lock as root for later sessions to share.
     if !force && !booting && no_journal(path)? {
@@ -651,6 +654,143 @@ fn recover_with(
         record_outcome(path, &pending, OutcomeKind::Reverted);
     }
     Ok(true)
+}
+
+/// How often the recovery watcher looks at an open transaction.
+const WATCH_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `sentinel apply-recovery --watch`: the recovery service's body. systemd
+/// starts it when the transaction journal changes (a path unit) and once at
+/// boot. It looks once a second while a transaction waits for confirmation or
+/// for a retry, and exits when none does — so an idle box runs nothing, where
+/// a one-second timer used to start a unit 86,400 times a day.
+///
+/// Nothing but giving up ends a watch over a waiting transaction: a failed
+/// attempt that will be retried, a busy lock or a journal that cannot be read
+/// for a moment are logged and looked at again a second later, as the timer
+/// did. Giving up is reported once, by the run that gave up ([`gave_up`]); the
+/// unit exits with its own status for it, which is the `OnFailure=` alert.
+pub fn watch(path: &Path, act: &Apply) -> Result<()> {
+    watch_with(
+        || recover(path, act, false, false),
+        || journal_state(path),
+        || std::thread::sleep(WATCH_TICK),
+    )
+}
+
+/// What the transaction journal asks of the recovery watcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Journal {
+    /// No transaction is open.
+    None,
+    /// A transaction waits for its deadline or for a retry.
+    Awaiting,
+    /// Recovery gave up; the journal is kept for an administrator.
+    GaveUp,
+}
+
+/// The one error a watch ends with: this run's restore gave up.
+#[derive(Debug)]
+struct RecoveryGaveUp;
+/// The recovery service's exit status for giving up: the unit's
+/// `RestartPreventExitStatus=`, so this one failure stays failed and alerts
+/// while any other (a panic, a signal) is restarted.
+pub const GAVE_UP_EXIT: i32 = 3;
+impl std::fmt::Display for RecoveryGaveUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("configuration recovery gave up")
+    }
+}
+
+/// Whether a watch ended because recovery gave up (the alert), not for any
+/// reason a restart would cure.
+pub fn gave_up(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RecoveryGaveUp>().is_some()
+}
+
+fn watch_with(
+    mut attempt: impl FnMut() -> Result<bool>,
+    mut state: impl FnMut() -> Result<Journal>,
+    mut tick: impl FnMut(),
+) -> Result<()> {
+    // The same failure every second is one line, not 86,400.
+    let mut last_warning = String::new();
+    let mut warn = |error: &anyhow::Error| {
+        let text = format!("{error:#}");
+        if text != last_warning {
+            eprintln!("warning: {text}");
+            last_warning = text;
+        }
+    };
+    loop {
+        let outcome = attempt();
+        match state() {
+            Ok(Journal::None) => return Ok(()),
+            Ok(Journal::GaveUp) => {
+                // Gave up in this run: report it. Found that way: it was
+                // reported by the run that gave up, and waits for an
+                // administrator, not for another look.
+                return match outcome {
+                    Err(error) => Err(error.context(RecoveryGaveUp)),
+                    Ok(_) => Ok(()),
+                };
+            }
+            Ok(Journal::Awaiting) => {
+                if let Err(error) = &outcome {
+                    warn(error);
+                }
+            }
+            // Unknown is treated as waiting: a spare look costs nothing,
+            // a missed revert costs the network.
+            Err(error) => warn(&error),
+        }
+        tick();
+    }
+}
+
+/// `sentinel apply-recovery --rearm`, the recovery service's ExecStopPost.
+/// A watcher can end while a transaction still waits — a journal written in
+/// the instant between its last look and its exit raises a path event while
+/// the unit still counts as active, and that start is a no-op; or it was sent
+/// a SIGTERM. The path unit will not fire again for that journal, so this
+/// starts the watcher again. A journal that is gone or given up on starts
+/// nothing, so this cannot loop.
+pub fn rearm(path: &Path) -> Result<()> {
+    rearm_with(journal_state(path), || {
+        let out = std::process::Command::new(system::bin("systemctl"))
+            .args(["--no-block", "start", "sentinel-apply-recovery.service"])
+            .output()
+            .context("restarting the recovery watcher")?;
+        ensure!(
+            out.status.success(),
+            "restarting the recovery watcher: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(())
+    })
+}
+
+fn rearm_with(state: Result<Journal>, start: impl FnOnce() -> Result<()>) -> Result<()> {
+    match state {
+        Ok(Journal::None | Journal::GaveUp) => Ok(()),
+        Ok(Journal::Awaiting) => start(),
+        Err(error) => {
+            eprintln!("warning: {error:#}; starting the recovery watcher to look again");
+            start()
+        }
+    }
+}
+
+/// Where the transaction journal stands, for the watcher.
+pub fn journal_state(path: &Path) -> Result<Journal> {
+    if no_journal(path)? {
+        return Ok(Journal::None);
+    }
+    Ok(match read(path)? {
+        None => Journal::None,
+        Some(pending) if pending.recovery_failed => Journal::GaveUp,
+        Some(_) => Journal::Awaiting,
+    })
 }
 
 /// Count a failed restore: schedule the next attempt, or give up for good once
@@ -940,6 +1080,176 @@ mod tests {
         drop(held);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+    /// The watcher keeps looking while a transaction waits and stops once it
+    /// is settled: a real journal, a deadline that passes after a few ticks.
+    #[test]
+    fn the_watch_runs_until_the_open_transaction_is_recovered() {
+        let path = fixture();
+        begin(&path, &next(), &Apply::off(), 60).unwrap();
+        let mut restores = 0;
+        let mut ticks = 0;
+        let mut attempt = || {
+            recover_with(&path, &Apply::off(), false, false, |_| {
+                restores += 1;
+                Ok(())
+            })
+        };
+        let result = watch_with(
+            &mut attempt,
+            || journal_state(&path),
+            || {
+                ticks += 1;
+                if ticks == 3 {
+                    // The confirmation window closes now.
+                    let mut p = read(&path).unwrap().unwrap();
+                    p.deadline_ms = 0;
+                    write(&path, &p).unwrap();
+                }
+                assert!(ticks < 10, "the watch never noticed the deadline");
+            },
+        );
+        result.unwrap();
+        assert_eq!(
+            ticks, 3,
+            "it looked before the deadline and stopped after it"
+        );
+        assert_eq!(restores, 1);
+        assert!(
+            read(&path).unwrap().is_none(),
+            "the transaction was recovered"
+        );
+        assert_eq!(Appliance::load(&path).unwrap().system.hostname, "working");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Nothing open: one look, no tick. A failed attempt that will be retried
+    /// keeps the watch going; a give-up this run caused ends it, as the one
+    /// error the unit reports (its exit status is the alert).
+    #[test]
+    fn the_watch_outlives_retries_and_reports_giving_up() {
+        let mut ticks = 0;
+        watch_with(|| Ok(false), || Ok(Journal::None), || ticks += 1).unwrap();
+        assert_eq!(ticks, 0, "an idle box must not tick");
+
+        let attempts = std::cell::Cell::new(0);
+        let mut ticks = 0;
+        let outcome = watch_with(
+            || {
+                attempts.set(attempts.get() + 1);
+                match attempts.get() {
+                    1 => Err(anyhow::anyhow!("restore failed").context(RecoveryRetrying {
+                        attempt: 1,
+                        delay_ms: 1,
+                    })),
+                    _ => Err(anyhow::anyhow!("restore failed again")),
+                }
+            },
+            || {
+                Ok(if attempts.get() < 2 {
+                    Journal::Awaiting
+                } else {
+                    Journal::GaveUp
+                })
+            },
+            || ticks += 1,
+        );
+        assert_eq!(
+            attempts.get(),
+            2,
+            "a retried attempt is not the end of the watch"
+        );
+        assert_eq!(ticks, 1);
+        assert!(gave_up(&outcome.unwrap_err()));
+    }
+
+    /// The old one-second timer simply ran again after any failure. A lock
+    /// that is busy, a journal that cannot be read for a moment, a failed
+    /// apply that was not counted: none of them may end the only thing that
+    /// will ever revert an unconfirmed change.
+    #[test]
+    fn a_transient_failure_does_not_end_the_watch() {
+        let mut attempts = 0;
+        let mut looks = 0;
+        let mut ticks = 0;
+        let outcome = watch_with(
+            || {
+                attempts += 1;
+                match attempts {
+                    1 => Err(anyhow::anyhow!("configuration lock is busy")),
+                    _ => Ok(true),
+                }
+            },
+            || {
+                looks += 1;
+                match looks {
+                    1 => Ok(Journal::Awaiting),
+                    2 => Err(anyhow::anyhow!("reading pending configuration transaction")),
+                    _ => Ok(Journal::None),
+                }
+            },
+            || ticks += 1,
+        );
+        outcome.expect("only giving up ends the watch with an error");
+        assert_eq!(
+            (attempts, ticks),
+            (3, 2),
+            "it kept looking through both failures"
+        );
+    }
+
+    /// A journal recovery already gave up on (before this run) is the
+    /// administrator's: this run neither retries it nor raises the alert
+    /// again.
+    #[test]
+    fn a_journal_given_up_before_is_not_reported_again() {
+        let mut ticks = 0;
+        watch_with(|| Ok(false), || Ok(Journal::GaveUp), || ticks += 1)
+            .expect("not this run's give-up");
+        assert_eq!(ticks, 0);
+    }
+
+    /// The service's ExecStopPost: a watcher that ends while a transaction
+    /// still waits (a journal written just as it exited, a stray SIGTERM) is
+    /// started again; nothing is started for an idle or given-up journal.
+    #[test]
+    fn a_watcher_that_ends_with_a_transaction_waiting_is_started_again() {
+        for (journal, wanted) in [
+            (Journal::Awaiting, true),
+            (Journal::None, false),
+            (Journal::GaveUp, false),
+        ] {
+            let mut started = false;
+            rearm_with(Ok(journal), || {
+                started = true;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(started, wanted, "{journal:?}");
+        }
+        // Unknown counts as waiting: a spare look costs one start.
+        let mut started = false;
+        rearm_with(Err(anyhow::anyhow!("unreadable")), || {
+            started = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(started);
+    }
+
+    /// A recovery that gave up keeps its journal for the administrator, and
+    /// the watcher has nothing left to look at in it.
+    #[test]
+    fn a_journal_recovery_gave_up_on_is_not_awaited() {
+        let path = fixture();
+        assert_eq!(journal_state(&path).unwrap(), Journal::None);
+        begin(&path, &next(), &Apply::off(), 60).unwrap();
+        assert_eq!(journal_state(&path).unwrap(), Journal::Awaiting);
+        exhaust_recovery(&path);
+        assert!(read(&path).unwrap().is_some(), "the journal is retained");
+        assert_eq!(journal_state(&path).unwrap(), Journal::GaveUp);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn failed_recovery_backs_off_instead_of_reapplying_every_tick() {
         // The timer fires every second. A restore that cannot succeed must not

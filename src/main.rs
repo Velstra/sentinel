@@ -605,6 +605,14 @@ enum Command {
     ApplyRecovery {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
+        /// Keep looking once a second while a transaction is open; exit when
+        /// none is (the path-activated service).
+        #[arg(long, conflicts_with = "rearm")]
+        watch: bool,
+        /// Start the watcher again if a transaction still waits (the
+        /// service's ExecStopPost).
+        #[arg(long)]
+        rearm: bool,
     },
     /// Revert a provisional management revision or the running CLI configuration.
     ConfirmRollback {
@@ -704,6 +712,10 @@ enum Command {
         /// document a running box answers at `/api/v1/openapi.json`.
         #[arg(long)]
         openapi: bool,
+        /// Renew the management TLS certificate as a start would, then exit
+        /// (the unit's reload; the running API swaps it in on SIGHUP).
+        #[arg(long)]
+        renew_tls: bool,
     },
     /// Wake a host on the LAN: send a Wake-on-LAN magic packet to a MAC address
     /// (an operational action, not persistent config). Broadcasts on the given
@@ -977,7 +989,23 @@ async fn main() -> Result<()> {
             safe_apply::apply_pending(&config, &id, &live_apply(true))
         }
         Command::BootVerify { config } => boot_fallback::verify(&config, &live_apply(true)),
-        Command::ApplyRecovery { config } => {
+        Command::ApplyRecovery {
+            config,
+            watch: true,
+            ..
+        } => match safe_apply::watch(&config, &live_apply(true)) {
+            Err(error) if safe_apply::gave_up(&error) => {
+                eprintln!("error: {error:#}");
+                std::process::exit(safe_apply::GAVE_UP_EXIT);
+            }
+            other => other,
+        },
+        Command::ApplyRecovery {
+            config,
+            rearm: true,
+            ..
+        } => safe_apply::rearm(&config),
+        Command::ApplyRecovery { config, .. } => {
             match safe_apply::recover(&config, &live_apply(true), false, false) {
                 // One failed attempt on the way to the bound is logged, not a
                 // failed unit: the unit's OnFailure= alert is for giving up.
@@ -1023,10 +1051,14 @@ async fn main() -> Result<()> {
             no_apply,
             token_file,
             openapi,
+            renew_tls,
         } => {
             if openapi {
                 print!("{}", openapi::pretty());
                 return Ok(());
+            }
+            if renew_tls {
+                return api::renew_tls_files(&listen, &config, &token_file);
             }
             api::serve(&listen, &config, live_apply(!no_apply), &token_file).await
         }

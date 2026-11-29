@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::config::{Appliance, ReverseProxy};
 use crate::system;
@@ -152,19 +152,27 @@ fn prune_cert_bundles(keep: &HashSet<String>) -> Result<()> {
 }
 
 /// Run HAProxy's own config check (`haproxy -c -f <cfg>`) before a reload, so a
-/// config it would reject never replaces a working one. `Some(true)` = valid,
-/// `Some(false)` = HAProxy rejected it, `None` = the check could not run (e.g.
-/// `haproxy` not on PATH off-box) — the caller treats `None` as "proceed", since
-/// the render is trusted and the unit's own start would surface a real problem.
-fn config_is_valid(cfg: &Path) -> Option<bool> {
+/// config it would reject never replaces a working one. `Ok(true)` = valid,
+/// `Ok(false)` = HAProxy rejected it. A check that cannot run is an error, never
+/// a pass: the binary is pinned by the package wrapper, so failing to start it
+/// means this build is broken, and reloading unchecked is what the gate exists
+/// to prevent.
+fn config_is_valid(cfg: &Path) -> Result<bool> {
+    config_is_valid_with(&system::bin("haproxy"), cfg)
+}
+
+/// [`config_is_valid`] against a named `haproxy` binary.
+fn config_is_valid_with(haproxy: &str, cfg: &Path) -> Result<bool> {
     let Some(cfg_s) = cfg.to_str() else {
-        return Some(false);
+        return Ok(false);
     };
-    Command::new(system::bin("haproxy"))
+    let out = Command::new(haproxy)
         .args(["-c", "-f", cfg_s])
         .output()
-        .ok()
-        .map(|o| o.status.success())
+        .with_context(|| {
+            format!("cannot run `haproxy -c` ({haproxy}); the running proxy is left untouched")
+        })?;
+    Ok(out.status.success())
 }
 
 /// Reconcile the reverse proxy to `appliance.services.reverse_proxy`: render
@@ -214,9 +222,11 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
     system::install_file(staged_path, &cfg)?;
 
     // Gate the reload on HAProxy's own check: never replace a running proxy with a
-    // config it would reject. An un-runnable check (off-box) is treated as "go".
-    if config_is_valid(staged_path) == Some(false) {
+    // config it would reject, nor with one nothing checked.
+    let valid = config_is_valid(staged_path);
+    if !matches!(valid, Ok(true)) {
         let _ = system::remove_file(staged_path);
+        valid?;
         anyhow::bail!(
             "rendered haproxy.cfg failed `haproxy -c` — leaving the running proxy \
              untouched; fix the config and re-commit"
@@ -258,6 +268,33 @@ mod tests {
         assert!(body.contains("timeout client 1h"));
         assert!(body.contains("server s0 10.0.0.10:8080 check"));
         assert!(!body.contains("bind *:443 ssl"));
+    }
+
+    /// A validator that cannot run has validated nothing. Under systemd the
+    /// API and boot services have no `haproxy` on PATH, so an unpinned lookup
+    /// used to fail to spawn and the reload went ahead unchecked.
+    #[test]
+    fn a_validator_that_cannot_run_refuses_the_reload() {
+        let cfg = std::env::temp_dir().join(format!("sentinel-haproxy-{}.cfg", std::process::id()));
+        std::fs::write(&cfg, haproxy_cfg_body(&[proxy("web")])).unwrap();
+        let missing = "/nonexistent/sentinel-test/haproxy";
+        let verdict = config_is_valid_with(missing, &cfg);
+        let _ = std::fs::remove_file(&cfg);
+        let why = verdict.expect_err("an unrunnable `haproxy -c` must be an error");
+        assert!(why.to_string().contains("haproxy -c"), "{why:#}");
+    }
+
+    /// The pinned binary is the one asked, wherever PATH points.
+    #[test]
+    fn haproxy_resolves_through_its_pin() {
+        assert_eq!(
+            crate::system::bin_var("haproxy"),
+            Some("SENTINEL_HAPROXY_BIN")
+        );
+        assert_eq!(
+            crate::system::bin_var("getent"),
+            Some("SENTINEL_GETENT_BIN")
+        );
     }
 
     #[test]
