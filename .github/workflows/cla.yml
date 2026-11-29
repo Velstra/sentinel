@@ -1,11 +1,14 @@
 # Contributor License Agreement check (CLA.md).
 #
-# TODO(owner): before enabling this workflow:
+# The job is OFF until the repository variable CLA_ENABLED is 'true'; until
+# then it is skipped on every pull request instead of asking contributors to
+# sign a draft.
+#
+# TODO(owner): before setting CLA_ENABLED:
 #   1. Approve CLA.md after legal review.
-#   2. Replace the placeholder commit below with the full commit SHA of the
-#      contributor-assistant/github-action release you reviewed (keep the
-#      version comment). The all-zero placeholder cannot resolve, so the job
-#      fails instead of running an unreviewed action.
+#   2. Review the pinned action commit below (v2.6.1, the last release; the
+#      upstream repository is archived and the action runs on node20). Fork
+#      it into the organisation if you want it maintained.
 #   3. Replace TODO-owner-login in the allowlist with your GitHub login.
 #   4. Create the `cla-signatures` branch (an orphan branch is fine) and
 #      protect it so only this workflow's token can push to it.
@@ -28,10 +31,11 @@ permissions: {}
 jobs:
   cla:
     if: >-
-      github.event_name == 'pull_request_target' ||
-      (github.event.issue.pull_request &&
-       (github.event.comment.body == 'recheck' ||
-        github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
+      vars.CLA_ENABLED == 'true' &&
+      (github.event_name == 'pull_request_target' ||
+       (github.event.issue.pull_request &&
+        (github.event.comment.body == 'recheck' ||
+         github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -41,7 +45,7 @@ jobs:
       statuses: write
     steps:
       - name: Check and record CLA signatures
-        uses: contributor-assistant/github-action@0000000000000000000000000000000000000000 # TODO(owner): pin a reviewed release (v2.x)
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
