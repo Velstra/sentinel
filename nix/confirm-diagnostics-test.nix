@@ -86,7 +86,9 @@ in pkgs.testers.runNixOSTest {
         status, output = fw.execute("cat " + trace)
         return [] if status else output.splitlines()
 
-    status, output = configure(["set system hostname diagnostics-saved", "commit", "save"])
+    # A zoned interface keeps the data plane provisioned: since a1ef192 a
+    # commit without one stops the agent, which the final check would misread.
+    status, output = configure(["set interface eth1 zone lan", "set system hostname diagnostics-saved", "commit", "save"])
     assert status == 0, output
     clean_diagnostics(output)
     saved_hash = intent([saved])["files"][saved]

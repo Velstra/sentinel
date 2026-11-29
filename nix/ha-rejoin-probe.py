@@ -421,7 +421,9 @@ def nat_index(sample):
          and meta.get("name") == "CONNTRACK" and meta.get("type") == "lru_hash"
          and meta.get("bytes_key") == 20 and meta.get("bytes_value") == NAT.size
          and type(meta.get("id")) is int and meta["id"] > 0, "invalid NAT sample ABI or identity")
-    need(type(meta.get("max_entries")) is int and 1 <= meta["max_entries"] <= 65536
+    # The agent sizes CONNTRACK from host memory at load (DP-06); bound it as
+    # nat-capacity-pressure-probe.py does rather than at the object's 65,536.
+    need(type(meta.get("max_entries")) is int and 1 <= meta["max_entries"] <= 1 << 25
          and len(sample["rows"]) <= meta["max_entries"], "NAT sample exceeds capacity")
     result = {}
     for raw_key, raw_value in sample["rows"]:

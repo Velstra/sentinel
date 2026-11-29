@@ -1,31 +1,32 @@
 # Diagnostic correction of the frozen cohort's stale commitconfirm fixture.
-# No product sources or systemd responses are replaced. The fault wrapper
-# reaches the actual final atomic rename only AFTER admission and live apply.
+# No product sources or systemd responses are replaced. The fault makes the
+# actual final atomic rename fail only AFTER admission and live apply.
 { pkgs, self }:
 let
   lib = pkgs.lib;
-  publicationMv = pkgs.writeShellScript "qa-confirm-publication-mv" ''
+  # The configure session runs as root and publishes running.toml with a
+  # direct rename(2), not the `mv` helper an unprivileged caller escalates to,
+  # so the fault is staged from the pinned hostname tool instead: it runs during
+  # the live apply, after admission and arming, and before publication.
+  publicationFault = pkgs.writeShellScript "qa-confirm-publication-hostname" ''
     set -euo pipefail
-    if test -e /run/qa-confirm-publication-arm && test "$#" -eq 4 &&
-       test "$1" = -fT && test "$2" = -- &&
-       test "$4" = /run/sentinel/running.toml; then
+    ${pkgs.nettools}/bin/hostname "$@"
+    if test -e /run/qa-confirm-publication-arm && test "''${1:-}" = fw-unrecorded; then
       ${pkgs.systemd}/bin/systemctl is-active --quiet sentinel-confirm.timer
-      test "$(${pkgs.nettools}/bin/hostname)" = fw-unrecorded
       test -f /run/sentinel/running.toml
       test ! -e /run/sentinel/running-before-publication.toml
       ${pkgs.coreutils}/bin/mv -T /run/sentinel/running.toml /run/sentinel/running-before-publication.toml
+      # The kernel itself must refuse renaming a file over a directory, rather
+      # than this fixture merely returning a synthetic failure status.
       ${pkgs.coreutils}/bin/mkdir -m 0700 /run/sentinel/running.toml
       ${pkgs.coreutils}/bin/rm /run/qa-confirm-publication-arm
       ${pkgs.coreutils}/bin/touch /run/qa-confirm-publication-injected
     fi
-    # coreutils itself must reject file-over-directory replacement, rather
-    # than this fixture merely returning a synthetic failure status.
-    exec ${pkgs.coreutils}/bin/mv "$@"
   '';
   cli = self.packages.x86_64-linux.sentinel.overrideAttrs (old:
-    assert lib.hasInfix "${builtins.unsafeDiscardStringContext pkgs.coreutils}/bin/mv" old.buildCommand;
+    assert lib.hasInfix "${builtins.unsafeDiscardStringContext pkgs.nettools}/bin/hostname" old.buildCommand;
     { buildCommand = builtins.replaceStrings
-        [ "${pkgs.coreutils}/bin/mv" ] [ "${publicationMv}" ] old.buildCommand; });
+        [ "${pkgs.nettools}/bin/hostname" ] [ "${publicationFault}" ] old.buildCommand; });
 in pkgs.testers.runNixOSTest {
   name = "sentinel-commitconfirm-current-contract";
   globalTimeout = 300;
