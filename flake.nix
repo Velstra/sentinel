@@ -1830,6 +1830,8 @@
           # everything above libcap/libxcrypt, and image-booting checks that
           # run host store paths inside the guest would no longer find them.
           ./nix/security-backports.nix
+          # The same backports inside the UKI's initrd.
+          ./nix/initrd-backports.nix
           { nixpkgs.overlays = [ replaceOverlay ]; }
           # The verity image build reads `config.nixpkgs.hostPlatform` (efiArch);
           # define it explicitly (this nixpkgs' `nixosSystem` doesn't set it from
@@ -1848,6 +1850,12 @@
         };
         modules = [
           ./nix/iso.nix
+          # The installer runs the image's patched set and kernel, not the
+          # pin's: 1.0.0's ISO shipped glibc 2.42-103 and Linux 6.18.63.
+          ./nix/security-backports.nix
+          ./nix/initrd-backports.nix
+          { nixpkgs.overlays = [ replaceOverlay ]; }
+          { boot.kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages; }
           { nixpkgs.hostPlatform = system; }
         ];
       };
@@ -2021,6 +2029,9 @@
           cp ${./tests/test_image_cve_gate.py} tests/test_image_cve_gate.py
           cp ${./tests/test_image_closure.py} tests/test_image_closure.py
           python3 -B -m unittest discover -s tests -p 'test_image_c*.py' -v
+          cp ${./scripts/backport_initrd.py} scripts/backport_initrd.py
+          cp ${./tests/test_backport_initrd.py} tests/test_backport_initrd.py
+          python3 -B -m unittest discover -s tests -p 'test_backport_initrd.py' -v
           mkdir -p nix
           cp ${./scripts/check_security_floor.py} scripts/check_security_floor.py
           cp ${./nix/security-floor.json} nix/security-floor.json
