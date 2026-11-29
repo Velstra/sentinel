@@ -18,7 +18,7 @@
   with the same key, so config-sync pins stay valid, but a browser exception for
   the old certificate has to be accepted once more. A running API renews it 30
   days before expiry without a restart; `systemctl reload sentinel-api` renews
-  now. Operator certificates are never replaced.
+  now and fails when renewal fails. Operator certificates are never replaced.
 - **Reverse proxy.** `haproxy -c` never ran under the API or the boot service
   (the binary was not pinned), so a reload went ahead unchecked. It is pinned,
   and a validator that cannot run now refuses the reload.
@@ -26,7 +26,9 @@
 ### Fixed
 
 - Management-transaction recovery no longer starts a unit every second
-  (86,400 a day): the transaction journal activates it.
+  (86,400 a day): the transaction journal activates it. Only giving up ends a
+  watch over a waiting transaction; a watcher that dies or ends while one
+  waits is started again.
 - `lookup` PTR answers and the installer's release of swap and device-mapper
   holders no longer depend on the caller's `PATH`.
 - Saving a configuration into a directory you own as a non-root user no longer
