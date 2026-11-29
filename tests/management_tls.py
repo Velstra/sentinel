@@ -183,6 +183,36 @@ class ManagementTls(unittest.TestCase):
             self.assertEqual(self.identity(), (key, pin))
             self.https("127.0.0.1", port, self.cert)
 
+    def renew(self):
+        env = os.environ.copy()
+        env.pop("SENTINEL_API_LISTENER_CONFIG", None)
+        return subprocess.run(
+            [self.binary, "api", "--renew-tls", "--listen", "127.0.0.1:8080",
+             "--config", str(self.config), "--token-file", str(self.token)],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        )
+
+    def test_reload_renews_the_files_and_reports_failure(self):
+        # The unit's ExecReload: renew as a start would, and fail the reload
+        # when that fails, rather than signalling into a listener and hoping.
+        with self.listener("127.0.0.1") as port:
+            self.served("127.0.0.1", port)
+        key, pin = self.identity()
+        expiring = self.openssl("req", "-x509", "-key", str(self.key), "-days", "1",
+                                "-subj", "/CN=tls-fixture", "-out", str(self.cert),
+                                "-addext", "subjectAltName=DNS:tls-fixture,DNS:localhost,IP:127.0.0.1")
+        self.assertEqual(expiring.returncode, 0, expiring.stderr)
+        renewed = self.renew()
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        self.assertFalse(self.lifetime_fits(self.cert.read_bytes(), 30), "still the expiring one")
+        self.assertTrue(self.lifetime_fits(self.cert.read_bytes(), 397))
+        self.assertEqual(self.identity(), (key, pin))
+        # A lost key is never replaced by a new identity: the reload fails.
+        self.key.unlink()
+        failed = self.renew()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse(self.key.exists())
+
     def test_explicit_operator_certificate_is_never_renewed_or_replaced(self):
         # Create the automatic identity first, then explicitly select a separate
         # operator certificate which does NOT cover the next bind address.

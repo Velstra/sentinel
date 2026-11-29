@@ -1060,8 +1060,13 @@
               EnvironmentFile = "-/run/sentinel/api.env";
               ExecStart = "${sentinel}/bin/sentinel api --listen $SENTINEL_API_LISTEN --config /var/lib/sentinel/appliance.toml --token-file /var/lib/sentinel/api-token";
               # Renews the management certificate in place (it also renews
-              # itself twice a day); nothing else about the API reloads.
-              ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+              # itself twice a day); nothing else about the API reloads. The
+              # files first, so a failed renewal fails the reload; then the
+              # running listener swaps them in.
+              ExecReload = [
+                "${sentinel}/bin/sentinel api --renew-tls --listen $SENTINEL_API_LISTEN --config /var/lib/sentinel/appliance.toml --token-file /var/lib/sentinel/api-token"
+                "${pkgs.coreutils}/bin/kill -HUP $MAINPID"
+              ];
               Restart = "on-failure";
               RestartSec = "5s";
               # CTRL-05: the listener caps itself at 512 connections; the

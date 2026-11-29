@@ -712,6 +712,10 @@ enum Command {
         /// document a running box answers at `/api/v1/openapi.json`.
         #[arg(long)]
         openapi: bool,
+        /// Renew the management TLS certificate as a start would, then exit
+        /// (the unit's reload; the running API swaps it in on SIGHUP).
+        #[arg(long)]
+        renew_tls: bool,
     },
     /// Wake a host on the LAN: send a Wake-on-LAN magic packet to a MAC address
     /// (an operational action, not persistent config). Broadcasts on the given
@@ -1047,10 +1051,14 @@ async fn main() -> Result<()> {
             no_apply,
             token_file,
             openapi,
+            renew_tls,
         } => {
             if openapi {
                 print!("{}", openapi::pretty());
                 return Ok(());
+            }
+            if renew_tls {
+                return api::renew_tls_files(&listen, &config, &token_file);
             }
             api::serve(&listen, &config, live_apply(!no_apply), &token_file).await
         }
