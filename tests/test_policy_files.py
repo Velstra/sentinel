@@ -10,10 +10,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SIGN_PHRASE = "I have read the CLA Document and I hereby sign the CLA"
-# contributor-assistant/github-action v2.6.1, the last release before the
-# repository was archived (git/refs/tags/v2.6.1 points at this commit).
-CLA_ACTION_COMMIT = "ca4a40a7d1004f18d9960b404b97e5f30a505a08"
-CLA_ACTION_TAG = "v2.6.1"
 
 
 def read(name):
@@ -29,20 +25,13 @@ class ClaWorkflowTests(unittest.TestCase):
         self.assertEqual(len(uses), 1, uses)
         self.assertRegex(uses[0], r"^contributor-assistant/github-action@[0-9a-f]{40}$")
 
-    def test_the_pin_is_the_reviewed_release_not_a_placeholder(self):
-        # A commit that cannot resolve fails every pull request's CLA job at
-        # set-up; the pin names a real release, with its tag beside it.
-        line = re.search(r"uses:\s*contributor-assistant/github-action@([0-9a-f]{40})\s*#\s*(\S+)", self.workflow)
-        self.assertIsNotNone(line, "the pinned commit needs its release tag as a comment")
-        self.assertNotEqual(set(line.group(1)), {"0"})
-        self.assertEqual(line.groups(), (CLA_ACTION_COMMIT, CLA_ACTION_TAG))
-
-    def test_the_job_stays_off_until_the_owner_enables_it(self):
-        # CLA.md is a draft awaiting legal review, and the cla-signatures
-        # branch does not exist yet: until the owner sets the repository
-        # variable, no contributor may be asked to sign it.
+    def test_the_job_stays_off_until_the_owner_enforces_it(self):
+        # The CLA question is undecided and CLA.md is a draft: until the owner
+        # sets the repository variable, the job is skipped, so it neither asks
+        # anybody to sign nor fails pull requests on its placeholder action.
         condition = re.search(r"(?ms)^    if: >-\n(.*?)^    runs-on:", self.workflow).group(1)
-        self.assertRegex(condition, r"^\s*vars\.CLA_ENABLED == 'true' &&")
+        self.assertRegex(condition, r"^\s*vars\.CLA_ENFORCED == 'true' &&\s*\(")
+        self.assertTrue(condition.rstrip().endswith(")"), condition)
 
     def test_untrusted_pull_request_code_is_never_checked_out(self):
         self.assertIn("pull_request_target", self.workflow)

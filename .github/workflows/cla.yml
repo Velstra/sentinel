@@ -1,14 +1,22 @@
 # Contributor License Agreement check (CLA.md).
 #
-# The job is OFF until the repository variable CLA_ENABLED is 'true'; until
-# then it is skipped on every pull request instead of asking contributors to
-# sign a draft.
+# NEUTRALISED: the job is skipped on every pull request unless the
+# repository variable CLA_ENFORCED is 'true'. Whether Velstra uses a CLA, a
+# DCO or neither is an open owner decision, and CLA.md is a draft awaiting
+# legal review. Until that is decided nobody may be asked to sign it, and a
+# job that cannot run must not fail every pull request (with the all-zero
+# placeholder below it failed at set-up on each one).
 #
-# TODO(owner): before setting CLA_ENABLED:
-#   1. Approve CLA.md after legal review.
-#   2. Review the pinned action commit below (v2.6.1, the last release; the
-#      upstream repository is archived and the action runs on node20). Fork
-#      it into the organisation if you want it maintained.
+# The action stays an unresolvable placeholder on purpose:
+# contributor-assistant/github-action is archived (no maintenance, node20
+# runtime), so no release of it is pinned. Setting CLA_ENFORCED alone
+# therefore still fails closed instead of running an unreviewed action.
+#
+# TODO(owner): before setting CLA_ENFORCED:
+#   1. Decide CLA vs DCO vs inbound=outbound; approve CLA.md after legal
+#      review if it is a CLA.
+#   2. Replace the placeholder with the full commit SHA of a maintained,
+#      reviewed CLA action (keep a version comment), or remove this workflow.
 #   3. Replace TODO-owner-login in the allowlist with your GitHub login.
 #   4. Create the `cla-signatures` branch (an orphan branch is fine) and
 #      protect it so only this workflow's token can push to it.
@@ -31,7 +39,7 @@ permissions: {}
 jobs:
   cla:
     if: >-
-      vars.CLA_ENABLED == 'true' &&
+      vars.CLA_ENFORCED == 'true' &&
       (github.event_name == 'pull_request_target' ||
        (github.event.issue.pull_request &&
         (github.event.comment.body == 'recheck' ||
@@ -45,7 +53,7 @@ jobs:
       statuses: write
     steps:
       - name: Check and record CLA signatures
-        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        uses: contributor-assistant/github-action@0000000000000000000000000000000000000000 # TODO(owner): placeholder; see the header
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
