@@ -120,6 +120,119 @@ pub fn clear_status() {
     }
 }
 
+/// Where a boot that ran saved rules as the previous version enforced them —
+/// because this version refuses them as written — says so. Boot-local (tmpfs),
+/// like [`STATUS`]: the next boot finds out afresh from the saved file.
+pub const LEGACY: &str = "/run/sentinel/boot-legacy.json";
+
+/// Record the rules the boot ran differently from how they are written, and
+/// journal each one. Nothing is written when there are none.
+pub(crate) fn publish_legacy(notes: &[crate::config::BootLegacy]) -> Result<()> {
+    if notes.is_empty() {
+        return Ok(());
+    }
+    crate::system::install_file(Path::new(LEGACY), &serde_json::to_string(notes)?)
+        .context("recording the rules booted as the previous version enforced them")?;
+    for note in notes {
+        crate::journal::note(
+            crate::journal::Severity::Error,
+            "sentinel-boot",
+            &note.message,
+        );
+    }
+    eprintln!("{}", describe_legacy(notes).unwrap_or_default());
+    Ok(())
+}
+
+/// The rules this boot ran differently from how they are written.
+pub(crate) fn read_legacy() -> Vec<crate::config::BootLegacy> {
+    read_legacy_at(Path::new(LEGACY))
+}
+
+pub(crate) fn read_legacy_at(path: &Path) -> Vec<crate::config::BootLegacy> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The operator-facing summary for `show system` and the `configure` banner.
+pub(crate) fn describe_legacy(notes: &[crate::config::BootLegacy]) -> Option<String> {
+    if notes.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = notes
+        .iter()
+        .filter_map(|n| n.written.get("name").and_then(|v| v.as_str()))
+        .map(|n| format!("{n:?}"))
+        .collect();
+    Some(format!(
+        "SAVED RULES THIS VERSION REFUSES: {} booted as the previous version enforced them, \
+         which reaches further than they read (`journalctl -b -u sentinel-boot` says how). \
+         A `configure` session shows them as written and `commit` refuses them until they are \
+         fixed; `save` refuses to keep them as booted. Fix them, `commit`, then `save`.",
+        names.join(", ")
+    ))
+}
+
+/// Put each rule a boot neutralised back the way it is written, wherever
+/// `appliance` still holds it exactly as booted — so a `configure` session
+/// shows the operator what the saved file says, and the next commit refuses
+/// it until it is fixed rather than quietly saving the booted form.
+pub(crate) fn restore_written(appliance: &mut Appliance, notes: &[crate::config::BootLegacy]) {
+    for note in notes {
+        let Some(booted) = &note.booted else {
+            continue;
+        };
+        let Ok(written) = serde_json::from_value::<crate::config::Rule>(note.written.clone())
+        else {
+            continue;
+        };
+        if let Some(rule) = appliance
+            .rules
+            .iter_mut()
+            .find(|r| serde_json::to_value(&**r).ok().as_ref() == Some(booted))
+        {
+            *rule = written;
+        }
+    }
+}
+
+/// The rules of `appliance` that are still exactly as a boot neutralised them.
+pub(crate) fn still_as_booted(
+    appliance: &Appliance,
+    notes: &[crate::config::BootLegacy],
+) -> Vec<String> {
+    notes
+        .iter()
+        .filter_map(|n| n.booted.as_ref())
+        .filter(|booted| {
+            appliance
+                .rules
+                .iter()
+                .any(|r| serde_json::to_value(r).ok().as_ref() == Some(*booted))
+        })
+        .filter_map(|booted| {
+            booted
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// Every rule a boot ran as the previous version enforced it has been fixed
+/// (a session commit validated with them shown as written) or saved.
+pub fn clear_legacy() {
+    let path = Path::new(LEGACY);
+    if path.exists()
+        && std::fs::remove_file(path).is_err()
+        && let Some(text) = path.to_str()
+    {
+        let _ = crate::system::sudo("rm", &["-f", "--", text]);
+    }
+}
+
 /// One line of an error, with parser excerpts dropped and secrets scrubbed.
 fn reason(error: &anyhow::Error, configurations: &[&Appliance]) -> String {
     let text = format!("{error:#}");
@@ -241,7 +354,7 @@ pub(crate) fn management_only(appliance: &Appliance) -> Result<Appliance> {
 }
 
 /// An enabled accept that can carry a management packet to this box.
-fn is_management_accept(
+pub(crate) fn is_management_accept(
     appliance: &Appliance,
     rule: &crate::config::Rule,
     ports: &std::collections::BTreeSet<u16>,
@@ -342,6 +455,14 @@ pub(crate) fn verify(config: &Path, act: &crate::repl::Apply) -> Result<()> {
         // The seed stage already fell back; repeat it on the console, which is
         // where somebody standing at a dark box looks first.
         eprintln!("{}", status.describe());
+    }
+    // A secret an earlier release replaced with the redaction marker: the box
+    // runs, but no change is admitted until it is set — said on the console.
+    if let Some(warning) = crate::config::Appliance::load_lenient(config)
+        .ok()
+        .and_then(|a| crate::redact::stored_marker_warning(&a))
+    {
+        eprintln!("warning: {warning}");
     }
     if !dataplane_selected(Path::new(crate::repl::DEFAULT_VELSTRA_OUT)) {
         // No interface is zoned: nothing is held down, so nothing can be dark,
@@ -580,7 +701,6 @@ office = ["office.example"]
 [[rule]]
 name = "ssh-from-admins"
 from = "lan"
-to = "firewall"
 proto = "tcp"
 port_group = "mgmt"
 source_group = "admins"
@@ -588,7 +708,6 @@ action = "accept"
 [[rule]]
 name = "ssh-from-office"
 from = "lan"
-to = "firewall"
 proto = "tcp"
 port = 22
 source_group = "office"

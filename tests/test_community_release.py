@@ -33,6 +33,19 @@ with patch.dict(sys.modules, {"community_release": release, "check_release_envir
     publisher = load("publish_community")
 
 
+def process_is_dead(pid):
+    """Gone, or a zombie: killed but not yet reaped. When PID 1 does not reap
+    orphans (a container's init that is not an init), a killed grandchild stays
+    a zombie, and its /proc entry stays with it."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return True
+    # The state follows the command name, which is in parentheses and may
+    # itself contain spaces or parentheses.
+    return stat.rsplit(")", 1)[1].split()[0] in ("Z", "X")
+
+
 def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review=False):
     """GitHub's environment shape: one reviewer, a wait timer, custom branches."""
     rules = [{"id": 2, "node_id": "R", "type": "required_reviewers", "prevent_self_review": prevent_self_review,
@@ -277,6 +290,20 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release.time, "time", return_value=186401), self.assertRaises(ValueError):
             release.validate_checks(safety + [receipt], safety_names + ["first"], "a" * 40, "42-1")
 
+    def test_verifier_checks_cover_exactly_the_supported_kernels(self):
+        # 6.12 ships, 6.18 is the 1.1 target; 6.6 is no longer supported.
+        self.assertEqual(release.VERIFIED_KERNELS, ("6-12", "6-18"))
+        verifiers = {name for name in release.REQUIRED_SAFETY_CHECKS if name.startswith("ebpf-verifier-")}
+        self.assertEqual(verifiers, {f"ebpf-verifier-{kernel}" for kernel in release.VERIFIED_KERNELS})
+
+    def test_public_ci_verifies_the_same_kernels(self):
+        workflow = (Path(release.ROOT) / ".github/workflows/ci-public.yml").read_text()
+        matrix = [line.split(":", 1)[1].strip() for line in workflow.splitlines()
+                  if line.strip().startswith("kernel: [")]
+        self.assertEqual(len(matrix), 1, matrix)
+        kernels = tuple(k.strip(" '\"") for k in matrix[0].strip("[]").split(","))
+        self.assertEqual(kernels, release.VERIFIED_KERNELS)
+
     def test_known_release_blockers_cannot_disappear_from_the_plan_or_receipts(self):
         self.assertTrue({"ha-pair", "ha-two-node", "ha-two-node-flow", "ha-napt-mixed-version"}
                         <= release.REQUIRED_SAFETY_CHECKS)
@@ -309,9 +336,44 @@ class StallWatchdogTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 15)
             child = int(pid_file.read_text())
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and Path(f"/proc/{child}").exists():
+            while time.monotonic() < deadline and not process_is_dead(child):
                 time.sleep(0.1)
-            self.assertFalse(Path(f"/proc/{child}").exists(), "the stalled build's child survived")
+            self.assertTrue(process_is_dead(child), "the stalled build's child survived")
+
+    def spawned(self):
+        """Record every process run_watched starts, so a test can look at its
+        pipes after run_watched has returned or raised."""
+        processes = []
+        real = subprocess.Popen
+
+        def spy(*args, **kwargs):
+            processes.append(real(*args, **kwargs))
+            return processes[-1]
+        return processes, patch.object(release.subprocess, "Popen", side_effect=spy)
+
+    def assert_pipes_closed(self, processes):
+        self.assertEqual(len(processes), 1)
+        self.assertTrue(processes[0].stdout.closed, "stdout pipe left open")
+        self.assertTrue(processes[0].stderr.closed, "stderr pipe left open")
+        self.assertIsNotNone(processes[0].returncode)
+
+    def test_the_pipes_are_closed_after_a_build_succeeds(self):
+        processes, spy = self.spawned()
+        with spy:
+            release.run_watched(["sh", "-c", "echo log >&2; echo /nix/store/x"], os.environ, 30)
+        self.assert_pipes_closed(processes)
+
+    def test_the_pipes_are_closed_after_a_build_fails(self):
+        processes, spy = self.spawned()
+        with spy, self.assertRaises(subprocess.CalledProcessError):
+            release.run_watched(["sh", "-c", "echo broken >&2; exit 3"], os.environ, 30)
+        self.assert_pipes_closed(processes)
+
+    def test_the_pipes_are_closed_after_a_stall(self):
+        processes, spy = self.spawned()
+        with spy, self.assertRaises(release.Stalled):
+            release.run_watched(["sleep", "60"], os.environ, 1, poll=0.1)
+        self.assert_pipes_closed(processes)
 
     def test_a_failing_build_is_a_failure_not_a_stall(self):
         with self.assertRaises(subprocess.CalledProcessError) as failure:
@@ -396,8 +458,8 @@ class StallWatchdogTests(unittest.TestCase):
         for bad in (2, -1, True, "1", None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 release.stall_retries({"stall_retries": bad})
-        self.assertEqual(release.BUILD_STAGES, ("image-build", "installer-iso", "boot-gate"))
-        good = {"image-build": 0, "installer-iso": 1, "boot-gate": 0}
+        self.assertEqual(release.BUILD_STAGES, ("image-build", "installer-iso", "boot-gate", "boot-refusal"))
+        good = {"image-build": 0, "installer-iso": 1, "boot-gate": 0, "boot-refusal": 0}
         self.assertEqual(release.build_stalls({"stall_retries": good}), good)
         for bad in (None, {}, {"image-build": 0}, good | {"boot-gate": 2}, good | {"boot-gate": True},
                     good | {"sign": 0}, [0, 1, 0]):
@@ -1095,7 +1157,9 @@ class RealSignatureTests(unittest.TestCase):
                     "raw_sha256": "b" * 64, "compressed_sha256": release.digest(bundle / f"{prefix}.raw.zst"),
                     "disk_secure_boot": True, "installer_secure_boot": False,
                     "qcow2_byte_equivalent": True, "iso_embedded_raw_verified": True,
-                    "stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 1}})
+                    "secure_boot_refusal": {"refused": True, "refusal": "Access Denied",
+                                            "expected_sha256": "b" * 64, "source_sha256_after": "b" * 64},
+                    "stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 1, "boot-refusal": 0}})
                 release.document(bundle / "release-image-boot.json", {
                     "complete": True, "boots": [{"number": 1}, {"number": 2}],
                     "expected_sha256": "b" * 64, "source_sha256_before": "b" * 64, "source_sha256_after": "b" * 64,
@@ -1112,6 +1176,22 @@ class RealSignatureTests(unittest.TestCase):
                     with patch.dict(os.environ, {"RELEASE_REGRESSION_RUNNER": "velstra-rel-a1b2c3d4"}), \
                             self.assertRaisesRegex(ValueError, "runner"):
                         release.validate_bundle(bundle)
+                    # The disk must have been refused unsigned under the vars it booted under.
+                    good = json.loads((bundle / "image-evidence.json").read_text())
+                    for refusal in (None, {"refused": False, "refusal": "x", "expected_sha256": "b" * 64,
+                                           "source_sha256_after": "b" * 64},
+                                    {"refused": True, "refusal": "", "expected_sha256": "b" * 64,
+                                     "source_sha256_after": "b" * 64},
+                                    {"refused": True, "refusal": "x", "expected_sha256": "c" * 64,
+                                     "source_sha256_after": "b" * 64}):
+                        bad = dict(good)
+                        bad.pop("secure_boot_refusal")
+                        if refusal is not None:
+                            bad["secure_boot_refusal"] = refusal
+                        (bundle / "image-evidence.json").write_text(json.dumps(bad))
+                        with self.subTest(refusal=refusal), self.assertRaisesRegex(ValueError, "refusal"):
+                            release.validate_bundle(bundle)
+                    (bundle / "image-evidence.json").write_text(json.dumps(good))
                     rerun = {"first_failure": "x", "first_job": "y", "failed_in": 1, "attempts": [2], "runs": 1}
                     with patch.object(attempts, "current", return_value={
                             "attempt": 2, "checks": {"image-closure": rerun}, "jobs": {}, "runs": {},
@@ -1231,12 +1311,12 @@ class PublicationContracts(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, directory)
         self.assertEqual(publisher.build_stall_statement(directory), "")
         (directory / "image-evidence.json").write_text(json.dumps(
-            {"stall_retries": {"image-build": 1, "installer-iso": 0, "boot-gate": 1}}))
+            {"stall_retries": {"image-build": 1, "installer-iso": 0, "boot-gate": 1, "boot-refusal": 1}}))
         self.assertEqual(publisher.build_stall_statement(directory),
                          "Release builds retried once after a stalled build (no output for 30 min; "
-                         "a failing build is never retried): image build, boot gate.")
+                         "a failing build is never retried): image build, boot gate, boot refusal.")
         (directory / "image-evidence.json").write_text(json.dumps(
-            {"stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 0}}))
+            {"stall_retries": {"image-build": 0, "installer-iso": 0, "boot-gate": 0, "boot-refusal": 0}}))
         self.assertEqual(publisher.build_stall_statement(directory), "")
 
     def test_release_body_names_checks_retried_after_a_stall(self):

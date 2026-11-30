@@ -34,6 +34,72 @@ await test("the page loads without the script throwing", () => {
 await managementTests(page);
 await fleetTests(page);
 
+// A saved rule 1.0.1 refuses boots as 1.0.0 enforced it (audit 2026-11-27
+// P0-2); `GET /api/v1/status` names each one in `boot_warnings`, and the CLI
+// says so in `show system` and the `configure` banner. The console said
+// nothing. The sandbox API cannot hold a boot record (it lives under /run), so
+// the status answer is the real one with the field added, read by the page's
+// own dashboard code -- collapsed, with the permission already known, as after
+// a password sign-in, where the dashboard used to stop asking for the status.
+await test("the dashboard says which saved rules booted as the previous version", async () => {
+  const seen = await page.evaluate(`(async () => {
+    const real = window.fetch;
+    let asked = 0;
+    const said = 'rule "dmz-out": to a zone with no static address';
+    window.fetch = async (url, opts) => {
+      const response = await real(url, opts);
+      if (!String(url).includes("/api/v1/status")) return response;
+      asked++;
+      if (!window.__bootWarnings) return response;
+      const body = await response.json();
+      body.boot_warnings = window.__bootWarnings;
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const bar = () => document.getElementById("bootwarn");
+    const shown = () => !bar().classList.contains("hidden") && bar().offsetParent !== null;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // The five-second poll would read the status between the steps below.
+    clearInterval(timer);
+    try {
+      goto("dashboard");
+      const details = document.querySelector(".dashboard-details");
+      if (details) details.open = false;
+      await wait(1500);
+      await refreshDashboard();
+      const before = { shown: shown() };
+      // As at a password sign-in (signedIn() resets the flag): the permission
+      // is known before the dashboard has read the status once.
+      bootWarningsRead = false; permission = "read-write"; asked = 0;
+      window.__bootWarnings = [said];
+      await refreshDashboard();
+      const warned = { shown: shown(), text: bar().textContent, asked,
+                       inDetails: !!bar().closest(".dashboard-details") };
+      // Fixed and committed: the next poll clears it, and polling stops.
+      window.__bootWarnings = null; asked = 0;
+      await refreshDashboard();
+      const cleared = { shown: shown(), asked };
+      asked = 0;
+      await refreshDashboard();
+      return { before, warned, cleared, idle: asked, said };
+    } finally {
+      window.fetch = real;
+      window.__bootWarnings = null;
+      timer = setInterval(() => { if (view === "dashboard") refreshDashboard(); }, 5000);
+    }
+  })()`);
+  equal(seen.before.shown, false, "a box with no boot record shows a boot warning");
+  equal(seen.warned.asked, 1, "a collapsed dashboard after a sign-in never asked for the status");
+  check(seen.warned.shown, "the dashboard does not show the boot warning");
+  check(seen.warned.text.includes(seen.said), `the warning does not name the rule:\n${seen.warned.text}`);
+  check(seen.warned.text.includes("commit"), `the warning does not say what to do:\n${seen.warned.text}`);
+  equal(seen.warned.inDetails, false, "the warning hides inside the collapsed diagnostics");
+  equal(seen.cleared.shown, false, "the warning stays after the status stopped naming a rule");
+  equal(seen.cleared.asked, 1, "a showing warning is not re-read");
+  equal(seen.idle, 0, "a collapsed dashboard keeps asking for the status with nothing to show");
+  noThrows("the console threw while showing the boot warning");
+});
+
+
 // --- navigation -------------------------------------------------------------
 
 // One rail entry per call, not sixty in one.

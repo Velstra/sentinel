@@ -56,6 +56,35 @@ class Floors(unittest.TestCase):
         paths = [A + "linux-6.12.118", A + "linux-firmware-20261101", A + "linux-headers-static-6.12"]
         self.assertEqual(floor.floor_failures(paths, KERNEL), [])
 
+    def test_family_floor_covers_every_package_named_after_it(self):
+        family = [{"package": "glibc", "minimum": "2.42-113", "fixes": "release/2.42 head", "family": True}]
+        paths = [A + "glibc-2.42-113", A + "glibc-2.42-113-bin", B + "getent-glibc-2.42-103",
+                 B + "glibc-locales-2.42-103", A + "libglibcompat-1.0"]
+        failures = floor.floor_failures(paths, family)
+        self.assertEqual(len(failures), 2, failures)
+        self.assertTrue(any("getent-glibc-2.42-103" in f for f in failures))
+        self.assertTrue(any("glibc-locales-2.42-103" in f for f in failures))
+        fixed = [A + "glibc-2.42-113", B + "getent-glibc-2.42-113", B + "glibc-locales-2.42-113"]
+        self.assertEqual(floor.floor_failures(fixed, family), [])
+
+    def test_exact_floor_ignores_the_family(self):
+        self.assertEqual(floor.floor_failures(
+            [A + "glibc-2.42-113", B + "glibc-locales-2.42-103"],
+            [{"package": "glibc", "minimum": "2.42-113", "fixes": "x"}]), [])
+
+    def test_shipped_glibc_floor_is_a_family_floor(self):
+        floors = floor.load_floors(json.loads(MANIFEST.read_text()))
+        self.assertTrue(next(f for f in floors if f["package"] == "glibc").get("family"))
+
+    def test_shipped_kernel_floor_is_the_6_18_series(self):
+        # 1.0.1 ships linux 6.18.65; the 1.0.0 kernel (6.12.118) and the
+        # pin's own 6.18.63 must both fail the shipped floor.
+        floors = [f for f in floor.load_floors(json.loads(MANIFEST.read_text())) if f["package"] == "linux"]
+        self.assertEqual(floor.floor_failures([A + "linux-6.18.65", A + "linux-6.18.65-modules"], floors), [])
+        for old in ("6.12.118", "6.18.63"):
+            with self.subTest(old=old):
+                self.assertEqual(len(floor.floor_failures([A + "linux-" + old], floors)), 1)
+
     def test_manifest_validation(self):
         with self.assertRaises(ValueError):
             floor.load_floors({"schema": "wrong", "floors": KERNEL})
@@ -93,6 +122,38 @@ class Replacements(unittest.TestCase):
         failures = floor.replacement_failures([A + "glibc-2.42-103"], [
             {"old": A + "lego-4.35.2", "new": B + "lego-4.35.2"}])
         self.assertEqual(failures, ["replacement inert: no output of the backported lego is in the closure"])
+
+
+class Partial(unittest.TestCase):
+    """The initrd and the installer ISO carry part of the system: a floor or
+    backport whose package they lack is fine, a package below its floor or a
+    replaced path is not (the 1.0.0 UKI initrd and ISO shipped glibc 2.42-103)."""
+
+    GLIBC = [{"package": "glibc", "minimum": "2.42-113", "fixes": "x", "family": True}]
+
+    def test_absent_floor_passes(self):
+        self.assertEqual(floor.floor_failures([A + "systemd-260.5"], KERNEL, partial=True), [])
+
+    def test_below_floor_still_fails(self):
+        failures = floor.floor_failures([A + "glibc-2.42-103", A + "systemd-260.5"], self.GLIBC, partial=True)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("glibc-2.42-103", failures[0])
+
+    def test_replaced_path_fails_and_absent_backport_does_not(self):
+        replacements = [{"old": A + "glibc-2.42-103", "new": B + "glibc-2.42-113"},
+                        {"old": A + "lego-4.35.2", "new": B + "lego-4.35.2"}]
+        self.assertEqual(floor.replacement_failures([B + "glibc-2.42-113"], replacements, partial=True), [])
+        failures = floor.replacement_failures([A + "glibc-2.42-103"], replacements, partial=True)
+        self.assertEqual(failures, [f"replacement did not take: {A}glibc-2.42-103 still ships"])
+
+    def test_partial_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            closure = Path(tmp, "paths")
+            closure.write_text(A + "glibc-2.42-113\n" + A + "systemd-260.5\n")
+            manifest = Path(tmp, "floors.json")
+            manifest.write_text(json.dumps({"schema": floor.SCHEMA, "floors": KERNEL + self.GLIBC}))
+            self.assertEqual(floor.main([str(closure), "--floors", str(manifest), "--partial"]), 0)
+            self.assertEqual(floor.main([str(closure), "--floors", str(manifest)]), 1)
 
 
 class Programs(unittest.TestCase):

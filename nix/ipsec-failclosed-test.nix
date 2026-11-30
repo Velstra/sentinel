@@ -89,7 +89,12 @@ pkgs.testers.runNixOSTest {
       "sentinel-ipsec-provenance"
     else
       "sentinel-ipsec-failclosed";
-  globalTimeout = 480;
+  # A safety net against a hung run, not a property under test. The trap-mode
+  # subtest waits out the kernel's xfrm acquire expiry by design (about 178 s),
+  # and ipsec-provenance as a whole needed about 490-500 s on nested-KVM
+  # builders with 6.18 and with 6.12 alike (379 s for 6.12 on a GitHub runner),
+  # so 480 s cut it off at its last subtest.
+  globalTimeout = 600;
   nodes = {
     client = {
       virtualisation.vlans = [ 2 ];

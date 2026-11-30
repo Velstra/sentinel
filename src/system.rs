@@ -292,7 +292,7 @@ pub(crate) fn compiled_dataplane_enabled(bytes: &[u8]) -> Result<bool> {
     Ok(!compiled.interface.is_empty())
 }
 
-fn static_routes_only_changed(previous: Option<&[u8]>, next: &[u8]) -> bool {
+pub(crate) fn static_routes_only_changed(previous: Option<&[u8]>, next: &[u8]) -> bool {
     let parse = |bytes: &[u8]| -> Option<toml::Value> {
         toml::from_str(std::str::from_utf8(bytes).ok()?).ok()
     };
@@ -782,6 +782,14 @@ thread_local! {
 
 /// The single lockfile that serialises the apply/persist critical section.
 const APPLY_LOCK_PATH: &str = "/run/sentinel/apply.lock";
+
+/// Whether this thread holds any configuration lock (apply.lock or a
+/// transaction lock). Work that waits on the outside world — a feed download,
+/// a DNS lookup — must not run then: every other configuration transaction
+/// would wait with it (audit 2026-11-27 §5.5).
+pub(crate) fn holds_config_lock() -> bool {
+    APPLY_OWNERS.with(|owners| owners.borrow().values().any(|w| w.strong_count() > 0))
+}
 
 /// Serialise the config apply/persist critical section across processes.
 ///
@@ -1364,6 +1372,16 @@ pub fn install_ha_secret(path: &Path, contents: &str) -> Result<()> {
     install_owned_atomic(path, contents, true)
 }
 fn install_owned_atomic(path: &Path, contents: &str, private: bool) -> Result<()> {
+    install_owned_atomic_grouped(path, contents, private, wheel_gid())
+}
+/// [`install_owned_atomic`] with the shared group passed in, so a test can name
+/// a group the caller cannot assign.
+fn install_owned_atomic_grouped(
+    path: &Path,
+    contents: &str,
+    private: bool,
+    wheel: Option<u32>,
+) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::AsRawFd;
@@ -1383,7 +1401,13 @@ fn install_owned_atomic(path: &Path, contents: &str, private: bool) -> Result<()
     if std::fs::metadata(parent)?.uid() == unsafe { libc::geteuid() } {
         match PrivateStage::create(parent, if private { 0o600 } else { 0o640 }) {
             Ok(mut stage) => {
-                if let Some(gid) = (!private).then(wheel_gid).flatten() {
+                // Only root can hand the file to `wheel`. Anyone else owns the
+                // directory as well (checked above), so this is an off-box save
+                // the shared group means nothing for — and fchown to a group
+                // the caller is not in fails (EPERM; EINVAL for a group a
+                // rootless namespace does not map).
+                let root = unsafe { libc::geteuid() } == 0;
+                if let Some(gid) = (!private && root).then_some(wheel).flatten() {
                     anyhow::ensure!(
                         unsafe { libc::fchown(stage.file.as_raw_fd(), !0, gid) } == 0,
                         std::io::Error::last_os_error()
@@ -2263,12 +2287,21 @@ pub fn openssl(args: &[&str]) -> Result<()> {
     run_priv("openssl", args)
 }
 
+/// Lifetime of an automatic management certificate. Browsers refuse a server
+/// certificate valid for more than 398 days (ERR_CERT_VALIDITY_TOO_LONG).
+const AUTOMATIC_TLS_DAYS: u64 = 397;
+/// Renew this long before expiry. A running API checks twice a day (and on
+/// `systemctl reload`); every start checks too.
+const AUTOMATIC_TLS_RENEW_SECS: u64 = 30 * 86_400;
+
 /// Maintain the AUTOMATIC management certificate, never an explicit operator
-/// certificate. Renew missing SANs or an expiring cert using the surviving key,
+/// certificate. A new identity is an ECDSA P-256 key. Renew missing SANs, an
+/// expiring cert, or one valid longer than browsers accept (1.0.0 minted ten
+/// years) using the surviving key, whatever its type,
 /// so config-sync's SPKI pin remains stable. A lost/mismatched key is an error,
 /// not permission to silently replace the appliance's identity. Publish only a
-/// fully verified certificate, atomically; private staging files are0600 from
-/// creation, including during initial RSA generation.
+/// fully verified certificate, atomically; private staging files are 0600 from
+/// creation, including during initial key generation.
 pub fn ensure_self_signed_cert(cert: &Path, key: &Path, cn: &str, sans: &[String]) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let parent = cert
@@ -2338,7 +2371,7 @@ pub fn ensure_self_signed_cert(cert: &Path, key: &Path, cn: &str, sans: &[String
         "-x509",
         "-sha256",
         "-days",
-        "3650",
+        &AUTOMATIC_TLS_DAYS.to_string(),
         "-out",
         certificate_path,
         "-subj",
@@ -2347,7 +2380,15 @@ pub fn ensure_self_signed_cert(cert: &Path, key: &Path, cn: &str, sans: &[String
         &build_san(cn, sans),
     ]);
     if staged_key.is_some() {
-        command.args(["-newkey", "rsa:2048", "-nodes", "-keyout", key_path]);
+        command.args([
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            key_path,
+        ]);
     } else {
         command.args(["-key", key_path, "-passin", "pass:"]);
     }
@@ -2470,7 +2511,12 @@ fn automatic_tls_cert_ready(cert: &Path, cn: &str, sans: &[String]) -> Result<bo
             .context("checking automatic TLS certificate")?
             .success())
     };
-    if !check(&["x509", "-in", cert, "-noout", "-checkend", "2592000"])?
+    let renew = AUTOMATIC_TLS_RENEW_SECS.to_string();
+    // `-checkend N` succeeds when the certificate is still valid N seconds
+    // from now: one that outlives the browser limit is reissued too.
+    let too_long = ((AUTOMATIC_TLS_DAYS + 1) * 86_400).to_string();
+    if !check(&["x509", "-in", cert, "-noout", "-checkend", &renew])?
+        || check(&["x509", "-in", cert, "-noout", "-checkend", &too_long])?
         || !check(&["verify", "-CAfile", cert, cert])?
     {
         return Ok(false);
@@ -2691,6 +2737,19 @@ pub fn bin(name: &str) -> String {
             return exe.to_string_lossy().into_owned();
         }
     }
+    if let Some(var) = bin_var(name)
+        && let Ok(path) = std::env::var(var)
+        && !path.is_empty()
+    {
+        return path;
+    }
+    name.to_string()
+}
+
+/// The environment variable that pins `name` to an absolute store path, set by
+/// the package's wrapper. `None` means a `$PATH` lookup — which, under systemd,
+/// does not include the system profile.
+pub(crate) fn bin_var(name: &str) -> Option<&'static str> {
     let var = match name {
         "hostname" => "SENTINEL_HOSTNAME_BIN",
         "ldapwhoami" => "SENTINEL_LDAPWHOAMI_BIN",
@@ -2754,15 +2813,15 @@ pub fn bin(name: &str) -> String {
         // data-partition encryption (LUKS2): format/open at install, unlock at boot
         "cryptsetup" => "SENTINEL_CRYPTSETUP_BIN",
         "systemd-ask-password" => "SENTINEL_ASK_PASSWORD_BIN",
-        _ => "",
+        // `haproxy -c` gates every reverse-proxy reload.
+        "haproxy" => "SENTINEL_HAPROXY_BIN",
+        "getent" => "SENTINEL_GETENT_BIN",
+        // the installer releases a target disk's holders with these
+        "dmsetup" => "SENTINEL_DMSETUP_BIN",
+        "swapoff" => "SENTINEL_SWAPOFF_BIN",
+        _ => return None,
     };
-    if !var.is_empty()
-        && let Ok(path) = std::env::var(var)
-        && !path.is_empty()
-    {
-        return path;
-    }
-    name.to_string()
+    Some(var)
 }
 
 /// Run a command that needs root: when already root (e.g. the boot service) run
@@ -2962,6 +3021,86 @@ mod tests {
     }
 
     use super::*;
+
+    /// Every tool the source resolves through [`bin`] is pinned by the wrapper.
+    /// An unpinned name falls back to `$PATH`, and a systemd unit's PATH has no
+    /// system profile: `haproxy -c` silently never ran under the API and boot
+    /// services, and `getent` lookups came back empty.
+    #[test]
+    fn every_tool_the_source_runs_is_pinned_by_the_wrapper() {
+        let source;
+        let pins = match option_env!("SENTINEL_TEST_TOOL_PINS") {
+            Some(pins) => pins,
+            None => {
+                source = std::fs::read_to_string(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("flake.nix"),
+                )
+                .expect("local Cargo tests require the repository's actual wrapper definitions");
+                &source
+            }
+        };
+        let pinned: std::collections::BTreeSet<_> = pins
+            .split_whitespace()
+            .filter(|word| word.starts_with("SENTINEL_") && word.ends_with("_BIN"))
+            .collect();
+        let mut names = std::collections::BTreeSet::new();
+        let mut pending = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // The resolver itself, and the helpers that hand a tool name
+                // to it: the privileged runners, the installer's `run` and the
+                // telemetry poller's `command`.
+                for call in [
+                    "bin(\"",
+                    "run_priv(\"",
+                    "escalated_output(\"",
+                    "sudo(\"",
+                    "run(\"",
+                    "run_stdin(\"",
+                    "command(\"",
+                ] {
+                    for (at, _) in text.match_indices(call) {
+                        let rest = &text[at + call.len()..];
+                        let Some(end) = rest.find('"') else { continue };
+                        let name = &rest[..end];
+                        let preceded = text[..at].chars().next_back();
+                        if !name.is_empty()
+                            && preceded.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+                        {
+                            names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            names.contains("haproxy") && names.contains("wg") && names.len() > 40,
+            "{names:?}"
+        );
+        let mut missing = Vec::new();
+        for name in &names {
+            // `sudo` is the setuid wrapper on the wrapper's PATH prefix,
+            // `sentinel-self` resolves to this very binary, and `sh` is what
+            // the telemetry poller's own tests run.
+            if ["sudo", "sentinel-self", "sh"].contains(&name.as_str()) {
+                continue;
+            }
+            match bin_var(name) {
+                Some(var) if pinned.contains(var) => {}
+                other => missing.push(format!("{name} -> {other:?}")),
+            }
+        }
+        assert!(missing.is_empty(), "unpinned tools: {missing:?}");
+    }
 
     /// boothealth: removing the last zone binding stops a persisting agent;
     /// its pinned hooks are released then, and only when there are pins.
@@ -3810,7 +3949,7 @@ mod tests {
                 assert_eq!(secret.mode() & 0o7777, 0o600);
                 assert_eq!(configuration.uid(), unsafe { libc::geteuid() });
                 assert_eq!(secret.uid(), configuration.uid());
-                if let Some(wheel) = wheel_gid() {
+                if let Some(wheel) = wheel_gid().filter(|_| unsafe { libc::geteuid() } == 0) {
                     assert_eq!(configuration.gid(), wheel);
                 }
                 assert_eq!(
@@ -3921,6 +4060,35 @@ mod tests {
             "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// A caller that owns the directory but is not root cannot hand the file
+    /// to `wheel` (EPERM outside, EINVAL for an unmapped group inside a
+    /// rootless sandbox). Off-box saves must not fail on that: only root
+    /// assigns the shared group.
+    #[test]
+    fn an_unprivileged_save_does_not_assign_the_shared_group() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root may assign any group");
+            return;
+        }
+        let directory = std::env::temp_dir().join(format!(
+            "sentinel-unprivileged-group-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("appliance.toml");
+        // No unprivileged process is a member of this group, and no rootless
+        // namespace maps it: fchown to it fails with EPERM or EINVAL.
+        let foreign = 4_000_000_000;
+        install_owned_atomic_grouped(&target, "offline", false, Some(foreign))
+            .expect("an off-box save must not need the shared group");
+        let metadata = std::fs::metadata(&target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "offline");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
+        assert_ne!(metadata.gid(), foreign);
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
@@ -4426,6 +4594,110 @@ mod tests {
         assert_eq!(std::fs::read(fixture.key()).unwrap(), key);
         assert_eq!(cert_pubkey_pin(&fixture.cert()).unwrap(), pin);
         assert_ne!(std::fs::read(fixture.cert()).unwrap(), cert);
+    }
+
+    fn openssl_ok(args: &[&str]) -> bool {
+        Command::new(bin("openssl"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// Whether a certificate's whole lifetime fits in `days` from now: it
+    /// expires within that many days.
+    fn expires_within(cert: &Path, days: u64) -> bool {
+        !openssl_ok(&[
+            "x509",
+            "-in",
+            cert.to_str().unwrap(),
+            "-noout",
+            "-checkend",
+            &(days * 86_400).to_string(),
+        ])
+    }
+
+    /// A browser refuses a server certificate valid for more than 398 days
+    /// (ERR_CERT_VALIDITY_TOO_LONG). A new identity is ECDSA P-256, valid 397.
+    #[test]
+    fn automatic_tls_new_identity_is_p256_and_short_lived() {
+        let fixture = AutomaticTlsFixture::new();
+        fixture.mint();
+        let text = Command::new(bin("openssl"))
+            .args([
+                "pkey",
+                "-in",
+                fixture.key().to_str().unwrap(),
+                "-noout",
+                "-text",
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            text.contains("prime256v1") || text.contains("P-256"),
+            "{text}"
+        );
+        assert!(
+            expires_within(&fixture.cert(), 397),
+            "valid for more than 397 days"
+        );
+        assert!(
+            !expires_within(&fixture.cert(), 396),
+            "valid for less than 396 days"
+        );
+    }
+
+    /// 1.0.0 minted RSA-2048 for ten years. Its first start on a newer build
+    /// reissues the certificate at the allowed lifetime with the SAME key, so
+    /// a config-sync peer's public-key pin survives the upgrade.
+    #[test]
+    fn automatic_tls_overlong_certificate_is_reissued_with_its_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = AutomaticTlsFixture::new();
+        let (cert, key) = (fixture.cert(), fixture.key());
+        assert!(openssl_ok(&[
+            "req",
+            "-x509",
+            "-sha256",
+            "-days",
+            "3650",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-subj",
+            "/CN=fw",
+            "-addext",
+            "subjectAltName=DNS:fw,DNS:localhost,IP:127.0.0.1",
+        ]));
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let key_bytes = std::fs::read(&key).unwrap();
+        let pin = cert_pubkey_pin(&cert).unwrap();
+        ensure_self_signed_cert(&cert, &key, "fw", &["127.0.0.1".into()]).unwrap();
+        assert_eq!(
+            std::fs::read(&key).unwrap(),
+            key_bytes,
+            "the key is the identity"
+        );
+        assert_eq!(cert_pubkey_pin(&cert).unwrap(), pin);
+        assert!(
+            expires_within(&cert, 397),
+            "the ten-year certificate was kept"
+        );
+        let reissued = std::fs::read(&cert).unwrap();
+        ensure_self_signed_cert(&cert, &key, "fw", &["127.0.0.1".into()]).unwrap();
+        assert_eq!(
+            std::fs::read(&cert).unwrap(),
+            reissued,
+            "a compliant one is kept"
+        );
     }
 
     // A workstation with no agent socket once answered `show flows` with 1481

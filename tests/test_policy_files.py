@@ -25,6 +25,14 @@ class ClaWorkflowTests(unittest.TestCase):
         self.assertEqual(len(uses), 1, uses)
         self.assertRegex(uses[0], r"^contributor-assistant/github-action@[0-9a-f]{40}$")
 
+    def test_the_job_stays_off_until_the_owner_enforces_it(self):
+        # The CLA question is undecided and CLA.md is a draft: until the owner
+        # sets the repository variable, the job is skipped, so it neither asks
+        # anybody to sign nor fails pull requests on its placeholder action.
+        condition = re.search(r"(?ms)^    if: >-\n(.*?)^    runs-on:", self.workflow).group(1)
+        self.assertRegex(condition, r"^\s*vars\.CLA_ENFORCED == 'true' &&\s*\(")
+        self.assertTrue(condition.rstrip().endswith(")"), condition)
+
     def test_untrusted_pull_request_code_is_never_checked_out(self):
         self.assertIn("pull_request_target", self.workflow)
         self.assertNotIn("actions/checkout", self.workflow)

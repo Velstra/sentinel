@@ -24,6 +24,7 @@ mod boot_fallback;
 mod build_info;
 mod capture;
 mod clock;
+mod cloud_seed;
 mod commit_guard;
 mod compile;
 mod config;
@@ -50,6 +51,7 @@ mod installer_tui;
 mod ipsec;
 mod ipsec_guards;
 mod journal;
+mod link_names;
 mod lockout;
 mod lookup;
 mod metrics;
@@ -283,7 +285,15 @@ enum Command {
     },
     /// Retry the durable HA configuration outbox (systemd worker).
     #[command(hide = true)]
-    SyncConfig,
+    SyncConfig {
+        /// Keep retrying while a peer has not taken its push; exit when the
+        /// outbox is empty (the service).
+        #[arg(long, conflicts_with = "rearm")]
+        watch: bool,
+        /// Start the worker again if a push is still queued (its ExecStopPost).
+        #[arg(long)]
+        rearm: bool,
+    },
     /// Refresh time-, DNS- and feed-dependent firewall state from live intent.
     #[command(hide = true)]
     RefreshFirewall,
@@ -446,6 +456,10 @@ enum Command {
         /// The editable configuration to seed.
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
+        /// First look for a local config drive / NoCloud seed (`cidata`,
+        /// `config-2`) and import what it offers, when there is nothing saved.
+        #[arg(long)]
+        import_datasource: bool,
     },
     /// Protect persisted revision credentials before management/login starts.
     #[command(hide = true)]
@@ -605,6 +619,14 @@ enum Command {
     ApplyRecovery {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
+        /// Keep looking once a second while a transaction is open; exit when
+        /// none is (the path-activated service).
+        #[arg(long, conflicts_with = "rearm")]
+        watch: bool,
+        /// Start the watcher again if a transaction still waits (the
+        /// service's ExecStopPost).
+        #[arg(long)]
+        rearm: bool,
     },
     /// Revert a provisional management revision or the running CLI configuration.
     ConfirmRollback {
@@ -704,6 +726,10 @@ enum Command {
         /// document a running box answers at `/api/v1/openapi.json`.
         #[arg(long)]
         openapi: bool,
+        /// Renew the management TLS certificate as a start would, then exit
+        /// (the unit's reload; the running API swaps it in on SIGHUP).
+        #[arg(long)]
+        renew_tls: bool,
     },
     /// Wake a host on the LAN: send a Wake-on-LAN magic packet to a MAC address
     /// (an operational action, not persistent config). Broadcasts on the given
@@ -835,7 +861,9 @@ async fn main() -> Result<()> {
             configure(&config, no_apply)
         }
         Command::ServiceReadiness { unit } => repl::service_readiness(&unit),
-        Command::SyncConfig => configsync::flush(),
+        Command::SyncConfig { watch: true, .. } => configsync::watch(),
+        Command::SyncConfig { rearm: true, .. } => configsync::rearm(),
+        Command::SyncConfig { .. } => configsync::flush_once(),
         Command::RefreshFirewall => refresh_firewall(),
         Command::Show { args } => show_op(&args),
         Command::Observe { operation } => observe::run(operation),
@@ -941,7 +969,11 @@ async fn main() -> Result<()> {
             wren_out,
         } => apply_boot(&config, &out, &wren_out),
         Command::ApplyBootLate { config } => apply_boot_late(config.as_deref()),
-        Command::SeedFactory { factory, config } => factory_seed::run(&factory, &config),
+        Command::SeedFactory {
+            factory,
+            config,
+            import_datasource,
+        } => factory_seed::run(&factory, &config, import_datasource),
         Command::ProtectArchives { config, create } => archive::protect_archives(&config, create),
         Command::OwnedFileProbe { path } => {
             print!("{}", system::owned_file_probe(&path)?);
@@ -962,6 +994,14 @@ async fn main() -> Result<()> {
         }
         Command::ApplyConsole { config } => apply_console(config.as_deref()),
         Command::Apply { file, out, reload } => {
+            // Fetch outside the lock (§5.5), and only for a candidate that
+            // admission would take: a refused one fetches nothing.
+            if let Ok(candidate) = Appliance::load(&file)
+                && admission::check_saved(std::path::Path::new(DEFAULT_CONFIG), true, &candidate)
+                    .is_ok()
+            {
+                repl::refresh_groups(&candidate);
+            }
             let _lock = system::apply_lock()?;
             confirm::ensure_idle_for_write(reload.is_some())?;
             safe_apply::ensure_writable(std::path::Path::new(DEFAULT_CONFIG))?;
@@ -977,7 +1017,23 @@ async fn main() -> Result<()> {
             safe_apply::apply_pending(&config, &id, &live_apply(true))
         }
         Command::BootVerify { config } => boot_fallback::verify(&config, &live_apply(true)),
-        Command::ApplyRecovery { config } => {
+        Command::ApplyRecovery {
+            config,
+            watch: true,
+            ..
+        } => match safe_apply::watch(&config, &live_apply(true)) {
+            Err(error) if safe_apply::gave_up(&error) => {
+                eprintln!("error: {error:#}");
+                std::process::exit(safe_apply::GAVE_UP_EXIT);
+            }
+            other => other,
+        },
+        Command::ApplyRecovery {
+            config,
+            rearm: true,
+            ..
+        } => safe_apply::rearm(&config),
+        Command::ApplyRecovery { config, .. } => {
             match safe_apply::recover(&config, &live_apply(true), false, false) {
                 // One failed attempt on the way to the bound is logged, not a
                 // failed unit: the unit's OnFailure= alert is for giving up.
@@ -1023,10 +1079,14 @@ async fn main() -> Result<()> {
             no_apply,
             token_file,
             openapi,
+            renew_tls,
         } => {
             if openapi {
                 print!("{}", openapi::pretty());
                 return Ok(());
+            }
+            if renew_tls {
+                return api::renew_tls_files(&listen, &config, &token_file);
             }
             api::serve(&listen, &config, live_apply(!no_apply), &token_file).await
         }
@@ -1204,6 +1264,11 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
     {
         eprintln!("{}", ui::red(&status.describe()));
     }
+    if act.enabled
+        && let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy())
+    {
+        eprintln!("{}", ui::red(&text));
+    }
 
     if std::io::stdin().is_terminal() {
         eprintln!("{}", ui::bold("Sentinel configuration mode"));
@@ -1327,6 +1392,36 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
 /// The periodic service must re-render what was actually committed, not undo
 /// a live-only CLI edit by replaying the older saved boot configuration.
 fn refresh_firewall() -> Result<()> {
+    let saved = std::path::Path::new(DEFAULT_CONFIG);
+    let running = std::path::Path::new(session::Session::RUNNING);
+    // Fetch and resolve before the lock, never under it (audit 2026-11-27
+    // §5.5): every other configuration transaction waits on that lock. The
+    // intent read here can be one a commit is about to replace — this unit is
+    // what a commit enqueues for groups it had no answer for — so once the
+    // lock is ours a group still without an answer gets one more fetch, with
+    // the lock released again.
+    for attempt in 0..2 {
+        if let Ok(source) = firewall_refresh_source(saved, running)
+            && let Ok(intent) = Appliance::load_lenient(source)
+        {
+            repl::refresh_groups(&intent);
+        }
+        let lock = system::apply_lock()?;
+        let source = firewall_refresh_source(saved, running)?;
+        if attempt == 0
+            && let Ok(intent) = Appliance::load_lenient(source)
+            && !(feed::unfetched(&intent).is_empty() && domain::unresolved(&intent).is_empty())
+        {
+            drop(lock);
+            continue;
+        }
+        return refresh_firewall_locked();
+    }
+    refresh_firewall_locked()
+}
+
+/// [`refresh_firewall`] once the lock is held and the groups are fetched.
+fn refresh_firewall_locked() -> Result<()> {
     let _lock = system::apply_lock()?;
     // A failed restore may have left an already-restored firewall in service
     // while RUNNING still describes the unconfirmed candidate. Do not replay
@@ -1380,8 +1475,9 @@ fn apply_candidate(
     out: &std::path::Path,
     reload: Option<&str>,
 ) -> Result<()> {
-    // Resolve domain groups before compiling: the compiler only knows addresses,
-    // and this is also the periodic refresh — the timer re-runs exactly this.
+    // Fold in the groups before compiling: the compiler only knows addresses.
+    // Only answers on record are read — the caller holds apply.lock, and the
+    // fetching ran before it (`refresh_firewall`, `repl::refresh_groups`).
     let appliance = identity::with_resolved(&feed::with_fetched(&domain::with_resolved(candidate)));
     // Validation saw feed groups empty. A refresh whose fetched feed no longer
     // fits the data plane leaves the running policy in force and says why.
@@ -1425,6 +1521,11 @@ fn apply_boot(
     // Serialise against a `commit`/API `PUT` that lands mid-boot: this stage
     // stages through the same fixed temp names, so an interleaved writer could
     // corrupt a networkd unit or velstra.toml. Best-effort, held for the stage.
+    // Fetch and resolve before the lock (audit 2026-11-27 §5.5); the seed
+    // below only reads what this recorded.
+    if let Ok(intent) = Appliance::load_lenient(config) {
+        repl::refresh_groups(&intent);
+    }
     let _lock = system::apply_lock()?;
     confirm::ensure_idle_for_write(true)?;
     // Check both selected and default journals before even advancing the boot
@@ -1449,10 +1550,15 @@ fn apply_boot(
     let resolve = |candidate: &Appliance| {
         identity::with_resolved(&feed::with_fetched(&domain::with_resolved(candidate)))
     };
-    let (selected, fallback) = boot_fallback::select_seed(
-        Appliance::load_lenient(config),
-        boot_fallback::read_last_good(config),
-        |candidate| {
+    // What the lenient load ran differently from how it is written (rules this
+    // version refuses), published below when the saved configuration is the
+    // one that boots.
+    let (saved, legacy) = match Appliance::load_lenient_noted(config) {
+        Ok((appliance, legacy)) => (Ok(appliance), legacy),
+        Err(error) => (Err(error), Vec::new()),
+    };
+    let (selected, fallback) =
+        boot_fallback::select_seed(saved, boot_fallback::read_last_good(config), |candidate| {
             // Every refusal of the boot configuration lands here, including
             // Sentinel-side capacity checks of the RESOLVED config (a feed that
             // grew), so each one takes the fallback rather than failing boot.
@@ -1462,9 +1568,16 @@ fn apply_boot(
                 .to_toml()
                 .context("compiling firewall config")?;
             agent_contract::check_rendered(&rendered, &[candidate]).map(drop)
-        },
-    )?;
+        })?;
+    // `hw-id` names first: everything below (the agent's uplink, presence
+    // warnings, the rendered units networkd matches by name) reads them.
+    link_names::apply_at_boot(&selected);
     let appliance = resolve(&selected);
+    // Booted as it is — admission, not boot, refuses a stored marker — but
+    // said where the operator will look first.
+    if let Some(warning) = redact::stored_marker_warning(&selected) {
+        eprintln!("warning: {warning}");
+    }
 
     // Compile BOTH configs before writing either, so a compile error can't leave
     // a half-seeded system (velstra written, wren missing). Rendering is pure and
@@ -1504,6 +1617,8 @@ fn apply_boot(
     if let Some(status) = fallback {
         let running = (status.applied != boot_fallback::Applied::Nothing).then_some(&selected);
         boot_fallback::publish(running, &status)?;
+    } else {
+        boot_fallback::publish_legacy(&legacy)?;
     }
     Ok(())
 }
@@ -2449,7 +2564,9 @@ fn interactive_install(
     install::execute(&chosen, answers.raid, source, &crypto)?;
     // Seeded after the image is written, because the data partition it lands on
     // is created by the install.
-    install::seed_config(&chosen, answers.raid, &toml, &crypto)?;
+    install::seed_config(&chosen, answers.raid, &toml, &crypto).context(
+        "the image is written but the initial configuration could not be saved; the installation is incomplete",
+    )?;
     println!("\nInstalled. Remove the medium and reboot; the box comes up configured.");
     Ok(())
 }
@@ -2819,6 +2936,9 @@ fn show_op(args: &[String]) -> Result<()> {
             println!("hostname:   {}", system::current_hostname());
             if let Some(status) = boot_fallback::read_status() {
                 println!("config:     {}", ui::red(&status.describe()));
+            }
+            if let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy()) {
+                println!("config:     {}", ui::red(&text));
             }
             print!("firewall:   ");
             run_show(&system::bin("systemctl"), &["is-active", "velstra.service"])?;
@@ -4598,6 +4718,33 @@ mod tests {
         for bad in ["0", "5001", "-1", "1e6", "all", "50; id"] {
             assert!(firewall_log_args(bad, None).is_err(), "accepted {bad:?}");
         }
+    }
+    /// Audit 2026-11-27 §5.5: the firewall apply runs holding apply.lock, and
+    /// every other configuration transaction waits on it. A feed download
+    /// (up to 20 s a URL) or a DNS lookup there made all of them wait for
+    /// somebody else's web server. The apply reads what was fetched; fetching
+    /// happens before the lock is taken.
+    #[test]
+    fn the_locked_firewall_apply_never_fetches_a_feed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let candidate = super::Appliance::from_toml(&format!(
+            "[system]\nhostname = \"fw\"\n[firewall.group.feed]\n\
+             unfetched = [\"https://127.0.0.1:{port}/never-fetched-{}.txt\"]\n",
+            std::process::id()
+        ))
+        .unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("sentinel-locked-apply-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("velstra.toml");
+        super::apply_candidate(&candidate, &out, None).unwrap();
+        assert!(
+            listener.accept().is_err(),
+            "the locked apply contacted the feed publisher"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

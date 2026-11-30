@@ -1,6 +1,9 @@
 # Boot the exact externally signed Community disk, without modifying its guest
 # closure. The first counted boot must pass product health before blessing;
-# the second checks Secure Boot and persistence of that permanent selection.
+# the second checks persistence of that permanent selection. Secure Boot is
+# proven by the firmware vars each boot ran under (read after the boot) plus
+# the negative control nix/release-image-refusal.nix, run once per package
+# job: Linux 6.18's EFI stub no longer prints "UEFI Secure Boot is enabled".
 # A permanent entry does not schedule boot-count assessment again. This is not
 # a second runtime-health assessment, dataplane test or installer test.
 { pkgs, self, signedImage, expectedSha256, pkCert, kekCert, dbCert }:
@@ -14,17 +17,7 @@ let
   publicPk = publicCertificate "PK" pkCert;
   publicKek = publicCertificate "KEK" kekCert;
   publicDb = publicCertificate "db" dbCert;
-  guid = "a5a5a5a5-1234-5678-9abc-def012345678";
-  vars = pkgs.runCommand "release-ovmf-vars.fd"
-    { nativeBuildInputs = [ pkgs.python3Packages.virt-firmware ]; } ''
-    virt-fw-vars \
-      --input ${(pkgs.OVMF.override { secureBoot = true; }).fd}/FV/OVMF_VARS.fd \
-      --output $out \
-      --set-pk ${guid} ${publicPk} \
-      --add-kek ${guid} ${publicKek} \
-      --add-db ${guid} ${publicDb} \
-      --secure-boot
-  '';
+  vars = import ./release-image-vars.nix { inherit pkgs publicPk publicKek publicDb; };
 in assert builtins.match "[0-9a-f]{64}" expectedSha256 != null;
 pkgs.testers.runNixOSTest {
   name = "sentinel-exact-release-image-boot";
@@ -47,6 +40,7 @@ pkgs.testers.runNixOSTest {
     import json
     import os
     from pathlib import Path
+    import base64
     import queue
     import re
     import socket
@@ -77,10 +71,12 @@ pkgs.testers.runNixOSTest {
         line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         assert not any(failure in line for failure in
                        ("[FAILED]", "[DEPEND]", "Failed to start ")), ("failed boot unit", line)
+        assert "UEFI Secure Boot is disabled" not in line, ("Secure Boot is disabled", line)
         if "boot health:" in line:
             assert "boot health: saved config, services, links and XDP are ready" in line, ("failed product assessment", line)
         markers = {
-            "secure-boot": re.escape("EFI stub: UEFI Secure Boot is enabled"),
+            # Optional: Linux <= 6.12 prints it, 6.18's stub does not.
+            "efi-stub": re.escape("EFI stub: UEFI Secure Boot is enabled"),
             "product-health": re.escape("boot health: saved config, services, links and XDP are ready"),
             "boot-blessed": re.escape("Finished Mark the Current Boot Loader Entry as Good"),
             # agetty prints its issue line, then "sentinel-fw login: " with no
@@ -92,22 +88,37 @@ pkgs.testers.runNixOSTest {
         }
         for name, marker in markers.items():
             if re.search(marker, line):
-                if name == "secure-boot":
+                if name in ("efi-stub", "multi-user"):
                     assert name not in observed, ("unexpected reboot during assessment", name)
                 observed.setdefault(name, number)
 
     def require_markers(observed, require_bless):
-        required = {"secure-boot", "multi-user", "login-prompt"}
+        required = {"multi-user", "login-prompt"}
         if require_bless:
             required.update({"product-health", "boot-blessed"})
         assert required <= observed.keys(), ("missing boot milestones", sorted(required - observed.keys()))
-        assert observed["secure-boot"] < observed["multi-user"], observed
-        assert observed["secure-boot"] < observed["login-prompt"], observed
-        if "product-health" in observed:
-            assert observed["secure-boot"] < observed["product-health"], observed
+        if "efi-stub" in observed:
+            assert observed["efi-stub"] < observed["multi-user"], observed
+            assert observed["efi-stub"] < observed["login-prompt"], observed
+            if "product-health" in observed:
+                assert observed["efi-stub"] < observed["product-health"], observed
         if "boot-blessed" in observed:
             assert observed["product-health"] < observed["boot-blessed"], observed
         return sorted(required)
+
+    def certificate_hex(pem):
+        body = "".join(line for line in pem.splitlines() if line and not line.startswith("-----"))
+        return base64.b64decode(body).hex()
+
+    def require_secure_boot_vars(document, certificates):
+        """The vars a boot ran under: Secure Boot on, user mode, and the
+        release PK, KEK and db enrolled (virt-fw-vars --output-json)."""
+        variables = {v["name"]: str(v.get("data", "")).lower() for v in document["variables"]}
+        assert variables.get("SecureBootEnable") == "01", ("Secure Boot is not enabled in the boot vars", variables.get("SecureBootEnable"))
+        assert variables.get("CustomMode", "00") == "00", ("boot vars are in custom mode", variables.get("CustomMode"))
+        for name in ("PK", "KEK", "db"):
+            assert certificate_hex(certificates[name]) in variables.get(name, ""), ("release certificate not enrolled", name)
+        return {"SecureBootEnable": True, "CustomMode": False, "PK": True, "KEK": True, "db": True}
 
     def boot_once(machine, require_bless, log):
         # Only a host-side test-driver handshake. There is no guest agent in
@@ -130,7 +141,7 @@ pkgs.testers.runNixOSTest {
                     time.sleep(0.05)
             future.result(timeout=30)
             observed = {}
-            required = {"secure-boot", "multi-user", "login-prompt"}
+            required = {"multi-user", "login-prompt"}
             if require_bless:
                 required.update({"product-health", "boot-blessed"})
             deadline = time.monotonic() + 240
@@ -162,6 +173,9 @@ pkgs.testers.runNixOSTest {
     qemu_img = "${nodes.machine.virtualisation.qemu.package}/bin/qemu-img"
     sfdisk = "${pkgs.util-linux}/bin/sfdisk"
     mdir = "${pkgs.mtools}/bin/mdir"
+    virt_fw_vars = "${pkgs.python3Packages.virt-firmware}/bin/virt-fw-vars"
+    certificates = {name: Path(path).read_text() for name, path in
+                    (("PK", "${publicPk}"), ("KEK", "${publicKek}"), ("db", "${publicDb}"))}
     boot_records: list[dict[str, object]] = []
     report: dict[str, object] = {
         "scope": "exact signed Community disk: first-boot health assessment and second-boot permanent-selection persistence",
@@ -191,13 +205,27 @@ pkgs.testers.runNixOSTest {
             os.environ["NIX_DISK_IMAGE"] = str(overlay)
             # This file is created from the public-certificate vars template
             # once and deliberately retained across both cold boots.
-            os.environ["NIX_EFI_VARS"] = str(Path(scratch, "firmware-vars.fd"))
+            vars_path = Path(scratch, "firmware-vars.fd")
+            os.environ["NIX_EFI_VARS"] = str(vars_path)
+            report["vars_fixture_sha256"] = hash_file("${vars}")
+
+            def vars_state(path, label):
+                document = Path(scratch, f"vars-{label}.json")
+                subprocess.run([virt_fw_vars, "-i", str(path), "--output-json", str(document)],
+                               check=True, stdout=subprocess.DEVNULL)
+                return require_secure_boot_vars(json.loads(document.read_text()), certificates)
+
             for number in (1, 2):
                 serial_log = output / f"boot-{number}.serial.log"
+                # Before each boot: the vars it is about to run under enforce.
+                # The driver copies the fixture on the first start and keeps
+                # the copy across both cold boots.
+                vars_state(vars_path if vars_path.exists() else Path("${vars}"), f"before-{number}")
                 milestones = boot_once(machine, require_bless=number == 1, log=serial_log)
+                secure_boot = vars_state(vars_path, f"after-{number}")
                 subprocess.run([qemu_img, "convert", "-O", "raw", str(overlay), str(inspection)], check=True)
                 permanent = require_entry(entries(inspection), permanent=True)
-                boot_records.append({"number": number, "milestones": milestones,
+                boot_records.append({"number": number, "milestones": milestones, "secure_boot_vars": secure_boot,
                                      "health_assessment_expected": number == 1,
                                      "permanent_entries": permanent, "serial_sha256": hash_file(serial_log)})
                 inspection.unlink()

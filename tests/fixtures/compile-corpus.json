@@ -1,0 +1,757 @@
+[
+  {
+    "source": "examples/quickstart.toml",
+    "toml": "# Network sample. On an installed box keep the installer-created login/group\n# sections; examples/quickstart.cli applies these settings without deleting them.\n# Replace eth0/eth1 with the two names reported by `sentinel show interfaces`.\n[system]\nhostname = \"edge-a\"\n\n[zone.wan]\ndefault_action = \"drop\"\n[zone.lan]\n# LAN may initiate traffic to all destinations, not only the WAN zone.\ndefault_action = \"accept\"\n\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\naddress = \"dhcp\"\n\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"192.168.50.1/24\"\n[interface.dhcp-server]\npool-offset = 100\npool-size = 50\ndns = [\"192.168.50.1\"]\n\n# DHCP bootstrap replies cannot be matched as an ordinary established flow\n# while WAN has not acquired its address yet.\n[[rule]]\nname = \"wan-dhcp\"\nfrom = \"wan\"\nproto = \"udp\"\nport = \"68\"\naction = \"accept\"\n\n[[nat.source]]\nname = \"wan-masquerade\"\nzone = \"wan\"\n\n[services.dns]\nupstream = [\"1.1.1.1\", \"9.9.9.9\"]\nserve-on = [\"eth1\"]\n\n[services.web]\nenable = true\nlisten-address = \"192.168.50.1\"\nport = 8443\ntls = true\n",
+    "compiled": "9088bbb7a8c9bcb609cb3ae1195e1283378e4623ed23b40b44f1534e09575e66"
+  },
+  {
+    "source": "example-appliance.toml",
+    "toml": "# Velstra Sentinel — factory-default appliance config.\n#\n# Minimal on purpose: the box discovers the network interfaces it actually has\n# and surfaces them in `configure` (unassigned). You then assign each a zone and\n# address and add firewall rules. `commit` applies changes to the running system\n# live (no reboot).\n\n[system]\nhostname = \"sentinel-fw\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/admission.rs:150",
+    "toml": "[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"192.0.2.1/24\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"198.51.100.1/24\"\n[[rule]]\nname = \"deny-telnet\"\nfrom = \"lan\"\nto = \"wan\"\naction = \"reject\"\nproto = \"tcp\"\nport = 23\n",
+    "compiled": "d0916946487800ac65ed62fd1c8d5d6a966de881f3698da2fb7ca1d965383b2e"
+  },
+  {
+    "source": "src/api.rs:4508",
+    "toml": "\n[system]\nhostname = \"sentinel-a\"\n\n[system.config-sync]\npeer = [\"10.43.0.41\"]\nsecret = \"unit-test-shared-state-credential-32-bytes\"\n\n[[interface]]\nname = \"wan\"\naddress = \"10.43.0.40/24\"\nzone = \"wan\"\n\n[protocols]\nrouter-id = \"10.43.0.40\"\n\n[[protocols.vrrp]]\nname = \"cloud\"\ninterface = \"wan\"\nvrid = 42\npriority = 200\nvirtual-address = [\"10.43.0.254\"]\n\n[firewall]\nstateful = false\n",
+    "compiled": "7de8198a9d091c5449c51416fd0bb463a96ad19a830292120f29c9fe6e251acf"
+  },
+  {
+    "source": "src/api.rs:4537",
+    "toml": "\n[system]\nhostname = \"sentinel-b\"\n\n[system.config-sync]\npeer = [\"10.43.0.40\"]\nsecret = \"unit-test-shared-state-credential-32-bytes\"\n\n[system.conntrack-sync]\nlisten = \"10.43.0.41:5429\"\npeer = [\"10.43.0.40:5429\"]\n\n[[interface]]\nname = \"wan\"\naddress = \"10.43.0.41/24\"\nzone = \"wan\"\n\n[protocols]\nrouter-id = \"10.43.0.41\"\n\n[[protocols.vrrp]]\nname = \"cloud\"\ninterface = \"wan\"\nvrid = 42\npriority = 100\nvirtual-address = [\"10.43.0.253\"]\n",
+    "compiled": "b84609f6a87f2b67f113c413442dd3bf126e24fe65e56351cb0310dd8ffb15c2"
+  },
+  {
+    "source": "src/api.rs:5007",
+    "toml": "\n[system]\nhostname=\"advisory-test\"\n[[interface]]\nname=\"lan0\"\nzone=\"lan\"\naddress=\"198.18.120.11/24\"\n[[interface]]\nname=\"wan0\"\nzone=\"wan\"\naddress=\"198.18.110.11/24\"\n[[rule]]\nname=\"telnet\"\nfrom=\"lan\"\nto=\"wan\"\nproto=\"tcp\"\nport=23\naction=\"reject\"\n",
+    "compiled": "e4d940c37cf553ac2996165508a3ebf31e273fb6bb048567cd8875919a9a463a"
+  },
+  {
+    "source": "src/archive.rs:399",
+    "toml": "\n[system]\nhostname = \"old\"\n[zone.lan]\n[zone.wan]\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"192.0.2.1/24\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"198.51.100.1/24\"\n[[rule]]\nname = \"ambiguous\"\nfrom = \"lan\"\nto = \"wan\"\naction = \"drop\"\nproto = \"tcp\"\nport = 443\n",
+    "compiled": "273a2f09be0f78080dd613fd0a9118525cd294928f573fb7a90334742714fdec"
+  },
+  {
+    "source": "src/boot_fallback.rs:463",
+    "toml": "\n[system]\nhostname = \"fw\"\n[services.ssh]\nenable = true\n[zone.lan]\n[zone.wan]\n[zone.firewall]\nlocal = true\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"192.0.2.1/24\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"198.51.100.1/24\"\n[[rule]]\nname = \"ssh-from-lan\"\nfrom = \"lan\"\nto = \"firewall\"\nproto = \"tcp\"\nport = 22\naction = \"accept\"\nlimit = 10\n[[rule]]\nname = \"web-out\"\nfrom = \"lan\"\nto = \"wan\"\nproto = \"tcp\"\nport = 443\naction = \"accept\"\n[[rule]]\nname = \"drop-telnet\"\nfrom = \"wan\"\nproto = \"tcp\"\nport = 23\naction = \"drop\"\n[[nat.destination]]\nname = \"pf\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 8080\nto = \"192.0.2.10:80\"\n",
+    "compiled": "69d4a6347e9cb2c9eb1494383eaee9a6e7be6a5ff4336e114ed74d87c6dcbd47"
+  },
+  {
+    "source": "src/compile/contract_tests.rs:39",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\naddress = \"198.51.100.2/24\"\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"192.168.50.1/24\"\n[zone.wan]\ndefault_action = \"drop\"\n[zone.lan]\ndefault_action = \"accept\"\n",
+    "compiled": "4eafe5bafad79cd2262941a1f27520c0af5dbf3f325844437244af0d4be21642"
+  },
+  {
+    "source": "src/compile/contract_tests.rs:362",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"192.168.50.1/24\"\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\naddress = \"198.51.100.2/24\"\n[firewall]\ndefault_action = \"drop\"\n[firewall.group.address]\nadmins = [\"192.168.50.5\"]\n",
+    "compiled": "e288d4e812a638671e36016811eeeb9b48b7cab22ecc52a871d59d1b464aeefb"
+  },
+  {
+    "source": "src/compile/contract_tests.rs:527",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\naddress = \"dhcp\"\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"192.168.50.1/24\"\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"192.168.50.10:443\"\nhairpin = true\n",
+    "compiled": "2ac36ea252a70f329be3002657bb5ab7adbe040a96c20ffb9c30b36eb2cccf06"
+  },
+  {
+    "source": "src/compile.rs:1783",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[firewall]\nsource-validation = \"loose\"\n\n[zone.wan]\nsource-validation = \"strict\"\n\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n",
+    "compiled": "efae1e3351d2c243b8f49099c5fd4213e904c0d45be9fcc8b991cf8b1dc4afee"
+  },
+  {
+    "source": "src/compile.rs:1862",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"web-in\"\nfrom = \"wan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 443\n[[rule]]\nname = \"office-ssh\"\nfrom = \"wan\"\nsource = \"203.0.113.0/24\"\naction = \"accept\"\nproto = \"tcp\"\nport = 22\n[[rule]]\nname = \"legacy-smb\"\nfrom = \"wan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 445\n",
+    "compiled": "4d9b8ef362820105f951132090c945c03be22dbc51206a5ba8d0ab1d91255b80"
+  },
+  {
+    "source": "src/compile.rs:1945",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"icmp-in\"\nfrom = \"wan\"\naction = \"accept\"\nproto = \"icmp\"\n",
+    "compiled": "82955863c1d5100d56a4424fb63dd5c5b692db44fc5f299fd374dd0ce4db52a7"
+  },
+  {
+    "source": "src/compile.rs:1982",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\naddress6 = \"2001:db8:1::1/64\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"web-in\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 443\n",
+    "compiled": "5d22d7c0b60abb717b2d083c4028298a97d2bd6861963feed5183b85425c1cba"
+  },
+  {
+    "source": "src/compile.rs:2026",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth2\"\nzone = \"lan\"\naddress = \"10.2.0.1/24\"\n[zone.firewall]\nlocal = true\n[[protocols.vrrp]]\nname = \"lan\"\ninterface = \"eth2\"\nvrid = 21\nvirtual-address = [\"10.2.0.100\", \"10.2.0.101\"]\n[[protocols.vrrp]]\nname = \"lan6\"\ninterface = \"eth2\"\nvrid = 22\nvirtual-address = [\"fd42:2::100\"]\n",
+    "compiled": "d2acc5bf061fc5241e13e06bc2a2328117f793b1e2430d8ddd4159e53e5219ba"
+  },
+  {
+    "source": "src/compile.rs:2073",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\naddress6 = \"2001:db8:1::1/64\"\n[zone.firewall]\nlocal = true\n[[rule]]\nname = \"ssh-in\"\nfrom = \"lan\"\nto = \"firewall\"\naction = \"accept\"\nproto = \"tcp\"\nport = 22\n",
+    "compiled": "0cbd2541a7cd547d6fd57e0a87fc16556fdaaea7044b737aeb735e5503b3c324"
+  },
+  {
+    "source": "src/compile.rs:2113",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"dns-in\"\nfrom = \"wan\"\naction = \"accept\"\nproto = \"tcp_udp\"\nport = 53\n",
+    "compiled": "c2bb455165d06a25e1384423944ca359545221a76e11315083eff2bb86e0eb29"
+  },
+  {
+    "source": "src/compile.rs:2193",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[firewall]\nstateful = false\nblock_icmp = true\nblocklist = [\"10.6.6.0/24\", \"192.0.2.5\"]\n\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n\n[[rule]]\nname = \"lan-out\"\nfrom = \"lan\"\nto = \"wan\"\naction = \"accept\"\n",
+    "compiled": "e1c23440dc02b257177ce05bbf33f29c69d932fde2f1104d89a5bf04c0d2c6a2"
+  },
+  {
+    "source": "src/compile.rs:2251",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n\n# A disabled interface: its zone contributes no policy and it gets no binding\n# (so the agent never attaches XDP to it).\n[[interface]]\nname = \"dmz0\"\nzone = \"dmz\"\ndisabled = true\n\n# An active inbound rule and a parked (disabled) one on the same zone pair.\n[[rule]]\nname = \"allow-https-in\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 443\n\n[[rule]]\nname = \"parked\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 8080\ndisabled = true\n\n# A disabled port-forward is not emitted; an active one is.\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:8443\"\n\n[[nat.destination]]\nname = \"parked-fwd\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 2222\nto = \"10.0.0.11:22\"\ndisabled = true\n",
+    "compiled": "741aec3f51ab39dd3d8132ed7de6c1898a0f24c9f44180b1221da4d6c01cb439"
+  },
+  {
+    "source": "src/compile.rs:2328",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[rule]]\nname = \"passive-ftp\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = \"8000-8002\"\n",
+    "compiled": "218d4935bb975ee8d21237ef8bdc230b21d59cdcf46786baf57ab76dfa075786"
+  },
+  {
+    "source": "src/compile.rs:2361",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[load-balancer]]\nname = \"web\"\nzone = \"wan\"\nvip = \"203.0.113.10\"\nproto = \"tcp\"\nport = 443\nbackends = [\"10.0.0.11:8443\", \"10.0.0.12\"]\n",
+    "compiled": "d3a14662e745b955513b3ee56343f642446e8f8e73000e84db63314a9e7d65d8"
+  },
+  {
+    "source": "src/compile.rs:2428",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[rule]]\nname = \"no-doc-server\"\nfrom = \"lan\"\nproto = \"tcp\"\nport = 443\naction = \"drop\"\ndestination = \"192.168.4.0/24\"\n[[rule]]\nname = \"trusted-in\"\nfrom = \"wan\"\nproto = \"tcp\"\nport = 22\naction = \"accept\"\nsource = \"198.51.100.0/24\"\n",
+    "compiled": "dbe3a4f6fb09eb696fcbbec5cc9bbf59ddd1e18cf59f5dce54d4f7f06fe1f3c6"
+  },
+  {
+    "source": "src/compile.rs:2476",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[firewall.group.address]\nblocked = [\"192.168.4.0/24\", \"203.0.113.9\"]\n[[rule]]\nname = \"no-go\"\nfrom = \"lan\"\nproto = \"tcp\"\nport = 443\naction = \"drop\"\ndestination-group = \"blocked\"\n",
+    "compiled": "5f9756821544a27cfda7a2db64d6c5fafb9dbf162cfb2496a0635828b779ac79"
+  },
+  {
+    "source": "src/compile.rs:2510",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"203.0.113.2/24\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"dmz0\"\nzone = \"dmz\"\naddress = \"10.9.0.1/24\"\n[[rule]]\nname = \"https-in\"\nfrom = \"wan\"\nto = \"dmz\"\nproto = \"tcp\"\nport = 443\naction = \"accept\"\n",
+    "compiled": "ce1efc0e8450b6d511e6f6db3fd749e3eb53951ecdd8f954e5b71f4c658148d4"
+  },
+  {
+    "source": "src/compile.rs:2554",
+    "toml": "\n[system]\nhostname=\"zone-reject-repro\"\n[firewall]\ndefault_action=\"accept\"\n[[interface]]\nname=\"lan0\"\nzone=\"lan\"\naddress=\"198.18.120.11/24\"\n[[interface]]\nname=\"wan0\"\nzone=\"wan\"\naddress=\"198.18.110.11/24\"\naddress6=\"2001:db8:110::11/64\"\n[[protocols.static]]\nprefix=\"203.0.113.0/24\"\nvia=\"198.18.110.20\"\n[[rule]]\nname=\"telnet\"\nfrom=\"lan\"\nto=\"wan\"\nproto=\"tcp\"\nport=23\naction=\"reject\"\n",
+    "compiled": "e50bf3a833cce748a0a635d7ffa6c4cb7651ebbfc35b865d07cc847f108c4561"
+  },
+  {
+    "source": "src/compile.rs:2739",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"203.0.113.2/24\"\n[[interface]]\nname = \"dmz0\"\nzone = \"dmz\"\naddress = \"10.9.0.1/24\"\n[[rule]]\nname = \"https-in\"\nfrom = \"wan\"\nto = \"dmz\"\nproto = \"tcp\"\nport = 443\naction = \"accept\"\nsource = \"198.51.100.0/24\"\n",
+    "compiled": "8bb78d3e3883bcc21432f30f918bc09241bc67a13a389780818507fd2b86291a"
+  },
+  {
+    "source": "src/compile.rs:2785",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[rule]]\nname = \"out\"\nfrom = \"lan\"\nto = \"wan\"\nproto = \"tcp\"\nport = 443\naction = \"accept\"\n",
+    "compiled": "d20c35899924a6be245632a82f1b0e241eb3e576252c406b52d4174547ac010e"
+  },
+  {
+    "source": "src/compile.rs:2829",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[rule]]\nname = \"ssh-in\"\nfrom = \"wan\"\nproto = \"tcp\"\nport = 22\naction = \"accept\"\nlimit = 5\n",
+    "compiled": "22ca573191c9f48003ccdd1cbfc8025360ee89d9fc4777ea931f617e326989d1"
+  },
+  {
+    "source": "src/compile.rs:2913",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"203.0.113.2/24\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[nat.source]]\nname = \"carrier\"\nzone = \"wan\"\ncgnat-block-size = 512\n",
+    "compiled": "805f9c21700b8d54a9309b1f469c78a51dcc3c08e32b57b6f1c3698538f1d8a7"
+  },
+  {
+    "source": "src/compile.rs:2991",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[load-balancer]]\nname = \"web\"\nzone = \"wan\"\nvip = \"203.0.113.10\"\nproto = \"tcp\"\nport = 443\nbackends = [\"10.0.0.11:8443\"]\n[[rule]]\nname = \"vip-off\"\nfrom = \"wan\"\nto = \"wan\"\naction = \"drop\"\nproto = \"tcp\"\nport = 443\n",
+    "compiled": "7569b0692c76130c3cddaff2588c40d229a0609caed711a8e982dbca8e320e6c"
+  },
+  {
+    "source": "src/compile.rs:3026",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[load-balancer]]\nname = \"web\"\nzone = \"wan\"\nvip = \"203.0.113.10\"\nproto = \"tcp\"\nport = 443\ndisabled = true\nbackends = [\"10.0.0.11:8443\"]\n",
+    "compiled": "50ca3cd215dd980a69f8ca2ae2bc67ca7e206c6eaa3b9aeb9f847a5b7ef42d67"
+  },
+  {
+    "source": "src/compile.rs:3048",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[rule]]\nname = \"ssh-watch\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 22\nlog = true\n",
+    "compiled": "3d540a348d63f1befeac9a748abc591b55c097505a95eb190a7154b4f45e0f32"
+  },
+  {
+    "source": "src/compile.rs:3082",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[rule]]\nname = \"ssh-from-mgmt\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 22\nsource = \"10.0.0.0/24\"\n",
+    "compiled": "593aa5192d21e5f64971680a850c393cd151d67b35e8ae7b3c05945221eb22dd"
+  },
+  {
+    "source": "src/compile.rs:3115",
+    "toml": "\n[system]\nhostname = \"fw\"\n[firewall.group.address]\nmgmt = [\"10.0.0.0/24\", \"192.0.2.5\"]\n[firewall.group.port]\nweb = [80, 443, \"8080-8080\"]\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[rule]]\nname = \"grouped\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nsource_group = \"mgmt\"\nport_group = \"web\"\n",
+    "compiled": "66f4546107a3bae0686f1e99177bab135202b9b71977a0ac928158ef89d66f4d"
+  },
+  {
+    "source": "src/compile.rs:3171",
+    "toml": "\n[system]\nhostname = \"fw\"\n[services.flow-export]\ncollector = \"10.0.0.50:4739\"\n",
+    "compiled": "fe01da7c4127b13e3e9f31c52e771a2c268f3da2370d6d1983e087ea4faa3338"
+  },
+  {
+    "source": "src/compile.rs:3202",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[firewall.syn-protect]]\nport = 443\n[[firewall.syn-protect]]\nport = 8080\nmss = 1400\n",
+    "compiled": "38c2284c52eb4fce88eb4175299dd27c6a44f7d2464a3f7fabb401da2aaec01a"
+  },
+  {
+    "source": "src/compile.rs:3229",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[[interface]]\nname = \"guest0\"\nzone = \"guest\"\naddress = \"192.168.50.1/24\"\naddress6 = \"2001:db8:50::1/64\"\n\n[services.portal]\nzone = \"guest\"\npassphrase = \"sommer\"\n",
+    "compiled": "36b0f1cf7b6af91517fc843936dee4ccbefe97135d26d3c6e6aa1b1525c28e41"
+  },
+  {
+    "source": "src/compile.rs:3265",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"203.0.113.7/24\"\n",
+    "compiled": "50d4dd4025f9917f67eedecfee807d12919ccf003fbddb0b69d725be248324d5"
+  },
+  {
+    "source": "src/compile.rs:3305",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[[interface]]\nname = \"guest0\"\nzone = \"guest\"\n",
+    "compiled": "8fce1a7fd3aecba46dad99129caf0658055071d3757606a02d5d4ac4204d319e"
+  },
+  {
+    "source": "src/compile.rs:3324",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:8443\"\n",
+    "compiled": "2b61640547dbce469e62e2ea7515200dfbd8604f8094c39dcc27aed8bf571702"
+  },
+  {
+    "source": "src/compile.rs:3356",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"198.51.100.1/24\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:8443\"\nhairpin = true\n",
+    "compiled": "18858b0e112de38a7ad837efaa558f1a0643d7addc44fb498a00cc0aa660653d"
+  },
+  {
+    "source": "src/compile.rs:3407",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:8443\"\nhairpin = true\n",
+    "compiled": "6c17a305a352d1f7fe2e57a1411285e0555f3d91fce8035eae5c071641952cf3"
+  },
+  {
+    "source": "src/compile.rs:3437",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress6 = \"2001:db8:1::1/64\"\n[[nat.npt66]]\nname = \"v6\"\ninterface = \"wan0\"\ninternal = \"fd00:1::/48\"\nexternal = \"2001:db8:1::/48\"\n",
+    "compiled": "75a2830d16853d46542fe67d5792e72c89b2609e24db08c1ee40a027a1012465"
+  },
+  {
+    "source": "src/compile.rs:3467",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"192.0.2.1/24\"\n[[interface]]\nname = \"v6only\"\nzone = \"wan\"\naddress6 = \"dhcp\"\n[[interface]]\nname = \"disabled0\"\nzone = \"wan\"\naddress = \"dhcp\"\ndisabled = true\n",
+    "compiled": "a40361bc72e90929ec21eebd717be10ad39a6c52d4484a99399b9765421dfaca"
+  },
+  {
+    "source": "src/compile.rs:3506",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[nat.source]]\nname = \"wan-masq\"\nzone = \"wan\"\n",
+    "compiled": "dc816a9544021b74058003d4cd4ffd03e52e016eb7775adaffd6d65a7d151988"
+  },
+  {
+    "source": "src/compile.rs:3584",
+    "toml": "\n[system]\nhostname = \"fw\"\n[system.config-sync]\nsecret = \"unit-test-credential-at-least-32-bytes\"\n[system.conntrack-sync]\nlisten = \"0.0.0.0:5429\"\npeer = [\"10.9.0.2\"]\ninterval = 3\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n",
+    "compiled": "3f13328bde58fff95d47978d9cbdd75425d03ad2e167e0b233965a9e7bb1bd77"
+  },
+  {
+    "source": "src/compile.rs:3665",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\naddress = \"192.0.2.1/24\"\n[[interface]]\nname = \"ppp0\"\ntype = \"pppoe\"\nparent = \"eth0\"\nzone = \"wan\"\n[interface.pppoe]\nusername = \"u\"\npassword = \"p\"\n[[interface]]\nname = \"tun0\"\ntype = \"gre\"\nlocal = \"192.0.2.1\"\nremote = \"198.51.100.1\"\nmss = \"1360\"\nzone = \"wan\"\n",
+    "compiled": "0bcf42d59f76317b0a46225e639aae218762f48c52bf01e1685e44e28de5c6a5"
+  },
+  {
+    "source": "src/compile.rs:3705",
+    "toml": "\n[system]\nhostname = \"leaf\"\n[[interface]]\nname = \"eth0\"\nzone = \"underlay\"\naddress = \"10.0.0.1/24\"\n[protocols.bgp]\nlocal-as = 65001\n[evpn]\nvtep-ip = \"10.0.0.1\"\nunderlay-interface = \"eth0\"\n",
+    "compiled": "15cc73e97eb9eaac20511da5900a9b2bc71a437c49448750c4192c5b7050cf94"
+  },
+  {
+    "source": "src/compile.rs:3750",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[[interface]]\nname = \"mgmt0\"\naddress = \"192.0.2.1/24\"\n\n[[interface]]\nname = \"eth9\"\n\n[[interface]]\nname = \"ppp0\"\nzone = \"wan\"\ntype = \"pppoe\"\nparent = \"eth9\"\n[interface.pppoe]\nusername = \"u\"\npassword = \"p\"\n\n[zone.wan]\n[zone.lan]\n",
+    "compiled": "1a6ba267fb35156819e6caf3e2cf88a673d5935a39483e9205c1e85ccfbca064"
+  },
+  {
+    "source": "src/config.rs:21",
+    "toml": "# Velstra Sentinel — declarative appliance config.\n# Declare the whole box here; `sentinel config apply` reconciles to it.\n\n[system]\nhostname = \"sentinel-fw\"\n\n# Global firewall defaults — every zone inherits these unless it overrides them.\n# stateful: allow return traffic for established flows (default true).\n# block_icmp: drop inbound ICMP (default false).  blocklist: global source drops.\n[firewall]\nstateful = true\nblock_icmp = false\nblocklist = []\n\n# Per-zone posture overrides. Zones are arbitrary names; each becomes one\n# data-plane policy. Here ICMP is blocked on the WAN but allowed elsewhere.\n[zone.wan]\nblock_icmp = true\n\n[zone.lan]\nblock_icmp = false\n\n# Interfaces are assigned to a zone. Address is \"dhcp\" or a CIDR. A VLAN\n# subinterface adds `parent` + `vlan`.\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n# A free-text label (shown in `show`, rendered as a comment on the networkd\n# unit) and an administrative disable (link kept down + dropped from the data\n# plane) are available on any interface:\n# description = \"office LAN\"\n# disabled = false\n# Dual-stack: add a static IPv6 (or \"auto\" for SLAAC / accept-RA).\n# address6 = \"2001:db8:1::1/64\"\n\n# A LAN DHCP server on lan0: hand out a pool, advertise DNS + a gateway, and\n# pin a couple of hosts to fixed addresses. In TOML lease-time is seconds (the\n# CLI additionally accepts a human duration like 12h / 1h30m).\n# [interface.dhcp-server]\n# pool-offset = 100\n# pool-size = 100\n# dns = [\"10.0.0.1\"]\n# lease-time = 43200\n# default-router = \"10.0.0.1\"\n# domain = \"lan.example\"\n# [[interface.dhcp-server.static-mapping]]\n# name = \"printer\"\n# mac = \"52:54:00:12:34:56\"\n# ip = \"10.0.0.20\"\n\n# A VLAN subinterface on lan0, in its own zone (802.1Q tagged link). `parent`\n# and `vlan` are inferred from a `<parent>.<id>` name, so naming it \"lan0.20\" is\n# enough; set them explicitly only to override — a name/value mismatch is an error.\n# [[interface]]\n# name = \"lan0.20\"\n# zone = \"iot\"\n# address = \"10.0.20.1/24\"\n\n# IPv6 on the LAN by SLAAC: advertise a /64 and hosts autoconfigure. The router\n# also binds its own address from the prefix, so no separate v6 address needed.\n# [interface.router-advert]\n# prefixes = [\"2001:db8:1::/64\"]\n# dns = [\"2001:db8:1::1\"]\n\n# Stateful DHCPv6 instead of SLAAC (roadmap C7): hand out addresses from a pool\n# inside the advertised prefix. The Managed (M) flag is forced on so clients ask\n# via DHCPv6; a dnsmasq server on the interface leases the addresses.\n# [interface.router-advert]\n# prefixes = [\"2001:db8:1::/64\"]\n# dhcp6-pool = { start = \"2001:db8:1::100\", end = \"2001:db8:1::1ff\", lease-time = 43200 }\n\n# A bridge (switch) that holds the LAN address; the member NICs are listed on\n# the device itself with a `member` array (repeated `member <nic>` in the CLI):\n# [[interface]]\n# name = \"br0\"\n# type = \"bridge\"\n# zone = \"lan\"\n# address = \"10.0.0.1/24\"\n# member = [\"lan1\", \"lan2\"]\n#\n# A bond (link aggregation) — set the mode and the members on the device:\n# [[interface]]\n# name = \"bond0\"\n# type = \"bond\"\n# bond-mode = \"active-backup\"\n# member = [\"lan3\", \"lan4\"]\n#\n# A VLAN-aware bridge does 802.1Q filtering in the switch: mark the bridge\n# `vlan-aware`, then give each member port its tagged VLAN ids and/or a single\n# untagged (PVID) VLAN:\n# [[interface]]\n# name = \"br1\"\n# type = \"bridge\"\n# vlan-aware = true\n# member = [\"lan5\", \"lan6\"]\n# [[interface]]\n# name = \"lan5\"\n# vlan-tagged = [10, 20]\n# vlan-untagged = 1\n#\n# MACVLAN (roadmap C14): a pseudo-NIC with its own MAC on a parent link.\n# [[interface]]\n# name = \"mv0\"\n# type = \"macvlan\"\n# parent = \"eth0\"\n# macvlan-mode = \"bridge\"        # bridge (default) | private | vepa | passthru\n# address = \"10.0.0.9/24\"\n#\n# QinQ (roadmap C14): stack a C-tag VLAN on an 802.1ad S-tag VLAN.\n# [[interface]]\n# name = \"eth0.100\"              # the outer S-VLAN (service tag)\n# parent = \"eth0\"\n# vlan = 100\n# vlan-protocol = \"802.1ad\"\n# [[interface]]\n# name = \"eth0.100.20\"           # the inner C-VLAN, riding the S-VLAN\n# parent = \"eth0.100\"\n# vlan = 20\n\n# A broad rule (no proto/port) opens a zone's posture with `action = \"accept\"`\n# — here the LAN may initiate outbound. The WAN stays default-drop (the global\n# `default-action`), so nothing is needed to keep inbound traffic out; a broad\n# `drop`/`reject` rule is a datapath no-op and is rejected at commit — express an\n# explicit deny with `firewall zone <z> default-action drop` instead.\n# `to = \"<zone>\"` is optional and declares zone-pair intent; the datapath does\n# not enforce the destination zone yet, so setting it draws a commit warning.\n[[rule]]\nname = \"lan-out\"\nfrom = \"lan\"\naction = \"accept\"\n\n# Port rules open a specific proto/port even on a default-drop zone — here,\n# inbound HTTPS from the WAN.\n[[rule]]\nname = \"allow-https-in\"\nfrom = \"wan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 443\n\n# Box-wide services live under [services.*]. A LAN-facing DNS forwarder (built\n# on systemd-resolved, no extra daemon) forwards client queries to upstream\n# resolvers and listens for them on lan0:\n# [services.dns]\n# upstream = [\"9.9.9.9\", \"1.1.1.1\"]\n# serve-on = [\"lan0\"]\n# cache-size = 1000        # max cached answers (dnsmasq default is 150)\n# local-domain = \"lan.example\"  # answered locally + handed to clients\n#\n# A LAN NTP server (built on chrony): sync to upstreams, serve lan0's subnet.\n# [services.ntp]\n# upstream = [\"pool.ntp.org\"]\n# serve-on = [\"lan0\"]\n#\n# LLDP link-layer discovery (built on lldpd): advertise + learn neighbours.\n# [services.lldp]\n# enable = true\n# interface = [\"lan0\", \"wan0\"]   # omit for every interface\n#\n# A read-only SNMP agent (built on net-snmp): v2c, scoped to the NOC subnet.\n# [services.snmp]\n# community = \"public\"\n# location = \"rack 4\"\n# contact = \"noc@example\"\n# allow = [\"10.0.0.0/24\"]\n#\n# An mDNS reflector (built on avahi): bridge Bonjour between two segments.\n# [services.mdns]\n# interface = [\"lan0\", \"iot0\"]\n#\n# A dynamic-DNS client (built on ddclient): keep an FQDN pointed at the WAN IP.\n# [services.dyndns]\n# provider = \"cloudflare\"\n# hostname = \"fw.example.com\"\n# login = \"user@example\"\n# password = \"secret-token\"\n# interface = \"wan0\"\n#\n# A DHCP relay (built on isc dhcrelay): forward DHCP to an upstream server.\n# [services.dhcp-relay]\n# interface = [\"lan0\"]\n# server = [\"10.0.99.1\"]\n#\n# L7 reverse proxy / load balancer (roadmap C22): terminate TLS on a listen\n# port (cert from the on-box PKI) and forward to one or more backends\n# round-robin. Omit `certificate` for a plain-HTTP proxy.\n# [[services.reverse-proxy]]\n# name = \"web\"\n# port = 443\n# certificate = \"web-cert\"          # a [[pki.certificate]] name (or \"acme\")\n# backends = [\"10.0.0.10:8080\", \"10.0.0.11:8080\"]\n\n# NAT is its own thing (address translation, not filtering). Source NAT\n# masquerades a zone's outbound traffic to its egress IP; destination NAT is an\n# inbound port-forward.\n# [[nat.source]]\n# name = \"wan-masq\"\n# zone = \"wan\"\n#\n# [[nat.destination]]\n# name = \"web\"\n# zone = \"wan\"\n# proto = \"tcp\"\n# port = 443\n# to = \"10.0.0.10:8443\"\n#\n# NAT64 (roadmap C10): an IPv6-only LAN reaching the IPv4 internet. tayga\n# translates 64:ff9b::<v4> → real IPv4 out of `pool`; DNS64 (unbound on\n# `interface`) synthesises AAAA for v4-only names so clients need no config.\n# Sentinel ships NO application-layer gateways (FTP/SIP ALG) — the modern secure\n# default; apps needing NAT traversal use STUN/ICE/TURN.\n# [nat.nat64]\n# enabled = true\n# prefix = \"64:ff9b::/96\"   # default (RFC 6052 well-known); omit to use it\n# pool = \"192.0.2.0/24\"     # IPv4 source pool for translated flows\n# interface = \"lan6\"        # the IPv6-only side (DNS64 binds its v6 address)\n# dns64 = true              # synthesize AAAA (needs [services.dns] upstream)\n\n# Multi-WAN (roadmap C6): two uplinks with health-checked failover. The lowest\n# `priority` is the primary; if its health check fails, the default route swings\n# to the backup and swings back on recovery. Each uplink also gets its own\n# policy-routing table (default route via its gateway). Set mode = \"load-balance\"\n# to spread flows across both uplinks by `weight` instead.\n# [multiwan]\n# mode = \"failover\"\n#\n# [[multiwan.uplink]]\n# interface = \"wan0\"\n# priority = 10\n# gateway = \"192.0.2.1\"\n# [multiwan.uplink.health-check]\n# targets = [\"1.1.1.1\", \"8.8.8.8\"]\n# interval = 5\n# fail = 3\n# rise = 3\n#\n# [[multiwan.uplink]]\n# interface = \"wan1\"\n# priority = 20\n# gateway = \"198.51.100.1\"\n# [multiwan.uplink.health-check]\n# targets = [\"1.0.0.1\"]\n#\n# [[vpn.ipsec]]\n# name = \"site-a\"\n# local = \"203.0.113.1\"\n# remote = \"198.51.100.1\"\n# local-subnet = \"10.0.0.0/24\"\n# remote-subnet = \"10.1.0.0/24\"\n# psk = \"change-me-to-a-strong-shared-secret\"\n#\n# WireGuard (roadmap C1): create a `type = \"wireguard\"` interface (address/zone\n# like any interface), then configure its keys + peers under vpn, keyed by the\n# interface name. `private-key` accepts a literal key or `generate` in the CLI.\n# [[interface]]\n# name = \"wg0\"\n# type = \"wireguard\"\n# zone = \"vpn\"\n# address = \"10.9.0.1/24\"\n# [[vpn.wireguard]]\n# name = \"wg0\"\n# private-key = \"OK+2...base64-32-bytes...==\"\n# listen-port = 51820\n# [[vpn.wireguard.peer]]\n# public-key = \"HIGw...peer-pubkey...==\"\n# allowed-ips = [\"10.9.0.2/32\"]\n# endpoint = \"203.0.113.9:51820\"\n# persistent-keepalive = 25\n#\n# OpenConnect (roadmap C17): an AnyConnect-compatible TLS road-warrior VPN for\n# client devices — a single server, not a tunnel list. Its TLS identity is a\n# leaf issued by the on-box PKI (C19). Each connecting client is handed an\n# address from `pool`; `routes` are the subnets pushed to the client (omit +\n# `default-route = true` for a full tunnel). Users authenticate by password.\n# [vpn.openconnect]\n# certificate = \"vpn-server\"    # a [[pki.certificate]] name (or \"acme\")\n# port = 443\n# pool = \"10.99.0.0/24\"\n# dns = [\"10.0.0.1\"]\n# routes = [\"10.0.0.0/24\"]      # split tunnel; omit for `default-route = true`\n# zone = \"vpn\"\n# [[vpn.openconnect.user]]\n# name = \"alice\"\n# password = \"change-me\"\n\n# Dynamic routing (the Wren control plane). BGP with a fully-specified peer and\n# a named route filter used as its import policy. Every field maps 1:1 onto the\n# Wren daemon's config.\n# [protocols]\n# router-id = \"10.0.0.1\"\n#\n# [protocols.bgp]\n# local-as = 65001\n# hold-time = 90\n# network = [\"10.11.0.0/24\"]\n# redistribute = [\"static\", \"connected\"]\n# community = [\"65001:100\"]\n# multipath = 4\n# ebgp-require-policy = true\n#\n# [[protocols.bgp.aggregate]]\n# prefix = \"10.11.0.0/16\"\n# summary-only = true\n#\n# [[protocols.bgp.neighbor]]\n# address = \"10.10.0.2\"\n# remote-as = 65002\n# local-as = 65099             # per-session AS override (IOS/FRR local-as)\n# update-source = \"10.10.0.11\" # source address for the outgoing session\n# description = \"R2 transit uplink\"\n# hold-time = 30               # per-session hold-time (negotiated = min)\n# shutdown = false             # true = administratively down\n# password = \"peer-secret\"\n# ttl-security = 1             # or ebgp-multihop = 4 for a distant peer\n# max-prefix = 1000\n# role = \"customer\"\n# import = \"from-peer\"\n# export = \"to-peer\"\n# bfd = true\n#\n# Routing policy (VyOS-style): a prefix-list and a route-map that references it.\n# The route-map is named from a neighbour's import/export (above), a VRF's\n# import/export, or the redistribution maps (below).\n# [[policy.prefix-list]]\n# name = \"LAN\"\n# [[policy.prefix-list.rule]]\n# seq = 10\n# prefix = \"10.0.0.0/8\"\n# le = 24\n# [[policy.route-map]]\n# name = \"from-peer\"\n# default = \"reject\"\n# [[policy.route-map.rule]]\n# seq = 10\n# action = \"permit\"\n# match-prefix-list = \"LAN\"\n# set-metric = 100\n#\n# OSPFv2 with an area border interface, authentication, timers and a stub area.\n# [protocols.ospf]\n# interfaces = [\"eth0\"]\n# area = \"0.0.0.0\"\n# router-priority = 5\n# passive-interfaces = [\"eth2\"]\n# auth-type = \"md5\"\n# auth-key = \"s3cret\"\n# hello-interval = 5\n# dead-interval = 20\n# graceful-restart = true\n# bfd = true\n# vrf = \"blue\"\n# [[protocols.ospf.interface]]\n# name = \"eth1\"\n# area = \"0.0.0.1\"\n#\n# A VRF (isolated routing table), a static route placed in it, and BGP bound to it.\n# [[protocols.vrf]]\n# name = \"blue\"\n# table = 100\n# interfaces = [\"eth3\"]\n# import = \"from-peer\"\n# [[protocols.static]]\n# prefix = \"10.9.0.0/24\"\n# via = \"10.0.0.2\"\n# vrf = \"blue\"\n#\n# Global BFD defaults, IGMP/MLD multicast, and redistribution export filters.\n# [protocols.bfd]\n# min-tx = 250\n# min-rx = 250\n# detect-mult = 4\n# [protocols.multicast]\n# enabled = true\n# [[protocols.multicast.interface]]\n# name = \"lan0\"\n# role = \"querier\"\n# [protocols.export]\n# kernel = \"from-peer\"\n# import = { static = \"from-peer\" }\n\n# Signed update channel (roadmap C13): the A/B image updater\n# (`sentinel update`) only writes a slot if the release manifest is signed by\n# this pinned Ed25519 key. `url` holds manifest.json + its .sig + the images;\n# `public-key` is the PEM (or `file:<path>` so it can live in the image).\n# [update]\n# url = \"https://updates.example.com/sentinel/stable\"\n# public-key = \"file:/etc/sentinel/update-key.pem\"\n#\n# Named channels: several sources side by side (a community channel and a\n# subscription channel carrying tested, delayed-stability images), each signed\n# by its OWN key — the per-channel key is the point, since a channel is only as\n# trustworthy as the key that vouches for it. `channel` selects the active one;\n# a bare `url`/`public-key` (above) stays valid as the unnamed default channel.\n# `subscription-key` is the entitlement sent as a bearer token; an expired or\n# rejected key only makes NEW images from that channel unavailable — it never\n# disables or degrades the appliance.\n# channel = \"enterprise\"\n# [[update.channels]]\n# name = \"enterprise\"\n# url = \"https://updates.example.com/sentinel/enterprise\"\n# public-key = \"file:/etc/sentinel/enterprise-key.pem\"\n# subscription-key = \"…\"\n",
+    "compiled": "23e53bf43ab5cd40e89e0bdfd591fee08dfa61422a82d921ce433bb4f362f5e9"
+  },
+  {
+    "source": "src/config.rs:13722",
+    "toml": "\n            [system]\n            hostname = \"fw\"\n            [[interface]]\n            name = \"eth0\"\n            zone = \"wan\"\n            [[rule]]\n            name = \"reply6\"\n            from = \"wan\"\n            proto = \"icmpv6\"\n            icmp-type = \"echo-reply\"\n            family = \"ipv6\"\n            direction = \"out\"\n            action = \"drop\"\n        ",
+    "compiled": "1d44f724ccf5198bcdc8bdb8e2771af857017ab9315972b73071fc5994894303"
+  },
+  {
+    "source": "src/config.rs:13811",
+    "toml": "\n[system]\nhostname = \"fw\"\n[update]\nurl = \"https://updates.velstra.example/sentinel\"\npublic-key = \"file:/etc/sentinel/release.pem\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/config.rs:13832",
+    "toml": "\n[system]\nhostname = \"fw\"\n[update]\nchannel = \"enterprise\"\n[[update.channels]]\nname = \"community\"\nurl = \"https://updates.velstra.example/community\"\npublic-key = \"file:/etc/sentinel/community.pem\"\n[[update.channels]]\nname = \"enterprise\"\nurl = \"https://updates.velstra.example/enterprise\"\npublic-key = \"file:/etc/sentinel/enterprise.pem\"\nsubscription-key = \"velstra-ent-11aa22bb\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/config.rs:13881",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\n[zone.firewall]\nlocal = true\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"ssh-in\"\nfrom = \"lan\"\nto = \"firewall\"\naction = \"accept\"\nproto = \"tcp\"\nport = 22\n",
+    "compiled": "e31f62e3eab788a2446af5ed926709174c2946a7540c316a0c5fb7ee18a57c7c"
+  },
+  {
+    "source": "src/config.rs:14011",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[[nat.source]]\nname = \"wan-masq\"\nzone = \"wan\"\n\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:8443\"\n",
+    "compiled": "9ec2ca365efcc569275e335a3ddcc0ba4bd001943488f59e4880881500e9d762"
+  },
+  {
+    "source": "src/config.rs:14052",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[[firewall.syn-protect]]\nport = 8080\n\n[[firewall.syn-protect]]\nport = 9443\nmss = 1400\n",
+    "compiled": "482ebac80b79bad12ea00dcbcd7cfbe733df9c5fb2c6d3a0fc1e67314a813756"
+  },
+  {
+    "source": "src/config.rs:14075",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\n[[interface]]\nname = \"wan1\"\nzone = \"wan\"\naddress = \"dhcp\"\n\n[multiwan]\nmode = \"load-balance\"\n\n[[multiwan.uplink]]\ninterface = \"wan0\"\npriority = 10\ngateway = \"192.0.2.1\"\n[multiwan.uplink.health-check]\ntargets = [\"1.1.1.1\"]\ninterval = 5\n\n[[multiwan.uplink]]\ninterface = \"wan1\"\npriority = 20\n",
+    "compiled": "baebbc5a82dbadabe3c33f578fb2c7e407963b78b9cd1e5d1e518b72f87f7422"
+  },
+  {
+    "source": "src/config.rs:14122",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[[pki.ca]]\nname = \"corp\"\ncommon-name = \"corp.example.com\"\norganization = \"Example Inc\"\nkey-type = \"ec\"\nvalidity-days = 3650\n\n[[pki.certificate]]\nname = \"vpn-server\"\nca = \"corp\"\ncommon-name = \"vpn.example.com\"\nsubject-alt-name = [\"DNS:vpn.example.com\", \"IP:10.0.0.1\"]\nusage = \"server\"\n\n[pki.acme]\nemail = \"admin@example.com\"\nchallenge = \"http-01\"\nagree-tos = true\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/config.rs:14304",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[rule]]\nname = \"https\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = 443\n[[rule]]\nname = \"range\"\nfrom = \"wan\"\nto = \"lan\"\naction = \"accept\"\nproto = \"tcp\"\nport = \"8000-8100\"\n",
+    "compiled": "6e77493f35531649d0b3596782b80ba8767e1533d3ef626625880bcc10d1a466"
+  },
+  {
+    "source": "src/config.rs:14428",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"203.0.113.2/24\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"mgmt0\"\naddress = \"192.168.9.1/24\"\n[[interface]]\nname = \"spare0\"\n[[rule]]\nname = \"allow-out\"\nfrom = \"lan\"\naction = \"accept\"\n",
+    "compiled": "d91b52dcf2bd9e892b518c6f2d275ff6414acd1b0593bf41ccf11e27591442ed"
+  },
+  {
+    "source": "src/config.rs:14470",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\nmtu = 1492\nmac = \"52:54:00:12:34:56\"\n",
+    "compiled": "b4e626c9433fe31880828422364ccdb26f738feef0ce680012536e7023273999"
+  },
+  {
+    "source": "src/config.rs:14500",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"10.0.0.1/24\"\n\n[[protocols.static]]\nprefix = \"192.0.2.0/24\"\nvia = \"10.0.0.254\"\n\n[[protocols.static]]\nprefix = \"2001:db8:beef::/48\"\nvia = \"2001:db8:0::1\"\n",
+    "compiled": "50ca3cd215dd980a69f8ca2ae2bc67ca7e206c6eaa3b9aeb9f847a5b7ef42d67"
+  },
+  {
+    "source": "src/config.rs:14536",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\naddress6 = \"dhcp\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\npd-from = \"wan0\"\npd-subnet = 1\n",
+    "compiled": "744c44647745bc71ef8f7d0fdd2ed231c6c6d01e8b125f27b0397b7a29ce77fb"
+  },
+  {
+    "source": "src/config.rs:14573",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\naddress6 = \"2001:db8:1::1/64\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"dhcp\"\naddress6 = \"auto\"\n",
+    "compiled": "8e69bb17f0c494d10a1fe9278c74cde2118a8b65af4fc59ec450cb6fe4b92d0a"
+  },
+  {
+    "source": "src/config.rs:14614",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"br0\"\ntype = \"bridge\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\nmember = [\"lan1\"]\n[[interface]]\nname = \"lan1\"\n[[interface]]\nname = \"bond0\"\ntype = \"bond\"\nbond-mode = \"802.3ad\"\nmember = [\"lan2\"]\n[[interface]]\nname = \"lan2\"\n",
+    "compiled": "6a0edbd20a0cccef227ed0a1899158f56083b0a97c0a93934a7f09ea397177fe"
+  },
+  {
+    "source": "src/config.rs:14648",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\n[[interface]]\nname = \"ppp0\"\ntype = \"pppoe\"\nparent = \"eth0\"\nzone = \"wan\"\nmtu = 1492\n[interface.pppoe]\nusername = \"user@isp.de\"\npassword = \"s3cret\"\nservice-name = \"internet\"\nmru = 1492\n",
+    "compiled": "a1d97bbf92826e4c667834775531f1df4c5f7e3c16261aa0a1ce84193943e149"
+  },
+  {
+    "source": "src/config.rs:14796",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\naddress = \"198.51.100.2/24\"\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"192.168.50.1/24\"\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"admin-only\"\nfrom = \"lan\"\nsource = \"192.168.50.5\"\naction = \"accept\"\n[[rule]]\nname = \"wan-open\"\nfrom = \"wan\"\naction = \"accept\"\n",
+    "compiled": "4eafe5bafad79cd2262941a1f27520c0af5dbf3f325844437244af0d4be21642"
+  },
+  {
+    "source": "src/config.rs:14900",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[services.pppoe-server]\ninterface = \"eth0\"\nlocal-address = \"10.9.0.1\"\npool-start = \"10.9.0.10\"\nmax-sessions = 32\n[[services.pppoe-server.user]]\nname = \"alice\"\npassword = \"{password}\"\naddress = \"10.9.0.5\"\n",
+    "compiled": "5f91bc7aadb049a143e00f66b486c4f2d6b5f446286fc18676cd3322bba3f989"
+  },
+  {
+    "source": "src/config.rs:15008",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"10.0.0.1/24\"\n[interface.qos]\ndiscipline = \"cake\"\nbandwidth = \"100mbit\"\nrtt = \"internet\"\nnat = true\nack-filter = true\ndiffserv = \"diffserv4\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/config.rs:15039",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"10.0.0.1/24\"\n[interface.qos]\ndiscipline = \"fq_codel\"\ntarget = \"5ms\"\ninterval = \"100ms\"\nlimit = 1200\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/config.rs:15243",
+    "toml": "\n            [system]\n            hostname = \"fw\"\n            [[interface]]\n            name = \"enp3s0\"\n            zone = \"wan\"\n            address = \"dhcp\"\n            [[interface]]\n            name = \"enp4s0\"\n            zone = \"lan\"\n            hw-id = \"52:54:00:10:00:02\"\n            address = \"10.0.0.1/24\"\n            [[interface]]\n            name = \"enp5s0\"\n            [[interface]]\n            name = \"enp4s0.20\"\n            zone = \"lan\"\n            address = \"10.0.20.1/24\"\n        ",
+    "compiled": "a02afde9871eb44b2410f89d38c626bf9f50455c42f8f3aa29245dd7b4ad56e1"
+  },
+  {
+    "source": "src/config.rs:15275",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"eth0.20\"\nzone = \"iot\"\naddress = \"10.0.20.1/24\"\n",
+    "compiled": "883b318aaa6754c6ed408b02039fe66cc88fa6912147c962d7e5e1374852d616"
+  },
+  {
+    "source": "src/config.rs:15310",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"br0\"\ntype = \"bridge\"\nvlan-aware = true\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\nmember = [\"lan1\"]\n[[interface]]\nname = \"lan1\"\nvlan-tagged = [10, 20]\nvlan-untagged = 1\n",
+    "compiled": "6a0edbd20a0cccef227ed0a1899158f56083b0a97c0a93934a7f09ea397177fe"
+  },
+  {
+    "source": "src/config.rs:15356",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"tun0\"\ntype = \"gre\"\nzone = \"vpn\"\naddress = \"172.16.0.1/30\"\nlocal = \"10.0.0.1\"\nremote = \"10.0.0.2\"\nkey = 42\nttl = 64\n",
+    "compiled": "1cc1f5f3807caa7e325f30ddc7e4aff45850a91c257a85bc6168fd86641a0128"
+  },
+  {
+    "source": "src/config.rs:15440",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[services.dns]\nupstream = [\"9.9.9.9\", \"2620:fe::fe\"]\nserve-on = [\"lan0\"]\ndnssec = \"no\"\n",
+    "compiled": "37a97ee60892e4cca2c531d3f18a0c2941bc5b2cdb4cc28deb17bd8200520a4d"
+  },
+  {
+    "source": "src/config.rs:15464",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[services.ntp]\nupstream = [\"pool.ntp.org\", \"10.0.0.99\"]\nserve-on = [\"lan0\"]\n",
+    "compiled": "37a97ee60892e4cca2c531d3f18a0c2941bc5b2cdb4cc28deb17bd8200520a4d"
+  },
+  {
+    "source": "src/config.rs:15498",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"iot0\"\nzone = \"iot\"\naddress = \"10.0.7.1/24\"\n\n[services.lldp]\nenable = true\ninterface = [\"lan0\", \"iot0\"]\n\n[services.snmp]\ncommunity = \"public\"\nlocation = \"rack 4\"\ncontact = \"noc@example\"\nallow = [\"10.0.0.0/24\", \"fd00::/64\"]\n\n[services.mdns]\ninterface = [\"lan0\", \"iot0\"]\n\n[services.dyndns]\nprovider = \"cloudflare\"\nhostname = \"fw.example.com\"\nlogin = \"user@example\"\npassword = \"secret-token\"\ninterface = \"lan0\"\n\n[services.dhcp-relay]\ninterface = [\"iot0\"]\nserver = [\"10.0.0.99\"]\n",
+    "compiled": "1ad9bc0de4ecb8ce53b7195bd23c81f0dc86445159f6ae1c4cc215fe3ceb6d7d"
+  },
+  {
+    "source": "src/config.rs:15701",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[interface.router-advert]\nprefixes = [\"2001:db8:1::/64\"]\ndns = [\"2001:db8:1::1\"]\nother-config = true\nrouter-lifetime = 1800\n",
+    "compiled": "37a97ee60892e4cca2c531d3f18a0c2941bc5b2cdb4cc28deb17bd8200520a4d"
+  },
+  {
+    "source": "src/config.rs:15738",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[interface.router-advert]\nprefixes = [\"2001:db8:1::/64\"]\ndhcp6-pool = { start = \"2001:db8:1::100\", end = \"2001:db8:1::1ff\", lease-time = 43200 }\n",
+    "compiled": "37a97ee60892e4cca2c531d3f18a0c2941bc5b2cdb4cc28deb17bd8200520a4d"
+  },
+  {
+    "source": "src/config.rs:15856",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"lan6\"\nzone = \"lan\"\naddress6 = \"2001:db8:64::1/64\"\n[zone.lan]\n[services.dns]\nupstream = [\"10.64.2.2\"]\n[nat.nat64]\nenabled = true\nprefix = \"64:ff9b::/96\"\npool = \"192.0.2.0/24\"\ninterface = \"lan6\"\ndns64 = true\n",
+    "compiled": "0e95033faef76a4525c1f77a1bc409e893f9a40262dc3553c00c03e21c1621cb"
+  },
+  {
+    "source": "src/config.rs:15955",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n[protocols.bgp]\nlocal-as = 65001\nhold-time = 90\nconfederation-id = 65000\nconfederation-members = [65002]\ncommunity = [\"65001:100\", \"no-export\"]\nmultipath = 4\nebgp-require-policy = true\n[[protocols.bgp.roa]]\nprefix = \"10.0.0.0/8\"\nmax-length = 24\norigin-as = 65001\n[[protocols.bgp.neighbor]]\naddress = \"10.10.0.2\"\nremote-as = 65002\npassive = true\nroute-reflector-client = true\nttl-security = 1\npassword = \"s3cret\"\nmax-prefix = 1000\nrole = \"customer\"\nimport = \"from-peer\"\nexport = \"to-peer\"\nbfd = true\nbfd-auth-type = \"meticulous-sha1\"\n[[policy.route-map]]\nname = \"from-peer\"\ndefault = \"reject\"\n[[policy.route-map.rule]]\nseq = 10\nprefix = [\"10.0.0.0/8+\"]\nset-metric = 100\nset-community = [\"65001:200\"]\naction = \"accept\"\n[[policy.route-map]]\nname = \"to-peer\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/config.rs:16129",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\nimport = { static = \"f1\" }\n[[policy.route-map]]\nname = \"f1\"\ndefault = \"accept\"\n[[protocols.vrf]]\nname = \"blue\"\ntable = 100\ninterfaces = [\"eth3\"]\nimport = \"f1\"\n[[protocols.static]]\nprefix = \"10.9.0.0/24\"\nvia = \"10.0.0.2\"\nvrf = \"blue\"\n[protocols.export]\nkernel = \"f1\"\n[protocols.ospf]\ninterfaces = [\"eth0\"]\nrouter-priority = 5\nauth-type = \"md5\"\nhello-interval = 5\ngraceful-restart = true\nbfd = true\nvrf = \"blue\"\n[[protocols.ospf.interface]]\nname = \"eth1\"\narea = \"0.0.0.1\"\n[protocols.ospf3]\ninterfaces = [\"eth0\"]\ninstance-id = 2\n[protocols.babel]\ninterfaces = [\"eth0\"]\nnetwork = [\"2001:db8::/64\"]\nbfd = true\nvrf = \"blue\"\n[protocols.bfd]\nmin-tx = 250\nauth-type = \"meticulous-sha1\"\necho = true\n[protocols.multicast]\nenabled = true\n[[protocols.multicast.interface]]\nname = \"wan0\"\nrole = \"upstream\"\n[[protocols.vrrp]]\nname = \"v1\"\ninterface = \"eth0\"\nvrid = 10\nadvert-interval = 500\npreempt = false\ntrack-interface = [\"eth1\"]\npriority-decrement = 30\nvirtual-address = [\"10.0.0.254\"]\n",
+    "compiled": "41c907b8e2aeab3e8b666a286f1db980fc1d4dac92eb3d6d4b643659aacb0047"
+  },
+  {
+    "source": "src/confirm.rs:574",
+    "toml": "\n[system]\nhostname = \"selected\"\n[zone.lan]\n[zone.wan]\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"192.0.2.1/24\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"198.51.100.1/24\"\n[[rule]]\nname = \"manual-rollback-new-deny\"\nfrom = \"lan\"\nto = \"wan\"\naction = \"drop\"\nproto = \"tcp\"\nport = 443\n",
+    "compiled": "8abdea963af3df6dcb6146e900bc664b75e058a798dfe321d4682283b2fe1aff"
+  },
+  {
+    "source": "src/domain.rs:133",
+    "toml": "\n[system]\nhostname = \"fw\"\n[firewall.group.address]\nadmins = [\"10.0.0.10/32\"]\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/domain.rs:148",
+    "toml": "\n[system]\nhostname = \"fw\"\n[firewall.group.domain]\nloop = [\"localhost.localdomain\"]\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/ha.rs:1840",
+    "toml": "\n[system]\nhostname=\"primary\"\n[system.config-sync]\npeer=[\"10.20.0.2:8080\"]\nsecret=\"011fc2994e39d251141540f87a69092b3f22a86767f7283de7eeedb3897bedf6\"\n[system.conntrack-sync]\nlisten=\"10.20.0.1:5429\"\npeer=[\"10.20.0.2:5429\"]\n[system.ha]\nenabled=true\ncluster=\"test-cluster-0123456789\"\nnode=1\npriority=200\nwitness=\"10.20.0.3:5440\"\nsync-interface=\"sync0\"\n[[interface]]\nname=\"wan0\"\naddress=\"10.10.0.1/24\"\n[[interface]]\nname=\"sync0\"\naddress=\"10.20.0.1/24\"\n[protocols]\nrouter-id=\"10.20.0.1\"\n[[protocols.vrrp]]\nname=\"wan\"\ninterface=\"wan0\"\nvrid=42\npriority=200\npreempt=false\nvirtual-address=[\"10.10.0.254\"]\n",
+    "compiled": "516ca6c0412aa10af3bffdce58c9cc11478da25ca5e0f4ba7225a16f64b927ad"
+  },
+  {
+    "source": "src/held_links.rs:387",
+    "toml": "\n[system]\nhostname = \"fw\"\n[zone.lan]\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[interface]]\nname = \"mgmt0\"\n[[interface]]\nname = \"off0\"\nzone = \"lan\"\ndisabled = true\n",
+    "compiled": "37a97ee60892e4cca2c531d3f18a0c2941bc5b2cdb4cc28deb17bd8200520a4d"
+  },
+  {
+    "source": "src/held_links.rs:492",
+    "toml": "\n[system]\nhostname = \"fw\"\n[zone.lan]\n[zone.wan]\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\n[[interface]]\nname = \"eth2\"\n",
+    "compiled": "e288d4e812a638671e36016811eeeb9b48b7cab22ecc52a871d59d1b464aeefb"
+  },
+  {
+    "source": "src/held_links.rs:516",
+    "toml": "\n[system]\nhostname = \"fw\"\n[zone.lan]\n[zone.sync]\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\n[[interface]]\nname = \"sync0\"\nzone = \"sync\"\n",
+    "compiled": "c9047682ac53e8ad5bb2ac4fe69e14af9c4302f4eaee8e557fed30e49bc096ac"
+  },
+  {
+    "source": "src/ipsec.rs:776",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"vti0\"\ntype = \"vti\"\nvti-key = 42\naddress = \"10.255.0.1/30\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/lockout.rs:370",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[system.login]]\nusername = \"admin\"\nssh-key = [\"ssh-ed25519 AAAAOLD admin@laptop\"]\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\n[zone.firewall]\nlocal = true\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"ssh-in\"\nfrom = \"lan\"\nto = \"firewall\"\naction = \"accept\"\nproto = \"tcp\"\nport = 22\n[[rule]]\nname = \"web-in\"\nfrom = \"wan\"\nto = \"firewall\"\naction = \"accept\"\nproto = \"tcp\"\nport = 443\n",
+    "compiled": "95d48494f4288a04a7915059058c2821fde4e84fa7806314c0398d3d3c0cb760"
+  },
+  {
+    "source": "src/net.rs:5258",
+    "toml": "\n            [system]\n            hostname = \"hardware-preflight\"\n            [[interface]]\n            name = \"wan0\"\n            zone = \"wan\"\n            address = \"dhcp\"\n            [[interface]]\n            name = \"spare0\"\n            disabled = true\n            [[interface]]\n            name = \"dummy0\"\n            type = \"dummy\"\n            address = \"192.0.2.1/24\"\n        ",
+    "compiled": "b4e626c9433fe31880828422364ccdb26f738feef0ce680012536e7023273999"
+  },
+  {
+    "source": "src/net.rs:5289",
+    "toml": "\n            [system]\n            hostname = \"account-policy\"\n            [[system.group]]\n            name = \"viewers\"\n            permission = \"read-only\"\n            [[system.group]]\n            name = \"operators\"\n            permission = \"read-write\"\n            [[system.login]]\n            username = \"viewer\"\n            group = \"viewers\"\n            [[system.login]]\n            username = \"operator\"\n            group = \"operators\"\n            [[system.login]]\n            username = \"shellonly\"\n            [[system.login]]\n            username = \"admin\"\n        ",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/net.rs:5362",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\n[[rule]]\nname = \"office\"\nfrom = \"lan\"\nproto = \"tcp\"\nport = 22\naction = \"accept\"\n[rule.schedule]\ndays = [\"mon\"]\nstart = \"09:00\"\nend = \"17:00\"\n",
+    "compiled": "347e867025e833037e618fa6e25b3ba114060c565a85677a95749b2db1d82b21"
+  },
+  {
+    "source": "src/net.rs:7864",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\n[[interface]]\nname = \"wlan1\"\nzone = \"lan\"\n[[interface]]\nname = \"lo1\"\ntype = \"dummy\"\n[[interface]]\nname = \"eth0.20\"\nparent = \"eth0\"\nvlan = 20\n",
+    "compiled": "66d6853539db45e095ab5b9edce0bba68c86a3cdf4f667c73cfb2409072cd578"
+  },
+  {
+    "source": "src/net.rs:7901",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"l2tp0\"\ntype = \"l2tpv3\"\nlocal = \"10.0.0.1\"\nremote = \"10.0.0.2\"\nkey = 100\naddress = \"192.168.5.1/24\"\n",
+    "compiled": "c0200b52a4e84c50b1d0a760fe0431701e04666a9bc6855b56d55aa2dd767227"
+  },
+  {
+    "source": "src/net.rs:7966",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"br0\"\ntype = \"bridge\"\naddress = \"10.0.0.1/24\"\n[interface.bridge]\nstp = true\npriority = 4096\nhello-time = 2\nmax-age = 20\nforward-delay = 4\nageing-time = 120\nigmp-snooping = true\nigmp-querier = true\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/network_reconcile.rs:500",
+    "toml": "\n            [system]\n            hostname = \"test\"\n            [[interface]]\n            name = \"eth1\"\n            mtu = 1400\n            [[interface]]\n            name = \"tenant0\"\n            parent = \"eth1\"\n            vlan = 10\n            address = \"192.0.2.1/24\"\n            address6 = \"2001:db8:10::1/64\"\n        ",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/network_reconcile.rs:754",
+    "toml": "\n            [system]\n            hostname = \"test\"\n            [[interface]]\n            name = \"br0\"\n            type = \"bridge\"\n            member = [\"eth1\"]\n            [[interface]]\n            name = \"eth1\"\n            [[interface]]\n            name = \"eth3\"\n            [[interface]]\n            name = \"tenant0\"\n            parent = \"eth3\"\n            vlan = 10\n        ",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/network_reconcile.rs:800",
+    "toml": "\n            [system]\n            hostname = \"test\"\n            [[interface]]\n            name = \"eth0\"\n            mtu = 1400\n            [[interface]]\n            name = \"vlan10\"\n            parent = \"eth0\"\n            vlan = 10\n        ",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/network_reconcile.rs:1028",
+    "toml": "\n            [system]\n            hostname = \"test\"\n            [[interface]]\n            name = \"lan0\"\n            address = \"192.0.2.1/24\"\n            address6 = \"2001:db8:10::1/64\"\n            [[interface]]\n            name = \"wan0\"\n            address = \"dhcp\"\n        ",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/session.rs:14045",
+    "toml": "\n[system]\nhostname = \"edge\"\n# Who may manage the box, and with what permission. Here because the renderer\n# once dropped both — the console then showed an administrator as having no\n# management access, and a config copied to a second appliance lost every\n# permission it had been given, silently.\n[[system.group]]\nname = \"operators\"\npermission = \"read-write\"\n[[system.login]]\nusername = \"vera\"\nhashed-password = \"$6$Xf3Kd8Qz$abcdefghijklmnopqrstuvwxyz0123456789\"\ngroup = \"operators\"\n[[interface]]\nname = \"eth0\"\nzone = \"wan\"\naddress = \"203.0.113.2/24\"\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[firewall]\nblocklist = [\"203.0.113.7\"]\n[zone.lan]\ndefault_action = \"accept\"\n[[rule]]\nname = \"web-in\"\nfrom = \"wan\"\nto = \"lan\"\nproto = \"tcp\"\nport = \"443\"\naction = \"accept\"\ndescription = \"published web service\"\n[[nat.source]]\nname = \"wan-masq\"\nzone = \"wan\"\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:443\"\n",
+    "compiled": "8bf39e87f122cffa8d171c9d600b083f2ff7d812bb94b05a431173ed7708a31f"
+  },
+  {
+    "source": "src/session.rs:14142",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth1\"\n[[interface]]\nname = \"eth2\"\n[[interface]]\nname = \"br0\"\ntype = \"bridge\"\nmember = [\"eth1\", \"eth2\"]\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[zone.lan]\ndefault_action = \"accept\"\n",
+    "compiled": "cefc1f7da18e6bcfa687921a55814054548a2c99d4ffe2a30f15df282d49aa79"
+  },
+  {
+    "source": "src/session.rs:14240",
+    "toml": "\n[system]\nhostname = \"edge\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\naddress = \"192.0.2.1/24\"\naddress6 = \"2001:db8:1::1/64\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n\n# Nowhere to send, which is the whole point — and the shape that used to\n# disappear.\n[[protocols.static]]\nprefix = \"198.51.100.0/24\"\nblackhole = true\n# A floating default: worse than anything learned, so it only takes over when\n# the learned route goes away.\n[[protocols.static]]\nprefix = \"203.0.113.0/24\"\nvia = \"192.0.2.254\"\ndistance = 200\n[[protocols.static]]\nprefix = \"10.10.0.0/16\"\nvia = \"10.0.0.2\"\nvrf = \"blue\"\n\n[protocols.ospf]\nredistribute = [\"static\"]\nstub-areas = [\"0.0.0.1\"]\nstub-default-cost = 10\nauth-type = \"md5\"\nauth-key = \"ospfsecret\"\nauth-key-id = 7\nhello-interval = 5\ndead-interval = 20\n[[protocols.ospf.interface]]\nname = \"eth0\"\narea = \"0.0.0.0\"\n[[protocols.ospf3.interface]]\nname = \"eth1\"\narea = \"0.0.0.0\"\n\n[protocols.rip]\ninterfaces = [\"eth0\"]\nredistribute = [\"connected\"]\n[protocols.ripng]\ninterfaces = [\"eth1\"]\nredistribute = [\"static\"]\n[protocols.babel]\ninterfaces = [\"eth0\"]\nredistribute = [\"connected\"]\n\n[protocols.isis]\ninterfaces = [\"eth0\"]\nsystem-id = \"0100.0000.0001\"\narea = \"49.0001\"\nlevel = \"2\"\nmetric = 20\nnetwork-type = \"point-to-point\"\nl2-to-l1-leaking = true\nbfd = true\nauth-type = \"hmac-sha256\"\nauth-key = \"secret123\"\nauth-key-id = 1\n\n[protocols.bgp]\nlocal-as = 65001\nnetwork = [\"10.0.0.0/24\"]\nredistribute = [\"connected\"]\ncluster-id = \"10.0.0.1\"\nconfederation-id = 65100\nconfederation-members = [65002]\ncommunity = [\"65001:200\"]\nlarge-community = [\"65001:1:2\"]\next-community = [\"rt:65001:5\"]\nmultipath = 4\nrpki-reject-invalid = true\nebgp-require-policy = true\n[[protocols.bgp.aggregate]]\nprefix = \"10.0.0.0/8\"\nsummary-only = true\n[[protocols.bgp.roa]]\nprefix = \"10.0.0.0/8\"\nmax-length = 24\norigin-as = 65001\n[[protocols.bgp.neighbor]]\naddress = \"192.0.2.2\"\nremote-as = 65002\nttl-security = 2\nmax-prefix = 1000\ndefault-originate = true\nadd-path = true\nextended-nexthop = true\nexport = \"to-peers\"\nrole = \"customer\"\nbfd = true\nupdate-source = \"10.0.0.1\"\ndescription = \"upstream\"\nhold-time = 90\n\n[[protocols.vrrp]]\nname = \"ha\"\ninterface = \"eth0\"\nvrid = 51\npriority = 200\ntrack-interface = [\"eth1\"]\nvirtual-address = [\"10.0.0.254\"]\naddress-interface = \"eth1\"\n\n[[protocols.vrf]]\nname = \"blue\"\ntable = 100\nrd = \"65001:100\"\ninterfaces = [\"eth0\"]\nimport = \"to-peers\"\n\n[protocols.bfd]\nmin-tx = 300\ndetect-mult = 5\necho = true\n[protocols.multicast]\nigmp = true\nrobustness = 3\n[[protocols.multicast.interface]]\nname = \"eth0\"\nrole = \"querier\"\n[[protocols.multicast.interface]]\nname = \"eth1\"\nrole = \"upstream\"\n[protocols.multicast.pim]\nenabled = true\nrp-address = \"10.0.0.9\"\ninterface = [\"eth0\", \"eth1\"]\nhello-interval = 15\nspt-threshold = 0\n\n[[policy.prefix-list]]\nname = \"customers\"\n[[policy.prefix-list.rule]]\nseq = 10\nprefix = \"10.0.0.0/8\"\nle = 24\n[[policy.prefix-list.rule]]\nseq = 20\nprefix = \"172.16.0.0/12\"\nge = 16\n[evpn]\nvtep-ip = \"10.0.0.1\"\nunderlay-interface = \"eth1\"\nencapsulation = \"vxlan\"\nudp-port = 4789\nmtu = 9000\n[[evpn.instance]]\nname = \"tenant-a\"\nevi = 100\nvni = 10100\nrd = \"10.0.0.1:100\"\nrt-import = [\"rt:65001:100\"]\nrt-export = [\"rt:65001:100\"]\ninterface = [\"eth0\"]\nadvertise-mac = [\"02:00:00:00:00:09\"]\n[[evpn.ip-vrf]]\nname = \"blue\"\nl3-vni = 10999\nrt-import = [\"rt:65001:999\"]\nrt-export = [\"rt:65001:999\"]\nadvertise-prefix = [\"10.20.0.0/24\"]\nrouter-mac = \"02:00:00:00:00:01\"\n\n[[policy.route-map]]\nname = \"to-peers\"\ndefault = \"reject\"\n[[policy.route-map.rule]]\nseq = 10\nmatch-prefix-list = \"customers\"\nset-metric = 100\nset-next-hop = \"192.0.2.9\"\nadd-community = [\"65001:100\"]\naction = \"accept\"\n[[policy.route-map.rule]]\nseq = 20\nprotocol = \"static\"\nmetric-le = 50\naction = \"reject\"\n",
+    "compiled": "3d1c5bbf7e3a0d6a5a2ccb3fc4c1ed6d148af8ff125b6766357b32fa222393af"
+  },
+  {
+    "source": "src/session.rs:14483",
+    "toml": "\n[system]\nhostname = \"svc\"\n[system.metrics]\nenable = true\n[[system.aaa.radius]]\nserver = \"10.0.0.5\"\nsecret = \"radsecret\"\n[[system.aaa.ldap]]\nserver = \"ldap.example.com\"\nbase-dn = \"dc=example,dc=com\"\n[[system.aaa.tacacs]]\nserver = \"10.0.0.7\"\nsecret = \"tacsecret\"\n\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[interface.dhcp-server]\npool-offset = 100\npool-size = 100\n[[interface.dhcp-server.static-mapping]]\nname = \"printer\"\nmac = \"aa:bb:cc:dd:ee:ff\"\nip = \"10.0.0.50\"\n[interface.router-advert]\nmanaged = true\n[interface.qos]\ndiscipline = \"cake\"\nbandwidth = \"100mbit\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\naddress = \"192.0.2.1/24\"\n[[interface]]\nname = \"wg0\"\ntype = \"wireguard\"\nzone = \"wan\"\naddress = \"10.9.0.1/24\"\n[[interface]]\nname = \"vti0\"\ntype = \"vti\"\nvti-key = 42\nzone = \"lan\"\naddress = \"10.255.0.1/30\"\nmss = \"pmtu\"\n\n[services.snmp]\ncommunity = \"public\"\nlocation = \"rack 4\"\ncontact = \"noc@example.com\"\n[services.mdns]\ninterface = [\"eth0\", \"eth1\"]\n[services.dyndns]\nprovider = \"cloudflare\"\nhostname = \"fw.example.com\"\nlogin = \"user\"\npassword = \"pw\"\n[services.dhcp-relay]\ninterface = [\"eth1\"]\nserver = [\"10.0.0.9\"]\n[[services.syslog.target]]\nhost = \"10.0.0.9\"\nport = 514\nproto = \"udp\"\n[services.alerts]\nwebhook = [\"https://hooks.example.com/x\"]\n[[services.reverse-proxy]]\nname = \"site1\"\nport = 443\nbackends = [\"10.0.0.20:8080\"]\n[[services.broadcast-relay]]\nname = \"games\"\nport = 27015\ninterface = [\"eth0\", \"eth1\"]\n\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:443\"\n[[load-balancer]]\nname = \"web\"\nzone = \"wan\"\nvip = \"203.0.113.10\"\nproto = \"tcp\"\nport = 443\nbackends = [\"10.0.0.11:8443\"]\n[multiwan]\nmode = \"failover\"\n\n[[vpn.ipsec]]\nname = \"tun1\"\nlocal = \"192.0.2.1\"\nremote = \"198.51.100.1\"\npsk = \"sharedsecret\"\nlocal-subnet = \"10.0.0.0/24\"\nremote-subnet = \"10.1.0.0/24\"\n[[vpn.ipsec]]\nname = \"branch\"\nlocal = \"192.0.2.1\"\nremote = \"198.51.100.2\"\npsk = \"anothersecret\"\nvti = \"vti0\"\n[[vpn.wireguard]]\nname = \"wg0\"\nprivate-key = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\nlisten-port = 51820\n\n[pki]\n[[pki.ca]]\nname = \"house\"\ncommon-name = \"House CA\"\n[[pki.certificate]]\nname = \"web\"\nca = \"house\"\ncommon-name = \"www.example.com\"\n",
+    "compiled": "982d4edd108f1eaf2d116ea50e667a327aed9973a0a78dc44beb7113eaa2e740"
+  },
+  {
+    "source": "src/session.rs:14649",
+    "toml": "\n[system]\nhostname = \"fw2\"\n[system.console]\ndevice = \"ttyS0\"\nspeed = 115200\n[update]\nurl = \"https://updates.example.com/\"\npublic-key = \"file:/etc/sentinel/update.pem\"\n\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\naddress = \"192.0.2.1/24\"\naddress6 = \"2001:db8:1::1/64\"\n[[interface]]\nname = \"eth1.20\"\nparent = \"eth1\"\nvlan = 20\nzone = \"dmz\"\naddress = \"10.20.0.1/24\"\n[[interface]]\nname = \"eth2\"\n[[interface]]\nname = \"eth3\"\n[[interface]]\nname = \"br0\"\ntype = \"bridge\"\nmember = [\"eth2\", \"eth3\"]\nzone = \"lan\"\n[[interface]]\nname = \"eth4\"\ndescription = \"pppoe uplink NIC\"\n\n[[interface]]\nname = \"ppp0\"\ntype = \"pppoe\"\nparent = \"eth4\"\nzone = \"wan\"\n[interface.pppoe]\nusername = \"user@isp\"\npassword = \"pw\"\n\n[firewall]\nstateful = true\nfail_closed = true\nsource-validation = \"strict\"\n[firewall.group.address]\nservers = [\"10.0.0.10/32\", \"10.0.0.11/32\"]\n[firewall.group.port]\nweb = [\"80\", \"443\"]\n[firewall.group.domain]\nads = [\"doubleclick.net\", \"ads.example.com\"]\n[firewall.group.user]\nadmins = [\"vera\"]\n[firewall.group.mac]\nprinters = [\"aa:bb:cc:dd:ee:ff\"]\n[firewall.group.interface]\ntrusted = [\"eth0\"]\n[firewall.group.feed]\nbogons = [\"https://example.com/bogons.txt\"]\n[[firewall.syn-protect]]\nport = 443\nmss = 1460\n\n[[rule]]\nname = \"web-in\"\nfrom = \"wan\"\nto = \"lan\"\nproto = \"tcp\"\nport = \"443\"\naction = \"accept\"\nlog = true\nsource_group = \"servers\"\nlimit = 100\nburst = 50\n[[rule]]\nname = \"office-hours\"\nfrom = \"lan\"\nto = \"wan\"\nproto = \"tcp\"\naction = \"accept\"\nport_group = \"web\"\n[rule.schedule]\ndays = [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\"]\nstart = \"08:00\"\nend = \"18:00\"\n[[rule]]\nname = \"no-ads\"\nfrom = \"lan\"\nproto = \"tcp\"\nport = \"443\"\naction = \"reject\"\ndestination_group = \"ads\"\n# A rule that names a message type rather than a port.\n[[rule]]\nname = \"ping-in\"\nfrom = \"wan\"\nproto = \"icmp\"\nicmp-type = \"echo-request\"\naction = \"accept\"\n[[rule]]\nname = \"pmtu\"\nfrom = \"wan\"\nproto = \"icmpv6\"\nicmp-type = \"packet-too-big\"\naction = \"accept\"\n\n[[nat.source]]\nname = \"cgn\"\nzone = \"wan\"\ncgnat-block-size = 512\ncgnat-base-port = 1024\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 443\nto = \"10.0.0.10:443\"\nhairpin = true\n[[nat.npt66]]\nname = \"v6\"\ninterface = \"eth1\"\ninternal = \"fd00:1::/48\"\nexternal = \"2001:db8:2::/48\"\n\n[services.portal]\nzone = \"lan\"\nport = 8080\npassphrase = \"guest\"\n[services.ids]\ninterface = [\"eth1\"]\nhome-net = [\"10.0.0.0/24\"]\nblock-on-alert = true\nruleset = [\"/var/lib/suricata/rules/et.rules\"]\nsni-block = [\"tracker.example.com\"]\n[services.flow-export]\ncollector = \"10.0.0.9:2055\"\ninterval = 60\n[services.port-mapping]\nzone = \"lan\"\nwan-zone = \"wan\"\n",
+    "compiled": "c20ea0178b4174e83068aa15481b74a1e3903351c559aaba95f9fea9f5fa6c40"
+  },
+  {
+    "source": "src/session.rs:14899",
+    "toml": "\n[system]\nhostname = \"iface\"\nkeyboard = \"de\"\nlocale = \"de_DE.UTF-8\"\ntimezone = \"Europe/Berlin\"\n\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\nmtu = 9000\nmss = \"1400\"\nmac = \"02:00:00:00:00:01\"\ndescription = \"the inside\"\n[interface.ip]\nproxy-arp = true\nproxy-arp-pvlan = true\narp-cache-timeout = 30\narp-filter = true\narp-accept = true\narp-announce = true\ndirected-broadcast = true\n[interface.ipv6]\ndisable-forwarding = true\nno-link-local = true\ndad-transmits = 2\naccept-dad = 2\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\naddress = \"dhcp\"\naddress6 = \"dhcp\"\n[interface.ip]\ndisable-forwarding = true\narp-ignore = true\n[interface.dhcp]\nclient-id = \"duid\"\nduid = \"00:03:00:01:02:00:00:00:00:02\"\nhost-name = \"fw\"\nvendor-class-id = \"sentinel\"\nuser-class = \"residential\"\nno-default-route = true\ndefault-route-distance = 210\nreject = [\"192.0.2.9\", \"198.51.100.0/24\"]\n[interface.dhcpv6]\nduid = \"00:03:00:01:02:00:00:00:00:01\"\nrapid-commit = true\nparameters-only = true\nno-release = true\n[[interface]]\nname = \"eth2\"\ndisabled = true\ndescription = \"spare\"\nmirror-ingress = \"eth0\"\nmirror-egress = \"eth0\"\n\n[[interface]]\nname = \"eth5\"\ndescription = \"bridge member\"\nvlan-tagged = [10, 20]\nvlan-untagged = 1\n[interface.bridge-port]\ncost = 100\npriority = 32\nlearning = false\n[[interface]]\nname = \"eth3\"\ndescription = \"bond member\"\n[interface.ethernet]\nspeed = 1000\nduplex = \"full\"\nrx-ring = 4096\ntx-ring = 4096\nrx-usecs = 50\nadaptive-tx = true\n[[interface]]\nname = \"eth4\"\ndescription = \"bond member\"\n[[interface]]\nname = \"bond0\"\ntype = \"bond\"\nmember = [\"eth3\", \"eth4\"]\nbond-mode = \"802.3ad\"\nzone = \"lan\"\n[interface.bond]\nhash-policy = \"layer3+4\"\nlacp-rate = \"fast\"\nmin-links = 1\nprimary = \"eth3\"\nmii-interval = 100\narp-interval = 2000\narp-target = [\"10.0.0.1\"]\n[[interface]]\nname = \"br0\"\ntype = \"bridge\"\nmember = [\"eth5\"]\nvlan-aware = true\nzone = \"lan\"\n[interface.bridge]\nstp = true\npriority = 4096\nhello-time = 2\nmax-age = 20\nforward-delay = 15\nageing-time = 300\nigmp-snooping = true\nigmp-querier = true\n[[interface]]\nname = \"eth0.10\"\npd-from = \"eth1\"\npd-subnet = 3\nparent = \"eth0\"\nvlan = 10\nvlan-protocol = \"802.1ad\"\nzone = \"dmz\"\naddress = \"10.10.0.1/24\"\n[[interface]]\nname = \"mv0\"\ntype = \"macvlan\"\nparent = \"eth0\"\nmacvlan-mode = \"bridge\"\nzone = \"lan\"\n[[interface]]\nname = \"sec0\"\ntype = \"macsec\"\nparent = \"eth0\"\nmacsec-key = \"0123456789abcdef0123456789abcdef\"\nmacsec-peer = \"02:00:00:00:00:99\"\nzone = \"lan\"\n[[interface]]\nname = \"tun0\"\ntype = \"gre\"\nlocal = \"192.0.2.1\"\nremote = \"198.51.100.1\"\nkey = 42\nttl = 64\nzone = \"wan\"\n[[interface]]\nname = \"l2tp1\"\ntype = \"l2tpv3\"\nlocal = \"192.0.2.1\"\nremote = \"198.51.100.2\"\nkey = 7\nzone = \"wan\"\n[[interface]]\nname = \"tun1\"\ntype = \"ipip\"\nlocal = \"192.0.2.1\"\nremote = \"198.51.100.3\"\nzone = \"wan\"\n[[interface]]\nname = \"dum0\"\ntype = \"dummy\"\naddress = \"10.255.0.1/32\"\nzone = \"lan\"\n\n[vpn.openconnect]\ncertificate = \"web\"\nport = 4443\nzone = \"lan\"\npool = \"10.9.0.0/24\"\ndns = [\"10.0.0.1\"]\nroutes = [\"10.0.0.0/8\"]\ndefault-route = false\n[[vpn.openconnect.user]]\nname = \"alice\"\npassword = \"secretpw\"\n\n[pki]\n[[pki.ca]]\nname = \"house\"\ncommon-name = \"House CA\"\n[[pki.certificate]]\nname = \"web\"\nca = \"house\"\ncommon-name = \"vpn.example.com\"\n",
+    "compiled": "51d26aa07e439f5ac74da912b74bcd51d1e32281365aa5c00789b12a2a99aa5a"
+  },
+  {
+    "source": "src/session.rs:15141",
+    "toml": "\n[system]\nhostname = \"fw\"\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\n[[load-balancer]]\nname = \"web\"\nzone = \"wan\"\nvip = \"203.0.113.10\"\nproto = \"tcp\"\nport = 443\nbackends = [\"10.0.0.11:8443\"]\n",
+    "compiled": "96de6974f9067902a26b21a815e6f4699c4aabd9db33afd4af61c1c4a9a60bd5"
+  },
+  {
+    "source": "src/trace.rs:1102",
+    "toml": "\n[system]\nhostname = \"fw\"\n\n[firewall]\ndefault_action = \"drop\"\nblocklist = [\"203.0.113.7\"]\n\n[zone.lan]\n[zone.wan]\n[zone.dmz]\n\n[[interface]]\nname = \"wan0\"\nzone = \"wan\"\naddress = \"198.51.100.2/24\"\n\n[[interface]]\nname = \"lan0\"\nzone = \"lan\"\naddress = \"10.0.0.1/24\"\n\n[[interface]]\nname = \"dmz0\"\nzone = \"dmz\"\naddress = \"10.9.0.1/24\"\n\n[[interface]]\nname = \"mgmt0\"\n\n[[protocols.static]]\nprefix = \"0.0.0.0/0\"\nvia = \"198.51.100.1\"\n\n[[protocols.static]]\nprefix = \"10.200.0.0/16\"\nblackhole = true\n\n[[rule]]\nname = \"lan-out\"\nfrom = \"lan\"\naction = \"accept\"\n\n[[rule]]\nname = \"web-in\"\nfrom = \"wan\"\nproto = \"tcp\"\nport = 443\naction = \"accept\"\n\n[[rule]]\nname = \"no-ssh-from-guests\"\nfrom = \"lan\"\nproto = \"tcp\"\nport = 22\nsource = \"10.0.0.128/25\"\naction = \"drop\"\n\n[[rule]]\nname = \"ssh-to-dmz\"\nfrom = \"lan\"\nproto = \"tcp\"\nport = 22\naction = \"accept\"\n\n[[nat.source]]\nname = \"masq\"\nzone = \"wan\"\n\n[[nat.destination]]\nname = \"web\"\nzone = \"wan\"\nproto = \"tcp\"\nport = 8080\nto = \"10.9.0.10:80\"\n",
+    "compiled": "5576beb8e5ade0e6efca983d65d51bd1b7a231d31ce4683780af83615a146ba3"
+  },
+  {
+    "source": "src/wren.rs:1099",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n[protocols.bgp]\nlocal-as = 65001\nnetwork = [\"10.11.0.0/24\"]\nredistribute = [\"static\"]\n[[protocols.bgp.neighbor]]\naddress = \"10.10.0.2\"\nremote-as = 65002\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1126",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n[protocols.ospf]\ninterfaces = [\"eth1\"]\narea = \"0.0.0.0\"\nnetwork-type = \"point-to-point\"\nredistribute = [\"static\"]\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1149",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n[protocols.ospf3]\ninterfaces = [\"eth1\"]\nredistribute = [\"static\"]\n[protocols.rip]\ninterfaces = [\"eth1\"]\nredistribute = [\"connected\"]\n[protocols.ripng]\ninterfaces = [\"eth1\"]\n[protocols.babel]\ninterfaces = [\"eth1\"]\n[protocols.isis]\ninterfaces = [\"eth1\"]\nsystem-id = \"0000.0000.0001\"\narea = \"49.0001\"\nlevel = \"2\"\n[[protocols.vrrp]]\nname = \"gw\"\ninterface = \"eth1\"\nvrid = 10\npriority = 200\nvirtual-address = [\"10.0.0.254\"]\n",
+    "compiled": "41c907b8e2aeab3e8b666a286f1db980fc1d4dac92eb3d6d4b643659aacb0047"
+  },
+  {
+    "source": "src/wren.rs:1196",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\n[protocols.isis]\ninterfaces = [\"eth1\"]\nsystem-id = \"0000.0000.0001\"\nauth-type = \"hmac-sha256\"\nauth-key = \"s3cr3t\"\nauth-key-id = 7\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1215",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\n[protocols.isis]\ninterfaces = [\"eth1\"]\nauth-type = \"hmac-md5\"\nauth-key = \"s3cr3t\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1230",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\n[protocols.isis]\ninterfaces = [\"eth1\"]\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1246",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\nimport = { bgp = \"f1\", ospf = \"f1\" }\n[[policy.route-map]]\nname = \"f1\"\ndefault = \"accept\"\n[[protocols.vrf]]\nname = \"blue\"\ntable = 100\nrd = \"65000:1\"\ninterfaces = [\"eth3\"]\nimport = \"f1\"\nexport = \"f1\"\n[[protocols.static]]\nprefix = \"10.9.0.0/24\"\nvia = \"10.0.0.2\"\nvrf = \"blue\"\n[protocols.export]\nkernel = \"f1\"\nbgp = \"f1\"\n[protocols.ospf]\ninterfaces = [\"eth0\"]\narea = \"0.0.0.0\"\nrouter-priority = 5\npassive-interfaces = [\"eth2\"]\nredistribute = [\"static\"]\nredistribute-metric = 40\nstub-areas = [\"0.0.0.2\"]\nstub-default-cost = 5\nnssa-default-areas = [\"0.0.0.6\"]\nauth-type = \"md5\"\nauth-key = \"s3cret\"\nauth-key-id = 7\nauth-replay-protection = true\nhello-interval = 5\ndead-interval = 20\ngraceful-restart = true\ngraceful-restart-period = 90\nbfd = true\nvrf = \"blue\"\n[[protocols.ospf.interface]]\nname = \"eth1\"\narea = \"0.0.0.1\"\n[protocols.ospf3]\ninterfaces = [\"eth0\"]\nrouter-priority = 3\ninstance-id = 2\nredistribute = [\"static\"]\nredistribute-metric = 30\nbfd = true\n[[protocols.ospf3.interface]]\nname = \"eth1\"\narea = \"0.0.0.1\"\n[protocols.rip]\ninterfaces = [\"eth0\"]\nbfd = true\nvrf = \"blue\"\n[protocols.ripng]\ninterfaces = [\"eth0\"]\n[protocols.babel]\ninterfaces = [\"eth0\"]\nnetwork = [\"2001:db8::/64\"]\nrouter-id = \"10.0.0.1\"\nbfd = true\nvrf = \"blue\"\n[protocols.isis]\ninterfaces = [\"eth0\"]\nsystem-id = \"1921.6800.1001\"\nlevel = \"2\"\npriority = 100\nmetric = 20\nhello-interval = 3\nl2-to-l1-leaking = true\nbfd = true\nvrf = \"blue\"\n[protocols.bfd]\nmin-tx = 250\nmin-rx = 250\ndetect-mult = 4\nauth-type = \"meticulous-sha1\"\nauth-key-id = 1\nauth-key = \"bfdsecret\"\necho = true\necho-interval = 100\n[protocols.multicast]\nenabled = true\nmld = true\nrobustness = 2\nquery-interval = 30\n[[protocols.multicast.interface]]\nname = \"lan0\"\nrole = \"querier\"\n[[protocols.multicast.interface]]\nname = \"wan0\"\nrole = \"upstream\"\nigmp-version = 3\n[[protocols.vrrp]]\nname = \"v1\"\ninterface = \"eth0\"\nvrid = 10\npriority = 200\nadvert-interval = 500\npreempt = false\nprefix-length = 24\ntrack-interface = [\"eth1\"]\npriority-decrement = 30\nvirtual-address = [\"10.0.0.254\"]\n",
+    "compiled": "41c907b8e2aeab3e8b666a286f1db980fc1d4dac92eb3d6d4b643659aacb0047"
+  },
+  {
+    "source": "src/wren.rs:1424",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols.ospf3]\ninterfaces = [\"eth1\"]\nredistribute = [\"static\"]\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1478",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\n[[protocols.static]]\nprefix = \"0.0.0.0/0\"\nvia = \"192.168.1.254\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1495",
+    "toml": "\n[system]\nhostname = \"r1\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1507",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n[protocols.bgp]\nlocal-as = 65001\n[[protocols.bgp.neighbor]]\naddress = \"10.10.0.2\"\nremote-as = 65002\npassive = true\nroute-reflector-client = true\nttl-security = 1\npassword = \"s3cret\"\nmax-prefix = 1000\ndefault-originate = true\nadd-path = true\nextended-nexthop = true\nevpn = true\nflowspec = true\nsrpolicy = true\nlink-state = true\nimport = \"in\"\nexport = \"out\"\nrole = \"customer\"\nbfd = true\nbfd-auth-type = \"meticulous-sha1\"\nbfd-auth-key-id = 7\nbfd-auth-key = \"k\"\nlocal-as = 65099\nupdate-source = \"10.10.0.11\"\ndescription = \"R2 transit uplink\"\nshutdown = true\nhold-time = 30\n[[protocols.bgp.neighbor]]\naddress = \"10.10.0.3\"\nremote-as = 65003\nebgp-multihop = 4\n[[policy.route-map]]\nname = \"in\"\n[[policy.route-map]]\nname = \"out\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1586",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\n[[policy.route-map]]\nname = \"peer-in\"\ndefault = \"reject\"\n[[policy.route-map.rule]]\nprefix = [\"10.0.0.0/8+\", \"192.168.0.0/16\"]\nprotocol = \"bgp\"\nmetric-le = 100\nset-metric = 50\nset-community = [\"65001:100\"]\nadd-large-community = [\"65001:1:2\"]\naction = \"accept\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1659",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\n[protocols.bgp]\nlocal-as = 65001\n[[protocols.bgp.neighbor]]\naddress = \"10.10.0.2\"\nremote-as = 65002\nexport = \"to-peer\"\n[[policy.prefix-list]]\nname = \"LAN\"\n[[policy.prefix-list.rule]]\nseq = 10\nprefix = \"10.0.0.0/8\"\nle = 24\n[[policy.prefix-list.rule]]\nseq = 20\nprefix = \"192.168.0.0/16\"\n[[policy.route-map]]\nname = \"to-peer\"\ndefault = \"reject\"\n[[policy.route-map.rule]]\nseq = 20\naction = \"reject\"\n[[policy.route-map.rule]]\nseq = 10\naction = \"accept\"\nmatch-prefix-list = \"LAN\"\nprefix = [\"172.16.0.0/12+\"]\nset-metric = 100\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "src/wren.rs:1720",
+    "toml": "\n[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n[protocols.bgp]\nlocal-as = 65001\nhold-time = 90\ncluster-id = \"10.0.0.1\"\nconfederation-id = 65000\nconfederation-members = [65002, 65003]\ncommunity = [\"65001:100\"]\nmultipath = 4\nrpki-reject-invalid = true\nebgp-require-policy = true\n[protocols.bgp.rtr]\nserver = \"10.0.0.9:3323\"\nrefresh = 300\n[[protocols.bgp.aggregate]]\nprefix = \"10.0.0.0/8\"\nsummary-only = true\n[[protocols.bgp.roa]]\nprefix = \"10.0.0.0/8\"\nmax-length = 24\norigin-as = 65001\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "nix/agent-restart-persist-test.nix:49",
+    "toml": "[system]\nhostname = \"fw\"\n[zone.lan]\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\n",
+    "compiled": "179b97111d6bc46bd307aee505ad510965694a3a0243d1792950f2b6e3484a65"
+  },
+  {
+    "source": "nix/apply-ordering-test.nix:11",
+    "toml": "[system]\nhostname = \"first-apply\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "nix/archive-privacy-test.nix:5",
+    "toml": "[system]\nhostname = \"archive-fw\"\n[system.config-sync]\nsecret = \"221cd8213283a459e692edb9baff99f32ec6f8a816ca22dd52332f7155d2d714\"\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"192.0.2.1/24\"\n[services.web]\nenable = true\ntls = false\nlisten-address = \"127.0.0.1\"\n",
+    "compiled": "179b97111d6bc46bd307aee505ad510965694a3a0243d1792950f2b6e3484a65"
+  },
+  {
+    "source": "nix/boot-fallback-test.nix:11",
+    "toml": "[system]\nhostname = \"fallback-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/boot-health-test.nix:13",
+    "toml": "[system]\nhostname = \"unprovisioned-fw\"\n[[system.group]]\nname = \"viewers\"\npermission = \"read-only\"\n[[system.group]]\nname = \"operators\"\npermission = \"read-write\"\n[[system.login]]\nusername = \"viewer\"\ngroup = \"viewers\"\n[[system.login]]\nusername = \"operator\"\ngroup = \"operators\"\n[[system.login]]\nusername = \"shellonly\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "nix/boot-health-test.nix:38",
+    "toml": "[system]\nhostname = \"boot-health-fw\"\n[[interface]]\nname = \"eth1\"\naddress = \"192.0.2.1/24\"\nzone = \"lan\"\n",
+    "compiled": "179b97111d6bc46bd307aee505ad510965694a3a0243d1792950f2b6e3484a65"
+  },
+  {
+    "source": "nix/config-fallback-test.nix:8",
+    "toml": "[system]\nhostname = \"good\"\n[services.ssh]\nenable = true\n[zone.lan]\ndefault_action = \"drop\"\n[zone.firewall]\nlocal = true\n[[interface]]\nname = \"eth1\"\nzone = \"lan\"\naddress = \"192.0.2.1/24\"\n[[rule]]\nname = \"ssh-in\"\nfrom = \"lan\"\nto = \"firewall\"\nproto = \"tcp\"\nport = 22\naction = \"accept\"\n",
+    "compiled": "c17f9ee0ede8967f40c1595da15f08f7061b53e0a04a2932dadf7c0688e1af99"
+  },
+  {
+    "source": "nix/confirm-refresh-test.nix:114",
+    "toml": "[system]\nhostname = \"boot-saved\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n[[interface]]\nname = \"eth1\"\naddress = \"10.90.0.1/24\"\nzone = \"wan\"\n",
+    "compiled": "6d8d66ad12eda9f2069c5d19e49170f6a21986fa015167f2489d70ced2fc9e69"
+  },
+  {
+    "source": "nix/dataplane-conformance.nix:33",
+    "toml": "[system]\nhostname=\"dut\"\n[zone.lan]\ndefault_action=\"accept\"\n[zone.wan]\ndefault_action=\"drop\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\naddress6=\"2001:db8:10::100/64\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\naddress6=\"2001:db8:20::1/64\"\nzone=\"lan\"\n[[rule]]\nname=\"reject-test\"\nfrom=\"wan\"\nproto=\"tcp\"\nport=\"18082\"\naction=\"reject\"\n[[rule]]\nname=\"wan-neighbour-solicitation\"\nfrom=\"wan\"\nproto=\"icmpv6\"\nicmp-type=\"135\"\naction=\"accept\"\n[[rule]]\nname=\"wan-neighbour-advertisement\"\nfrom=\"wan\"\nproto=\"icmpv6\"\nicmp-type=\"136\"\naction=\"accept\"\n[[nat.source]]\nname=\"outbound\"\nzone=\"wan\"\n[[nat.destination]]\nname=\"tcp\"\nzone=\"wan\"\nproto=\"tcp\"\nport=18080\nto=\"198.18.20.50:18080\"\n[[nat.destination]]\nname=\"udp\"\nzone=\"wan\"\nproto=\"udp\"\nport=18081\nto=\"198.18.20.50:18081\"\n",
+    "compiled": "db381c1e1ca51df596fe00525098a1871f9f88fc0db1924dbc26379a4b42a82a"
+  },
+  {
+    "source": "nix/firewall-policy-conformance.nix:40",
+    "toml": "[system]\nhostname=\"dut\"\n[zone.lan]\ndefault_action=\"accept\"\n[zone.wan]\ndefault_action=\"drop\"\nblock_icmp=true\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\naddress6=\"2001:db8:10::100/64\"\nzone=\"wan\"\nmss=\"1400\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\naddress6=\"2001:db8:20::1/64\"\nzone=\"lan\"\n[[rule]]\nname=\"reject-test\"\nfrom=\"wan\"\nproto=\"tcp\"\nport=\"18082\"\naction=\"reject\"\n[[rule]]\nname=\"reject-udp-test\"\nfrom=\"wan\"\nproto=\"udp\"\nport=\"18082\"\naction=\"reject\"\n[[rule]]\nname=\"v4-bogon-same-port\"\nfrom=\"wan\"\nsource=\"0.0.0.0/8\"\nproto=\"tcp\"\nport=\"18082\"\naction=\"drop\"\n[[rule]]\nname=\"v4-lower-half\"\nfrom=\"wan\"\nsource=\"0.0.0.0/1\"\nproto=\"tcp\"\nport=\"18083\"\naction=\"accept\"\n[[rule]]\nname=\"wan-icmp-accept-under-block-icmp\"\nfrom=\"wan\"\nproto=\"icmp\"\naction=\"accept\"\n[[rule]]\nname=\"wan-icmpv6-accept-under-block-icmp\"\nfrom=\"wan\"\nproto=\"icmpv6\"\naction=\"accept\"\n[[nat.source]]\nname=\"outbound\"\nzone=\"wan\"\n",
+    "compiled": "eb109f5d1fbc4ba7dcd999fcfbec2e64ea93e4651fd073994828977e0bf47db1"
+  },
+  {
+    "source": "nix/icmp-related-test.nix:9",
+    "toml": "[system]\nhostname=\"dut\"\n[zone.lan]\ndefault_action=\"drop\"\n[zone.wan]\ndefault_action=\"drop\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\nzone=\"lan\"\n[[rule]]\nname=\"outbound-probe\"\nfrom=\"lan\"\nproto=\"udp\"\nport=\"18199\"\naction=\"accept\"\n[[nat.source]]\nname=\"outbound\"\nzone=\"wan\"\n[[nat.destination]]\nname=\"probe\"\nzone=\"wan\"\nproto=\"udp\"\nport=18199\nto=\"198.18.20.51:18199\"\nhairpin=true\n",
+    "compiled": "05d8593898dd107eb7343cb91222c906e777e3eaf015af4e5e59df017811aba4"
+  },
+  {
+    "source": "nix/install-boot-test.nix:18",
+    "toml": "[system]\nhostname = \"installed-boot-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/install-wizard-key-test.nix:9",
+    "toml": "[system]\nhostname = \"wizard-source\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/ipsec-failclosed-test.nix:198",
+    "toml": "[system]\nhostname=\"fw\"\n[zone.lan]\ndefault_action=\"accept\"\n[zone.wan]\ndefault_action=\"accept\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\nzone=\"management\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\nzone=\"lan\"\n[[nat.source]]\nname=\"wan-masq\"\nzone=\"wan\"\n[[vpn.ipsec]]\nname=\"qa-site\"\nlocal=\"198.18.10.100\"\nremote=\"198.18.10.254\"\nlocal-subnet=\"198.18.20.0/24\"\nremote-subnet=\"198.19.210.0/24\"\npsk=\"public-ephemeral-ipsec-failclosed-fixture\"\n",
+    "compiled": "1327d43ed7f00e620b07289bc9a90fddedb62700b578f9a07c766bc2ec4d5a20"
+  },
+  {
+    "source": "nix/local-destination-test.nix:41",
+    "toml": "[system]\nhostname = \"local-dst-fw\"\n[[interface]]\nname = \"eth1\"\nzone = \"mgmt\"\naddress = \"dhcp\"\n[[interface]]\nname = \"eth2\"\nzone = \"lan\"\naddress = \"10.84.1.254/24\"\n[firewall]\ndefault_action = \"drop\"\nstateful = true\n[zone.firewall]\nlocal = true\n[zone.lan]\ndefault_action = \"accept\"\n[[rule]]\nname = \"mgmt-ssh\"\nfrom = \"mgmt\"\nto = \"firewall\"\nproto = \"tcp\"\nport = 2222\naction = \"accept\"\n[[rule]]\nname = \"mgmt-ping\"\nfrom = \"mgmt\"\nto = \"firewall\"\nproto = \"icmp\"\nicmp-type = \"echo-request\"\naction = \"accept\"\n[[rule]]\nname = \"no-smtp-in\"\nfrom = \"mgmt\"\nproto = \"tcp\"\nport = 25\naction = \"drop\"\n",
+    "compiled": "3a63d4905d862ec2a3525a8a4c88fd594399414e094cedd1993ec4bf9b550d82"
+  },
+  {
+    "source": "nix/masquerade-leak-test.nix:93",
+    "toml": "[system]\nhostname=\"dut\"\n[zone.lan]\ndefault_action=\"accept\"\n[zone.wan]\ndefault_action=\"drop\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\nzone=\"lan\"\n[[nat.source]]\nname=\"outbound\"\nzone=\"wan\"\n",
+    "compiled": "e314379788a37eb80bebbec3021a1b466a954b11526d6ca216807d2e6ff0bc6a"
+  },
+  {
+    "source": "nix/napt-test.nix:51",
+    "toml": "[system]\nhostname=\"fw\"\n[zone.lan]\ndefault_action=\"accept\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\nzone=\"management\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\nzone=\"lan\"\n[[nat.source]]\nname=\"wan-masq\"\nzone=\"wan\"\n",
+    "compiled": "c60e637e0c771f0f76791afab2d925f04016cdbed09ec2658c8515fd8d2bedbe"
+  },
+  {
+    "source": "nix/nat-cps-test.nix:88",
+    "toml": "[system]\nhostname=\"fw\"\n# Logs the packets the data plane refuses, and only those (a pass\n# is logged by a rule's own `log` alone): each refusal below is named\n# by its WAN port. Under this load it is also the regression guard\n# for the log flood, where `log` logged every reverse-NAT packet.\n[zone.wan]\nlog=true\n[zone.lan]\ndefault_action=\"accept\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\nzone=\"management\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\nzone=\"lan\"\n[[nat.source]]\nname=\"wan-masq\"\nzone=\"wan\"\n[[nat.destination]]\nname=\"pf\"\nzone=\"wan\"\nproto=\"tcp\"\nport=8080\nto=\"198.18.20.50:8080\"\n",
+    "compiled": "aa09a965b0ace39ddf9e0c3fe27ded4583dc934b2a9835e85b0ee2fdc162b424"
+  },
+  {
+    "source": "nix/native-update-test.nix:19",
+    "toml": "[system]\nhostname = \"native-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n[update]\nchannel = \"qa-enterprise\"\n[[update.channels]]\nname = \"qa-enterprise\"\nurl = \"https://127.0.0.1:29485/current\"\npublic-key = \"file:/etc/qa-native-keys/release.pub\"\nsubscription-key = \"qa_lab_only_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n[services.web]\nenable = true\n# Management is isolated loopback HTTP for real Chromium automation.\n# The signed release channel still uses real CA/IP/time-validated TLS.\ntls = false\nlisten-address = \"127.0.0.1\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/ota-confirmation-test.nix:50",
+    "toml": "[system]\nhostname = \"guard-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n[update]\nurl = \"https://127.0.0.1:29484/current\"\npublic-key = \"file:/etc/qa-confirmation-release.pub\"\n[services.web]\nenable = true\ntls = true\nlisten-address = \"127.0.0.1\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/ota-journal-test.nix:15",
+    "toml": "[system]\nhostname = \"mutation-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n[update]\nurl = \"https://127.0.0.1:29484/current\"\npublic-key = \"file:/etc/qa-mutation-keys/release.pub\"\n[services.web]\nenable = true\ntls = true\nlisten-address = \"127.0.0.1\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/ota-stage-test.nix:11",
+    "toml": "[system]\nhostname = \"stage-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n[update]\nurl = \"https://127.0.0.1:29485/current\"\npublic-key = \"file:/etc/qa-stage-keys/release.pub\"\n[services.web]\nenable = true\ntls = true\nlisten-address = \"127.0.0.1\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/refresh-running-test.nix:15",
+    "toml": "[system]\nhostname = \"refresh-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n[[interface]]\nname = \"eth1\"\naddress = \"10.90.0.1/24\"\nzone = \"wan\"\n",
+    "compiled": "6d8d66ad12eda9f2069c5d19e49170f6a21986fa015167f2489d70ced2fc9e69"
+  },
+  {
+    "source": "nix/state-growth-test.nix:24",
+    "toml": "[system]\nhostname = \"state-growth-fw\"\n[[interface]]\nname = \"eth0\"\naddress = \"dhcp\"\nzone = \"wan\"\n",
+    "compiled": "14312183c5f25778f98cc0d0dc36e554a421671d88e45e326c0cd35bb4dd0bf2"
+  },
+  {
+    "source": "nix/tcp-reset-validation-test.nix:8",
+    "toml": "[system]\nhostname=\"dut\"\n[zone.lan]\ndefault_action=\"drop\"\n[zone.wan]\ndefault_action=\"drop\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.19.10.1/24\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.19.20.1/24\"\nzone=\"lan\"\n[[rule]]\nname=\"native-tcp-echo\"\nfrom=\"lan\"\nproto=\"tcp\"\nport=\"18198\"\naction=\"accept\"\n",
+    "compiled": "5f2f520aa0a38b538b58eff14e34038a650ab26e4aa2a7881da25f127e675a46"
+  },
+  {
+    "source": "nix/update-release-test.nix:53",
+    "toml": "[system]\nhostname = \"qa-release\"\n[update]\nurl = \"file:///run/qa-release\"\npublic-key = \"file:/run/qa-release/public.pem\"\n",
+    "compiled": "9c977261af3bd7bc9b22357f2e38f041d7ce85bc69fee42c15cf595f7bb41429"
+  },
+  {
+    "source": "nix/v6-mss-npt-related-test.nix:121",
+    "toml": "[system]\nhostname = \"v6-parity-fw\"\n[[interface]]\nname = \"eth1\"\nzone = \"wan\"\naddress = \"203.0.113.1/24\"\naddress6 = \"2001:db8:1::1/64\"\nmss = \"1400\"\n[[interface]]\nname = \"eth2\"\nzone = \"lan\"\naddress = \"10.84.1.254/24\"\naddress6 = \"fd00:84:0:1::1/64\"\n[firewall]\ndefault_action = \"drop\"\nstateful = true\n[zone.lan]\ndefault_action = \"accept\"\n[zone.wan]\ndefault_action = \"drop\"\n[[rule]]\nname = \"discard-in\"\nfrom = \"wan\"\nproto = \"udp\"\nport = 9\naction = \"accept\"\n[[nat.npt66]]\nname = \"v6\"\ninterface = \"eth1\"\ninternal = \"fd00:84::/48\"\nexternal = \"2001:db8:84::/48\"\n",
+    "compiled": "5df1c53380c03ff1aef610028c41c8cf902f60b0de34e577a45b0f2e9b878465"
+  }
+]

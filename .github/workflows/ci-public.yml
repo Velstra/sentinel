@@ -19,11 +19,14 @@ jobs:
   kernel-verifier:
     name: Kernel verifier (${{ matrix.kernel }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # A release kernel newer than the nixpkgs pin (6.18.65 in 1.0.1) is not in
+    # the public binary cache, and hosted runners keep no store, so every run
+    # compiles it: more than two hours on two cores. Use every core.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        kernel: ['6-6', '6-12', '6-18']
+        kernel: ['6-12', '6-18']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -40,7 +43,7 @@ jobs:
           KERNEL: ${{ matrix.kernel }}
         run: |
           set -o pipefail
-          nix build --cores 2 --max-jobs 1 -L \
+          nix build --cores 0 --max-jobs 1 -L \
             ".#checks.x86_64-linux.ebpf-verifier-$KERNEL" \
             --out-link "$RUNNER_TEMP/verifier-result" 2>&1 | tee "$RUNNER_TEMP/verifier.log"
           cp "$RUNNER_TEMP/verifier-result/verifier.json" "$RUNNER_TEMP/verifier.json"
@@ -98,7 +101,12 @@ jobs:
           python3 -B -m unittest discover -s tests -p 'test_repository_hygiene.py' -v
           python3 -B -m unittest discover -s tests -p 'test_community_release.py' -v
           python3 -B -m unittest discover -s tests -p 'test_release_image_boot.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_release_workflow.py' -v
           python3 scripts/check_repository_hygiene.py --history
+      - name: Every test definition is reached by a gate
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_check_test_registry.py' -v
+          python3 -B scripts/check_test_registry.py
       - name: Policy files agree and the CLA workflow cannot run pull request code
         run: python3 -B -m unittest discover -s tests -p 'test_policy_files.py' -v
 
@@ -121,7 +129,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Appliance fixture regressions
-        run: python3 -B -m unittest nix.test_update_capacity nix.test_update_fixture nix.test_visible_mount nix.test_radio_units nix.test_ha_kernel_oracle -v
+        run: python3 -B -m unittest nix.test_update_capacity nix.test_update_fixture nix.test_visible_mount nix.test_radio_units nix.test_ha_kernel_oracle nix.test_ha_rejoin -v
       - name: Immutable source cohort and legacy-fixture regressions
         run: python3 -B -m unittest discover -s tests -p 'test_source_pins.py' -v
       - name: Differential oracle must fail closed on missing or failing traffic

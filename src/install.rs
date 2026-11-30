@@ -1416,8 +1416,32 @@ pub fn seed_config(targets: &[&Disk], raid: Raid, toml: &str, crypto: &Crypto) -
     // every answer given during the install — password, keymap, hostname,
     // network — was gone by the first login prompt.
     let path = mnt.join("appliance.toml");
-    std::fs::write(&path, toml).with_context(|| format!("writing {}", path.display()))?;
+    write_seed(&path, toml)?;
     eprintln!("seeded {} ({} bytes)", path.display(), toml.len());
+    Ok(())
+}
+
+/// Install the wizard's configuration as `path` the way every saved
+/// configuration is installed: validated first, then staged beside it,
+/// flushed, renamed, the directory flushed, 0640 root:wheel (it carries
+/// password hashes and VPN secrets), and read back. A plain write left a
+/// world-readable file (the installer's umask) that a power cut could leave
+/// empty or half-written.
+pub(crate) fn write_seed(path: &std::path::Path, toml: &str) -> Result<()> {
+    crate::config::Appliance::from_toml(toml)
+        .context("validating the installer's configuration")?;
+    crate::factory_seed::install_seed(
+        path,
+        toml.as_bytes(),
+        crate::factory_seed::IMPORT_MODE,
+        system::wheel_gid(),
+    )
+    .with_context(|| format!("writing {}", path.display()))?;
+    let saved = std::fs::read(path).context("reading back the installed configuration")?;
+    ensure!(
+        saved == toml.as_bytes(),
+        "the installed configuration does not match the installer's answers"
+    );
     Ok(())
 }
 
@@ -2177,6 +2201,31 @@ pub(crate) fn hash_uki(path: &std::path::Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_wizard_seed_is_validated_private_and_complete() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sentinel-write-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("appliance.toml");
+        let toml = "[system]\nhostname = \"wizard\"\n";
+        write_seed(&path, toml).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), toml);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o640);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "appliance.toml")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A document that does not validate is never written.
+        let other = dir.join("refused.toml");
+        assert!(write_seed(&other, "[system]\nhostname = \"-bad-\"\n").is_err());
+        assert!(!other.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn update_jobs_uki_digest_is_bounded_regular_content_not_a_symlink() {
         use std::io::Write;

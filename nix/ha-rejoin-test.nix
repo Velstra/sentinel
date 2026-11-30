@@ -52,8 +52,15 @@ let
     ];
     environment.systemPackages = [ pkgs.python3 pkgs.tcpdump pkgs.bpftools pkgs.iproute2 ];
   };
+  # The test driver forwards every journal line, debug included, to the serial
+  # console synchronously; the members' debug logging then stalls journald,
+  # wren's lease renewals miss the witness lease and ownership flaps before any
+  # fault (the cause ha-failover-test.nix documents). Keep the full journal.
+  quietConsole = { lib, ... }: {
+    services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+  };
   member = node: { lib, ... }: {
-    imports = [ self.nixosModules.sentinel scratch ];
+    imports = [ self.nixosModules.sentinel scratch quietConsole ];
     virtualisation = { vlans = [ 1 2 3 ]; memorySize = 2048; cores = 2; };
     networking.firewall.enable = lib.mkForce false;
     services.velstra.interface = lib.mkForce "eth1";
@@ -68,7 +75,7 @@ in pkgs.testers.runNixOSTest {
     primary = member 1;
     secondary = member 2;
     witness = { lib, ... }: {
-      imports = [ self.nixosModules.sentinel ];
+      imports = [ self.nixosModules.sentinel quietConsole ];
       virtualisation = { vlans = [ 3 ]; memorySize = 1536; };
       networking.firewall.enable = lib.mkForce false;
       services.velstra.interface = lib.mkForce "eth1";
@@ -116,6 +123,11 @@ in pkgs.testers.runNixOSTest {
     assert spec is not None and spec.loader is not None
     diagnostic = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(diagnostic)
+    # The failover gap follows the shared HA bound, which follows the lease.
+    ha_spec = importlib.util.spec_from_file_location("ha_failover_bound", "${./ha-failover-bound.py}")
+    assert ha_spec is not None and ha_spec.loader is not None
+    ha_bound = importlib.util.module_from_spec(ha_spec)
+    ha_spec.loader.exec_module(ha_bound)
     artifacts = Path(os.environ["out"])
     receipt: dict[str, Any] = {"version":1,"passed":False,"variant":"clean-outbox witness/nonpreempting rejoin",
                "probe_sha256":hashlib.sha256(Path("${probe}").read_bytes()).hexdigest(),
@@ -203,14 +215,15 @@ in pkgs.testers.runNixOSTest {
             capture(node,label,interface)
         nonce = secrets.token_hex(16)
         client.succeed("systemd-run --unit=qa-rejoin-client ${command} client --nonce "+nonce+" --seconds 180")
-        client.wait_until_succeeds("test -s /run/qa-ha-rejoin/stream.json",timeout=8)
+        client.wait_until_succeeds("test -s /run/qa-ha-rejoin/stream.json",timeout=30)
         time.sleep(5)
         secondary.wait_until_succeeds("sentinel show firewall flows | grep '10.2.0.10:41000' | grep -q '10.1.0.10:8443'",timeout=15)
         secondary.succeed("systemd-run --unit=qa-rejoin-observer --setenv=PATH=${observerPath} ${command} observe --reader ${reader} --seconds 180")
         # A role row alone does not prove that BPF/tool collection works.
         # Fail before crashing anything if the observer cannot collect a real
         # complete map record, or has already recorded a collection failure.
-        secondary.wait_until_succeeds(py('import json; rows=[json.loads(line) for line in open("/run/qa-ha-rejoin/observer.jsonl")]; assert any(r["kind"]=="maps" and r["nat"]["complete"] is True for r in rows) and not any(r["kind"]=="collection-error" for r in rows)'),timeout=8)
+        # Readiness, not a timing claim: a loaded builder took 8.4 s.
+        secondary.wait_until_succeeds(py('import json; rows=[json.loads(line) for line in open("/run/qa-ha-rejoin/observer.jsonl")]; assert any(r["kind"]=="maps" and r["nat"]["complete"] is True for r in rows) and not any(r["kind"]=="collection-error" for r in rows)'),timeout=30)
         set_phase("failover")
         failure_at = time.monotonic()
         primary.crash()
@@ -257,7 +270,8 @@ in pkgs.testers.runNixOSTest {
             node.succeed("systemctl is-active --quiet qa-rejoin-pcap-"+label)
         client_rows,client_sha = diagnostic.read_rows(fetch(client,"client.jsonl"))
         owner_rows,owner_sha = diagnostic.read_rows(fetch(secondary,"observer.jsonl"))
-        analysis = diagnostic.analyse(client_rows,owner_rows)
+        analysis = diagnostic.analyse(client_rows,owner_rows,
+            failover_gap_max_ns=diagnostic.failover_gap_max_ns(ha_bound.HA_FAULT_TO_RESUME_MAX))
         preserve("ha-rejoin-analysis.json",analysis)
         receipt["analysis_sha256"] = hashlib.sha256((artifacts/"ha-rejoin-analysis.json").read_bytes()).hexdigest()
         receipt["raw_log_hashes"] = {"client":client_sha,"incumbent":owner_sha}

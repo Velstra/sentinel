@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -195,8 +196,14 @@ async def client(nonce, seconds):
     publish(ROOT / "client-finished.json", dict(completed=True, nonce=nonce))
 
 
+# A bound on a hung tool, not a timing claim: on 6.18 the first `bpftool map
+# show` over the agent's object took over 2 s in the guest, and the one
+# collection-error it left failed the readiness check for good.
+COMMAND_TIMEOUT_S = 10
+
+
 def command(arguments):
-    result = subprocess.run(arguments, capture_output=True, text=True, timeout=2, check=True)
+    result = subprocess.run(arguments, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S, check=True)
     need(len(result.stdout) <= 8 * 1024 * 1024, "command observation exceeded limit")
     return result.stdout
 
@@ -327,7 +334,24 @@ def deadline_value(value):
     return int.from_bytes(raw_bytes(row.get("value"), 8), "little")
 
 
-def analyse(client_rows, owner_rows):
+# The last answered tick before a fault ended at most one tick period earlier:
+# a 50 ms pause plus one loopback-short exchange.
+TICK_PERIOD_MAX_NS = 100_000_000
+# The fixture's own historical bound, for callers that do not supply the
+# shared one (the VM check does: failover_gap_max_ns below).
+FAILOVER_GAP_MAX_NS = 1_500_000_000
+
+
+def failover_gap_max_ns(fault_to_resume_max_s):
+    """The failover-phase stream gap a healthy takeover stays under, from
+    ha-failover-bound.py's HA_FAULT_TO_RESUME_MAX (fault -> resume, seconds),
+    which follows the witness lease the tree ships with."""
+    need(type(fault_to_resume_max_s) in (int, float) and math.isfinite(fault_to_resume_max_s)
+         and 0 < fault_to_resume_max_s < 60, "invalid shared fault-to-resume bound")
+    return round(fault_to_resume_max_s * 1_000_000_000) + TICK_PERIOD_MAX_NS
+
+
+def analyse(client_rows, owner_rows, failover_gap_max_ns=FAILOVER_GAP_MAX_NS):
     failures = []
     errors = [row for row in owner_rows if row["kind"] == "collection-error"]
     if errors:
@@ -348,7 +372,7 @@ def analyse(client_rows, owner_rows):
     for first, second in zip(ticks, ticks[1:]):
         if first["phase"] in critical and second["phase"] in critical and second["monotonic_ns"] - first["monotonic_ns"] >= 500_000_000:
             failures.append(dict(kind="established-boundary-gap", timestamp=second["monotonic_ns"]))
-        if "failover" in {first["phase"], second["phase"]} and second["monotonic_ns"] - first["monotonic_ns"] >= 1_500_000_000:
+        if "failover" in {first["phase"], second["phase"]} and second["monotonic_ns"] - first["monotonic_ns"] >= failover_gap_max_ns:
             failures.append(dict(kind="separate-failover-stream-gap", timestamp=second["monotonic_ns"]))
     for name in ("baseline", "incumbent", "rejoin", "after"):
         fresh = [row for row in client_rows if row["kind"] == "fresh" and row["phase"] == name]
@@ -421,7 +445,9 @@ def nat_index(sample):
          and meta.get("name") == "CONNTRACK" and meta.get("type") == "lru_hash"
          and meta.get("bytes_key") == 20 and meta.get("bytes_value") == NAT.size
          and type(meta.get("id")) is int and meta["id"] > 0, "invalid NAT sample ABI or identity")
-    need(type(meta.get("max_entries")) is int and 1 <= meta["max_entries"] <= 65536
+    # The agent sizes CONNTRACK from host memory at load (DP-06); bound it as
+    # nat-capacity-pressure-probe.py does rather than at the object's 65,536.
+    need(type(meta.get("max_entries")) is int and 1 <= meta["max_entries"] <= 1 << 25
          and len(sample["rows"]) <= meta["max_entries"], "NAT sample exceeds capacity")
     result = {}
     for raw_key, raw_value in sample["rows"]:

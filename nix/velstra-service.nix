@@ -35,6 +35,18 @@ in
       description = "The declarative Sentinel appliance config (TOML or JSON).";
     };
 
+    importDatasource = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        On a box with no saved configuration, import the first-boot
+        configuration from a local NoCloud seed (`cidata`) or OpenStack
+        config drive (`config-2`) before falling back to the factory default.
+        Never contacts a metadata service. An image seeded offline has a
+        saved configuration and never imports, whatever this says.
+      '';
+    };
+
     interface = lib.mkOption {
       type = lib.types.str;
       example = "eth0";
@@ -90,9 +102,13 @@ in
         # flushed: a plain cp left a zero-length file after a power cut
         # seconds into the first boot, and every later boot failed to parse
         # it. An empty file (that interrupted seed) is seeded again.
+        # An unseeded box first imports from a local config drive or NoCloud
+        # seed (`cidata`/`config-2`), if one is attached: a cloud image is
+        # otherwise unreachable. Never over a saved configuration.
         ${cfg.sentinel}/bin/sentinel seed-factory \
           --factory ${cfg.appliance} \
-          --config /var/lib/sentinel/appliance.toml
+          --config /var/lib/sentinel/appliance.toml \
+          ${lib.optionalString cfg.importDatasource "--import-datasource"}
         # Set the hostname + write the agent config from the active config.
         ${cfg.sentinel}/bin/sentinel apply-boot \
           --config /var/lib/sentinel/appliance.toml \

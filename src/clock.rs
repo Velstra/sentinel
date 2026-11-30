@@ -115,7 +115,7 @@ impl HaPeerLag {
     /// clocks disagree) is a fault NTP will not clear, and is reported until a
     /// newer takeover supersedes the record.
     pub fn unresolved(&self, synchronised_now: Option<bool>) -> bool {
-        !self.stepped && !(self.decided_unsynchronised && synchronised_now == Some(true))
+        !(self.stepped || (self.decided_unsynchronised && synchronised_now == Some(true)))
     }
 }
 

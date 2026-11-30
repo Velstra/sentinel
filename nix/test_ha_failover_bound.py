@@ -16,7 +16,8 @@ ANCHOR = 1000.0
 def stream(gap_from, gap_to, until=None, step=0.03):
     """Reply times every `step` s, with no reply between gap_from and gap_to (anchor-relative)."""
     times, t = [], ANCHOR - 1.0
-    until = gap_to + 1.2 if until is None else until
+    # Long enough after the gap for the stream to count as steady again.
+    until = gap_to + bound.HA_STREAM_SETTLE + 0.2 if until is None else until
     while t < ANCHOR + until:
         if not (ANCHOR + gap_from < t < ANCHOR + gap_to):
             times.append(round(t, 3))
@@ -52,7 +53,7 @@ class Resume(unittest.TestCase):
     def test_a_short_stall_before_the_outage_is_not_its_end(self):
         # A 0.15 s stall right after the anchor, then the real outage: the
         # resume is the end of the longest silence, once the stream is steady.
-        times = [t for t in stream(1.0, 2.0, until=3.2) if not (ANCHOR + 0.10 < t < ANCHOR + 0.25)]
+        times = [t for t in stream(1.0, 2.0) if not (ANCHOR + 0.10 < t < ANCHOR + 0.25)]
         early = [t for t in times if t < ANCHOR + 0.6]
         self.assertIsNone(bound.ha_resume(early, ANCHOR, outage=True))
         resumed = bound.ha_resume(times, ANCHOR, outage=True)
@@ -91,14 +92,18 @@ class Takeover(unittest.TestCase):
         self.assertFalse(verdict["secondary"], verdict)
 
     def test_a_server_answer_held_like_the_measured_one_passes_a_slower_one_fails(self):
-        # Measured: a SYN-proxied server ACKs the 3R retransmission at once and
-        # sends its data answer up to 101 ms later.
+        # Measured: the slowest loaded answer came 0.273 s after the
+        # retransmission the design allows; the allowance adds a 50 ms margin.
         retry = self.SENDS[2]
-        held = bound.ha_judge_takeover(0.30, self.SENDS, owner_frame=0.30 + 0.37, resumed=retry + 0.101, p_max=0.47)
+        held = bound.ha_judge_takeover(0.30, self.SENDS, owner_frame=0.30 + 0.37,
+                                       resumed=retry + bound.HA_SERVER_ANSWER_LOADED_MAX, p_max=0.47)
         self.assertTrue(held["secondary"], held)
-        slower = bound.ha_judge_takeover(0.30, self.SENDS, owner_frame=0.30 + 0.37, resumed=retry + 0.16, p_max=0.47)
+        slower = bound.ha_judge_takeover(0.30, self.SENDS, owner_frame=0.30 + 0.37,
+                                         resumed=retry + bound.HA_SERVER_ANSWER_MAX + 0.01, p_max=0.47)
         self.assertFalse(slower["secondary"], slower)
-        self.assertAlmostEqual(bound.HA_SERVER_ANSWER_MAX, 0.15)
+        self.assertAlmostEqual(bound.HA_SERVER_ANSWER_MAX,
+                               bound.HA_SERVER_ANSWER_LOADED_MAX + bound.HA_SERVER_ANSWER_MARGIN)
+
 
     def test_retransmissions_beyond_the_capture_follow_the_doubling(self):
         self.assertAlmostEqual(bound.ha_retry_at_or_after([0.30, 0.51], 1.0), 1.77, places=6)

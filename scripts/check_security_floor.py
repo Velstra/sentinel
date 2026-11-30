@@ -13,6 +13,10 @@ reads the store paths of the image's system closure and fails when
   does (an inert backport);
 * a `--forbid-program` executable is in some path's bin/ or sbin/.
 
+`--partial` judges a closure that carries only part of the system, the
+initrd or the installer ISO: a floor or backport whose package it lacks is
+fine there, but a package below its floor or a replaced path still fails.
+
 Exit 0 when every floor and replacement holds, 1 when one does not, 2 when
 the input is unusable. Stdlib only.
 """
@@ -51,6 +55,8 @@ def load_floors(document):
         for key in ("package", "minimum", "fixes"):
             if not floor.get(key):
                 raise ValueError(f"floor {floor!r} lacks {key}")
+        if not isinstance(floor.get("family", False), bool):
+            raise ValueError(f"floor {floor['package']!r}: family must be true or false")
         if floor["package"] in seen:
             raise ValueError(f"duplicate floor for {floor['package']!r}")
         seen.add(floor["package"])
@@ -58,7 +64,17 @@ def load_floors(document):
     return floors
 
 
-def floor_failures(paths, floors):
+def covered(floor, pname):
+    """An exact floor names one pname. A family floor also covers every
+    package built from the same source and named after it, as a hyphen-
+    separated word: glibc covers getent-glibc and glibc-locales, which carry
+    glibc's version and are scanned as glibc, but not libglibcompat."""
+    if pname == floor["package"]:
+        return True
+    return bool(floor.get("family")) and floor["package"] in pname.split("-")
+
+
+def floor_failures(paths, floors, partial=False):
     """Every floor that the closure violates, with the offending path."""
     by_name = {}
     for path in paths:
@@ -66,9 +82,10 @@ def floor_failures(paths, floors):
         by_name.setdefault(pname, []).append((path, version))
     failures = []
     for floor in floors:
-        found = by_name.get(floor["package"], [])
+        found = [entry for pname, entries in by_name.items() if covered(floor, pname) for entry in entries]
         if not found:
-            failures.append(f"floor {floor['package']} >= {floor['minimum']}: package not in the closure")
+            if not partial:
+                failures.append(f"floor {floor['package']} >= {floor['minimum']}: package not in the closure")
             continue
         minimum = version_key(floor["minimum"])
         for path, version in found:
@@ -82,7 +99,7 @@ def store_name(path):
     return path.rsplit("/", 1)[-1].split("-", 1)[1]
 
 
-def replacement_failures(paths, replacements):
+def replacement_failures(paths, replacements, partial=False):
     """A replacement took if no replaced path ships and, per package, at
     least one output by the replacement's name does.
 
@@ -105,7 +122,7 @@ def replacement_failures(paths, replacements):
         if old in present:
             failures.append(f"replacement did not take: {old} still ships")
     for pname, found in sorted(shipped.items()):
-        if not found:
+        if not found and not partial:
             failures.append(f"replacement inert: no output of the backported {pname} is in the closure")
     return failures
 
@@ -130,6 +147,8 @@ def main(argv=None):
     parser.add_argument("--replacements", help="JSON list of {old, new} store paths")
     parser.add_argument("--forbid-program", action="append", default=[], metavar="NAME",
                         help="an executable no closure path may carry in bin/ or sbin/")
+    parser.add_argument("--partial", action="store_true",
+                        help="the closure is part of the system (initrd, installer): absent packages pass")
     args = parser.parse_args(argv)
     try:
         with open(args.closure, encoding="utf-8") as stream:
@@ -140,7 +159,8 @@ def main(argv=None):
             replacements = json.loads(Path(args.replacements).read_text())
             if not isinstance(replacements, list) or not replacements:
                 raise ValueError("replacements must be a non-empty list")
-        failures = (floor_failures(paths, floors) + replacement_failures(paths, replacements)
+        failures = (floor_failures(paths, floors, args.partial)
+                    + replacement_failures(paths, replacements, args.partial)
                     + program_failures(paths, args.forbid_program))
     except (OSError, ValueError) as error:
         print(f"security floor check refused its input: {error}", file=sys.stderr)

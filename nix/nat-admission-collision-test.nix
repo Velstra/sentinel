@@ -131,7 +131,12 @@ in pkgs.testers.runNixOSTest {
         fw.wait_until_succeeds("${command} snapshot --output /run/qa-collision-initial.json", timeout=30)
         initial = read_json(fw, "/run/qa-collision-initial.json")
         preserve("initial-raw-maps.json", initial)
-        fw.succeed("systemctl restart velstra.service")
+        # The agent persists its state maps across restarts (DP-27): release
+        # what it pinned while it is stopped to get fresh maps, as
+        # nat-capacity-pressure-test.nix does.
+        fw.succeed("systemctl stop velstra.service")
+        fw.succeed("${self.packages.x86_64-linux.velstra}/bin/velstra release-datapath")
+        fw.succeed("systemctl start velstra.service")
         fw.wait_until_succeeds("${command} snapshot --output /run/qa-collision-baseline.json", timeout=30)
         baseline = read_json(fw, "/run/qa-collision-baseline.json")
         preserve("baseline-raw-maps.json", baseline)

@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/daa5f798e2b4712b8ed8fd23029665fe9af86969";
+      url = "github:Velstra/fabric/2e515a853b2a903501c5b17bfb209de629bafe0b";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -76,11 +76,11 @@
       };
 
       # The appliance kernel (nix/kernel.nix). The overlay makes every check
-      # that asks for pkgs.linuxPackages_6_12 boot the kernel the image ships.
+      # that asks for pkgs.linuxPackages_6_18 boot the kernel the image ships.
       sentinelKernel = import ./nix/kernel.nix;
       kernelOverlay = final: prev: {
-        linuxPackages_6_12 = sentinelKernel prev;
-        linux_6_12 = (sentinelKernel prev).kernel;
+        linuxPackages_6_18 = sentinelKernel prev;
+        linux_6_18 = (sentinelKernel prev).kernel;
       } // replaceOverlay final prev;
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so
@@ -336,6 +336,10 @@
             --set SENTINEL_FINDMNT_BIN    ${pkgs.util-linux}/bin/findmnt \
             --set SENTINEL_CRYPTSETUP_BIN ${pkgs.cryptsetup}/bin/cryptsetup \
             --set SENTINEL_ASK_PASSWORD_BIN ${pkgs.systemd}/bin/systemd-ask-password \
+            --set SENTINEL_HAPROXY_BIN    ${haproxyFor pkgs}/bin/haproxy \
+            --set SENTINEL_GETENT_BIN     ${pkgs.getent}/bin/getent \
+            --set SENTINEL_DMSETUP_BIN    ${pkgs.lvm2.bin}/bin/dmsetup \
+            --set SENTINEL_SWAPOFF_BIN    ${pkgs.util-linux}/bin/swapoff \
             --prefix PATH : /run/wrappers/bin
         '';
       };
@@ -433,7 +437,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-w2O30S1Lnb/N8jp+IFgrbIrhIGW/YQZbVezaoMaaQOo=";
+      ebpfHash = "sha256-lFn8kcgzw+1Z5eh4tjoOWP8oRRCU9biQBDqRzs0qfP0=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
@@ -602,6 +606,29 @@
         '';
       };
 
+      # checks.initrd-security-floor and checks.iso-security-floor: the image's
+      # replacement list, and the store paths inside a (zstd) initrd archive.
+      securityReplacements = pkgs.writeText "sentinel-security-replacements.json" (builtins.toJSON (map
+        (r: { old = "${r.oldDependency}"; new = "${r.newDependency}"; })
+        self.nixosConfigurations.sentinel-image.config.system.replaceDependencies.replacements));
+      securityFloorTools = [ pkgs.python3 pkgs.binutils pkgs.zstd pkgs.cpio ];
+      # The installer ISO file the release publishes.
+      shippedIso =
+        let
+          iso = self.nixosConfigurations.sentinel-iso.config;
+        in
+        "${iso.system.build.isoImage}/iso/${iso.image.fileName}";
+      securityFloorSetup = ''
+        mkdir -p scripts
+        cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
+        cp ${./scripts/check_security_floor.py} scripts/check_security_floor.py
+        initrdStorePaths() {
+          zstd -dc "$1" | cpio -it --quiet | sed -n 's|^\(\./\)\{0,1\}nix/store/\([^/]*\)$|/nix/store/\2|p' | sort -u > initrd.list
+          test -s initrd.list || { echo "no store paths in the initrd $1" >&2; exit 1; }
+          cat initrd.list
+        }
+      '';
+
       # The built, Secure-Boot-signed raw image's path — bundled into the
       # installer ISO and used as the `--source` in the live-install test.
       sentinelImageRaw =
@@ -671,10 +698,46 @@
 
       nixosModules.sentinel =
         { pkgs, lib, ... }:
+        let
+          # The 1.0.1 privilege stopgap (audit 2026-11-27 §4.4). Every
+          # long-running sentinel-* daemon ran as root with all 41 capabilities
+          # and NoNewPrivs=0, and the units that set AmbientCapabilities= did so
+          # as root, which restricts nothing. They stay uid 0 for now — what they
+          # read (rendered configs, the agent's sockets, the journal) is
+          # root-private — but hold only the capabilities listed, cannot gain
+          # any, and see the rest of the machine read-only.
+          # checks.service-privileges reads the live processes and pins this.
+          sandbox = caps: {
+            CapabilityBoundingSet = lib.concatStringsSep " " caps;
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectKernelLogs = true;
+            ProtectControlGroups = true;
+            ProtectClock = true;
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            LockPersonality = true;
+            SystemCallArchitectures = "native";
+            RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+          };
+          # Sentinel's own daemons (and snmpd): no writable+executable memory,
+          # the service syscall set, no devices. They log to stdout; a private
+          # /dev must not cost a syslog(3) user its /dev/log.
+          sandboxStrict = caps: sandbox caps // {
+            MemoryDenyWriteExecute = true;
+            SystemCallFilter = [ "@system-service" ];
+            PrivateDevices = true;
+          };
+        in
         {
           # Retain the appliance's LTS kernel ABI across base upgrades. The
           # separate three-kernel verifier matrix does not change the image ABI.
-          # nix/kernel.nix: the pin's 6.12 recipe at a newer stable release.
+          # nix/kernel.nix: the pin's 6.18 recipe at a newer stable release.
           boot.kernelPackages = lib.mkDefault (sentinelKernel pkgs);
           fileSystems."/sys/fs/bpf" = { device = "bpffs"; fsType = "bpf"; options = [ "nosuid" "nodev" "noexec" ]; };
           imports = [
@@ -952,25 +1015,54 @@
           # through the same path a CLI `commit` uses; binds localhost only (widen
           # via ExecStart's `--listen`). The bearer token is minted 0600 into the
           # persistent state dir on first start.
-          systemd.timers.sentinel-apply-recovery = {
-            wantedBy = [ "timers.target" ];
-            timerConfig = { OnBootSec = "1s"; OnUnitInactiveSec = "1s"; AccuracySec = "100ms"; };
+          # Recovery of a management transaction (an API change awaiting its
+          # confirmation): once its deadline passes, the previous network comes
+          # back. Event-driven: writing or removing the transaction journal
+          # starts the watcher, which looks once a second while a transaction is
+          # open and exits when none is. It also runs once per boot, after
+          # sentinel-boot (which recovers a previous boot's journal itself), so
+          # a journal written before this path unit started is not missed. It
+          # used to be a one-second timer: 86,400 unit starts a day, idle.
+          systemd.paths.sentinel-apply-recovery = {
+            wantedBy = [ "paths.target" ];
+            unitConfig.RequiresMountsFor = [ "/var/lib/sentinel" ];
+            pathConfig = {
+              PathChanged = "/var/lib/sentinel/.appliance.toml.pending.json";
+              Unit = "sentinel-apply-recovery.service";
+              # A burst of journal writes must never put the watch into a
+              # failed state: that would silently disarm every later rollback.
+              TriggerLimitIntervalSec = 0;
+            };
           };
           systemd.services.sentinel-apply-recovery = {
             description = "Recover expired Sentinel management transactions";
+            wantedBy = [ "multi-user.target" ];
             after = [ "sentinel-boot.service" ];
             unitConfig.StartLimitIntervalSec = 0;
-            # The timer fires every second, but the unit fails exactly once: when
-            # recovery gives up after its bounded retries (an attempt on the way
-            # logs and succeeds). That one failure is an incident nothing else
-            # announces — writes stay blocked until an administrator accepts the
-            # live network — so it alerts statically rather than through the
-            # config-driven drop-ins; with no `[services.alerts]` the handler is
-            # a no-op.
+            # The unit fails exactly once: when recovery gives up after its
+            # bounded retries (exit status 3). Anything else on the way — an
+            # attempt that will be retried, a busy lock, an unreadable journal
+            # — is logged and the watch goes on. That one failure is an
+            # incident nothing else announces — writes stay blocked until an
+            # administrator accepts the live network — so it alerts statically
+            # rather than through the config-driven drop-ins; with no
+            # `[services.alerts]` the handler is a no-op.
             onFailure = [ "sentinel-alert@%n.service" ];
             serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${sentinel}/bin/sentinel apply-recovery --config /var/lib/sentinel/appliance.toml";
+              Type = "exec";
+              ExecStart = "${sentinel}/bin/sentinel apply-recovery --watch --config /var/lib/sentinel/appliance.toml";
+              # A watcher that dies mid-transaction (a panic, OOM, a signal)
+              # must come back before the deadline it was watching; giving up
+              # stays failed, so it alerts once.
+              Restart = "on-failure";
+              RestartPreventExitStatus = 3;
+              RestartSec = "1s";
+              # A watcher can also end cleanly while a transaction still waits:
+              # a journal written between its last look and its exit raises a
+              # path event while the unit still counts as active, and that
+              # start is lost. This looks once more after every stop and
+              # starts it again; a gone or given-up journal starts nothing.
+              ExecStopPost = "-${sentinel}/bin/sentinel apply-recovery --rearm --config /var/lib/sentinel/appliance.toml";
             };
           };
           systemd.services.sentinel-api = {
@@ -979,7 +1071,7 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            requires = [ "sentinel-boot.service" "sentinel-apply-recovery.timer" ];
+            requires = [ "sentinel-boot.service" "sentinel-apply-recovery.path" ];
             # The listen address defaults to localhost, but HA config sync
             # (roadmap C21) widens it to receive pushes: `apply_configsync` writes
             # /run/sentinel/api.env with SENTINEL_API_LISTEN=0.0.0.0:8080 and
@@ -990,6 +1082,14 @@
               Type = "exec";
               EnvironmentFile = "-/run/sentinel/api.env";
               ExecStart = "${sentinel}/bin/sentinel api --listen $SENTINEL_API_LISTEN --config /var/lib/sentinel/appliance.toml --token-file /var/lib/sentinel/api-token";
+              # Renews the management certificate in place (it also renews
+              # itself twice a day); nothing else about the API reloads. The
+              # files first, so a failed renewal fails the reload; then the
+              # running listener swaps them in.
+              ExecReload = [
+                "${sentinel}/bin/sentinel api --renew-tls --listen $SENTINEL_API_LISTEN --config /var/lib/sentinel/appliance.toml --token-file /var/lib/sentinel/api-token"
+                "${pkgs.coreutils}/bin/kill -HUP $MAINPID"
+              ];
               Restart = "on-failure";
               RestartSec = "5s";
               # CTRL-05: the listener caps itself at 512 connections; the
@@ -997,6 +1097,27 @@
               # beside them for session files, child processes and the
               # outbound peer and update requests the API makes.
               LimitNOFILE = 65536;
+              # The API applies configuration through its own children (the
+              # same `sentinel` a CLI commit runs: networkd, tc, wg, users,
+              # the data plane's HA guard, OTA staging onto the inactive
+              # slot), so it keeps root and what those need. A deny list, not
+              # least privilege: the capabilities no apply path uses are
+              # dropped and it cannot gain any. (Kept on purpose: LINUX_IMMUTABLE
+              # for EFI variables, MKNOD for device-mapper nodes.) It can still
+              # start units through systemd, so this bounds a bug, not an
+              # attacker; least privilege needs the privileged-helper split (1.1).
+              CapabilityBoundingSet = "~" + lib.concatStringsSep " " [
+                "CAP_SYS_MODULE" "CAP_SYS_RAWIO" "CAP_SYS_PTRACE" "CAP_SYS_BOOT"
+                "CAP_SYS_TIME" "CAP_SYS_PACCT"
+                "CAP_MAC_ADMIN" "CAP_MAC_OVERRIDE" "CAP_SYSLOG" "CAP_WAKE_ALARM"
+                "CAP_BLOCK_SUSPEND" "CAP_LEASE" "CAP_AUDIT_CONTROL" "CAP_AUDIT_READ"
+                "CAP_CHECKPOINT_RESTORE"
+              ];
+              NoNewPrivileges = true;
+              ProtectKernelModules = true;
+              LockPersonality = true;
+              RestrictRealtime = true;
+              SystemCallArchitectures = "native";
             };
           };
 
@@ -1023,22 +1144,36 @@
             };
           };
 
+          # HA config-sync delivery: one worker for as long as the durable
+          # outbox holds a push a peer has not taken. The commit that queues a
+          # push starts it; it retries every second and exits when the outbox
+          # is empty. It used to be a one-second timer: a unit start per try,
+          # 86,400 a day while a standby was down.
           systemd.services.sentinel-configsync = {
-            description = "Retry the durable Sentinel HA configuration outbox";
-            # A disconnected peer is expected. The one-second timer already
-            # bounds retries; service start limiting must not suppress recovery.
+            description = "Deliver the durable Sentinel HA configuration outbox";
+            # A disconnected peer is expected; start limiting must never
+            # suppress delivery.
             startLimitIntervalSec = 0;
             after = [ "network-online.target" "sentinel-boot.service" ];
             wants = [ "network-online.target" ];
             serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${sentinel}/bin/sentinel sync-config";
+              Type = "exec";
+              ExecStart = "${sentinel}/bin/sentinel sync-config --watch";
+              # A commit queued between the worker's last look and its exit
+              # started nothing (the unit still counted as active): look once
+              # more after every stop. An empty outbox starts nothing.
+              ExecStopPost = "-${sentinel}/bin/sentinel sync-config --rearm";
+              Restart = "on-failure";
+              RestartSec = "1s";
               UMask = "0077";
             };
           };
+          # Once per boot, for an outbox a previous boot left behind. Not
+          # wantedBy multi-user: ordered after network-online, the worker
+          # would hold the boot for an uplink that never comes up.
           systemd.timers.sentinel-configsync = {
             wantedBy = [ "timers.target" ];
-            timerConfig = { OnBootSec = "5s"; OnUnitInactiveSec = "1s"; AccuracySec = "100ms"; Unit = "sentinel-configsync.service"; };
+            timerConfig = { OnBootSec = "5s"; AccuracySec = "100ms"; Unit = "sentinel-configsync.service"; };
           };
 
           # A standby that cannot take over (its policy awaits config sync, or
@@ -1051,7 +1186,8 @@
             wantedBy = [ "multi-user.target" ];
             after = [ "velstra.service" "sentinel-boot.service" ];
             startLimitIntervalSec = 0;
-            serviceConfig = {
+            # Reads the agent's status socket, alerts over curl/msmtp.
+            serviceConfig = sandboxStrict [ ] // {
               ExecStart = "${sentinel}/bin/sentinel ha watch";
               Restart = "always";
               RestartSec = "5s";
@@ -1094,7 +1230,9 @@
             wantedBy = [ "multi-user.target" ];
             after = [ "sentinel-boot.service" ];
             startLimitIntervalSec = 0;
-            serviceConfig = {
+            # Reads /sys/class/net and the running config, alerts over
+            # curl/msmtp; changes nothing.
+            serviceConfig = sandboxStrict [ ] // {
               ExecStart = "${sentinel}/bin/sentinel link-watch --config /var/lib/sentinel/appliance.toml";
               Restart = "always";
               RestartSec = "5s";
@@ -1139,7 +1277,10 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # UDP 161 is the one privilege it needs. /var stays writable for
+            # net-snmp's persistent state (engine boots).
+            serviceConfig = sandboxStrict [ "CAP_NET_BIND_SERVICE" ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.net-snmp}/bin/snmpd -f -Lo -C -c /run/sentinel/snmpd.conf";
               Restart = "on-failure";
@@ -1185,11 +1326,14 @@
               Restart = "on-failure";
               RestartSec = "10s";
               LogRateLimitIntervalSec = 0;
-              # Packet capture needs the capability, not the whole box.
-              AmbientCapabilities = [
-                "CAP_NET_RAW"
-                "CAP_NET_ADMIN"
-              ];
+            }
+            # Packet capture (AF_PACKET) and the interface settings Suricata
+            # makes for it need these two, not the whole box. As root an
+            # AmbientCapabilities= list restricted nothing; the bounding set
+            # does. No W^X or syscall filter: Suricata may JIT (Lua, Hyperscan).
+            // sandbox [ "CAP_NET_RAW" "CAP_NET_ADMIN" ] // {
+              ProtectSystem = "full";
+              RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];
             };
           };
 
@@ -1204,7 +1348,8 @@
               "sentinel-ids.service"
               "velstra.service"
             ];
-            serviceConfig = {
+            # Follows the journal, asks the agent's socket to block.
+            serviceConfig = sandboxStrict [ ] // {
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel ids-watch";
               Restart = "on-failure";
@@ -1228,10 +1373,12 @@
               "sentinel-boot.service"
             ];
             wants = [ "network-online.target" ];
-            serviceConfig = {
+            # lego answers the internet on :80: the privileged port and the
+            # certificate store under /var/lib/sentinel are all it needs.
+            serviceConfig = sandboxStrict [ "CAP_NET_BIND_SERVICE" ] // {
+              ProtectSystem = "full";
               Type = "oneshot";
               ExecStart = "${sentinel}/bin/sentinel acme-renew";
-              AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
             };
           };
           systemd.timers.sentinel-acme = {
@@ -1260,12 +1407,14 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # CAP_NET_RAW for AF_PACKET and SO_BINDTODEVICE; the relayed
+            # ports (9, 137, 138, ...) are privileged ones.
+            serviceConfig = sandboxStrict [ "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" ] // {
+              RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel broadcast-relay";
               Restart = "on-failure";
               RestartSec = "5s";
-              AmbientCapabilities = [ "CAP_NET_RAW" ];
             };
           };
 
@@ -1281,7 +1430,8 @@
               "sentinel-boot.service"
               "velstra.service"
             ];
-            serviceConfig = {
+            # The page's port is configurable, and may be a privileged one.
+            serviceConfig = sandboxStrict [ "CAP_NET_BIND_SERVICE" ] // {
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel portal";
               Restart = "on-failure";
@@ -1304,7 +1454,7 @@
               "sentinel-boot.service"
               "velstra.service"
             ];
-            serviceConfig = {
+            serviceConfig = sandboxStrict [ ] // {
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel port-map";
               Restart = "on-failure";
@@ -1322,7 +1472,9 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # Reads the journal and sends; its cursor lives under /var/lib.
+            serviceConfig = sandbox [ ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.rsyslog.override rsyslogFlags}/bin/rsyslogd -n -i NONE -f /run/sentinel/rsyslog.conf";
               Restart = "on-failure";
@@ -1346,7 +1498,10 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # avahi drops to its own user (and chroots) by itself, after
+            # handing it /run/avahi-daemon; it keeps only what that takes.
+            serviceConfig = sandbox [ "CAP_SETUID" "CAP_SETGID" "CAP_SYS_CHROOT" "CAP_CHOWN" ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.avahi}/sbin/avahi-daemon -f /run/sentinel/avahi/avahi-daemon.conf";
               Restart = "on-failure";
@@ -1371,7 +1526,9 @@
               pkgs.iproute2
               pkgs.util-linux
             ];
-            serviceConfig = {
+            # An HTTP client with a cache file under /run.
+            serviceConfig = sandbox [ ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.ddclient}/bin/ddclient -foreground -file /run/sentinel/ddclient/ddclient.conf -cache /run/sentinel/ddclient/ddclient.cache";
               Restart = "on-failure";
@@ -1389,7 +1546,13 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            # dnsmasq drops to nobody itself, keeping NET_ADMIN + NET_RAW.
+            serviceConfig = sandbox [
+              "CAP_NET_ADMIN" "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" "CAP_SETUID" "CAP_SETGID"
+              # it hands its pid file to the user it drops to
+              "CAP_CHOWN"
+            ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.dnsmasq}/bin/dnsmasq --keep-in-foreground --conf-file=/run/sentinel/dhcp-relay/relay.conf";
               Restart = "on-failure";
@@ -1490,7 +1653,12 @@
               "network.target"
               "sentinel-boot.service"
             ];
-            serviceConfig = {
+            serviceConfig = sandbox [
+              "CAP_NET_ADMIN" "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" "CAP_SETUID" "CAP_SETGID"
+              # it hands its pid file to the user it drops to
+              "CAP_CHOWN"
+            ] // {
+              ProtectSystem = "full";
               Type = "exec";
               # A DHCPv6 *server* (unlike the relay) writes leases: point the lease
               # file at our runtime dir and stay root, else dnsmasq drops to `nobody`
@@ -1545,7 +1713,10 @@
             # Retry indefinitely: unbound binds the serving interface's v6 address,
             # which networkd may not have configured yet on a fresh commit/boot.
             unitConfig.StartLimitIntervalSec = 0;
-            serviceConfig = {
+            # The rendered config keeps unbound as root without a chroot, so
+            # the unit is its sandbox: port 53 and nothing else.
+            serviceConfig = sandbox [ "CAP_NET_BIND_SERVICE" ] // {
+              ProtectSystem = "full";
               Type = "exec";
               ExecStart = "${pkgs.unbound}/bin/unbound -d -p -c /run/sentinel/nat64/unbound.conf";
               Restart = "on-failure";
@@ -1813,6 +1984,8 @@
           # everything above libcap/libxcrypt, and image-booting checks that
           # run host store paths inside the guest would no longer find them.
           ./nix/security-backports.nix
+          # The same backports inside the UKI's initrd.
+          ./nix/initrd-backports.nix
           { nixpkgs.overlays = [ replaceOverlay ]; }
           # The verity image build reads `config.nixpkgs.hostPlatform` (efiArch);
           # define it explicitly (this nixpkgs' `nixosSystem` doesn't set it from
@@ -1831,6 +2004,12 @@
         };
         modules = [
           ./nix/iso.nix
+          # The installer runs the image's patched set and kernel, not the
+          # pin's: 1.0.0's ISO shipped glibc 2.42-103 and Linux 6.18.63.
+          ./nix/security-backports.nix
+          ./nix/initrd-backports.nix
+          { nixpkgs.overlays = [ replaceOverlay ]; }
+          { boot.kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages; }
           { nixpkgs.hostPlatform = system; }
         ];
       };
@@ -1842,11 +2021,14 @@
       #   nix build .#checks.x86_64-linux.commit -L
       checks.${system} = {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
+        service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };
         observe-readonly = import ./nix/observe-readonly-test.nix { inherit pkgs self; };
         wren-static-reload = import ./nix/sentinel-wren-adapter-test.nix { inherit pkgs self; };
         apply-ordering = import ./nix/apply-ordering-test.nix { inherit pkgs self; };
         config-fallback = import ./nix/config-fallback-test.nix { inherit pkgs self; };
+        # A 1.0.0-stored redaction marker: boots, warns, refuses until re-set.
+        stored-marker-boot = import ./nix/stored-marker-boot-test.nix { inherit pkgs self; };
         # A power cut after the first-boot seed must not keep later boots dark.
         seed-crash = import ./nix/seed-crash-test.nix { inherit pkgs self; };
         data-status-readonly = import ./nix/data-status-readonly-test.nix { inherit pkgs self; };
@@ -1872,21 +2054,18 @@
           inherit pkgs self;
           counts = [ 1 64 12000 15000 16000 17000 20000 ];
         };
-        ebpf-verifier-6-6 = import ./nix/ebpf-verifier-test.nix {
+        # The previous longterm series, nixpkgs' own build: the object keeps
+        # loading on 6.12 for anyone still running it.
+        ebpf-verifier-6-12 = import ./nix/ebpf-verifier-test.nix {
           inherit pkgs self;
-          kernelPackages = pkgs.linuxPackages_6_6;
-          label = "6-6";
+          kernelPackages = pkgs.linuxPackages_6_12;
+          label = "6-12";
         };
         # The image's own kernel, not a look-alike: the object must load on
         # exactly what ships.
-        ebpf-verifier-6-12 = import ./nix/ebpf-verifier-test.nix {
-          inherit pkgs self;
-          kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
-          label = "6-12";
-        };
         ebpf-verifier-6-18 = import ./nix/ebpf-verifier-test.nix {
           inherit pkgs self;
-          kernelPackages = pkgs.linuxPackages_6_18;
+          kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
           label = "6-18";
         };
         ota-stage = import ./nix/ota-stage-test.nix { inherit pkgs self; };
@@ -1965,6 +2144,12 @@
         dhcp-late-client = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; };
         dhcp-late-client-stateless = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; stateful = false; };
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
+        # Audit 2026-11-27 P0-2: `to <zone>` fails closed (commit refused, boot neutralised).
+        fail-closed-zone = import ./nix/fail-closed-zone-test.nix { inherit pkgs self; };
+        # Admission refuses a new deny toward a zone; an unchanged legacy one keeps
+        # booting, and the real PID1 confirm timer restores it (added in 79b88c1
+        # as a preserved oracle, never registered).
+        destination-admission = import ./nix/destination-admission-test.nix { inherit pkgs self; };
         # DP-15 blocklist half: blocklists name sources; the LAN reaches a
         # listed address and a listed address still cannot start a connection.
         blocklist-direction = import ./nix/blocklist-direction-test.nix { inherit pkgs self; };
@@ -1978,6 +2163,42 @@
         legacy-hash-login = import ./nix/legacy-hash-login-test.nix { inherit pkgs self; };
         image-first-boot = import ./nix/image-first-boot-test.nix { inherit pkgs self; seedImage = seedImage; };
         image-first-boot-mke2fs = import ./nix/image-first-boot-test.nix { inherit pkgs self; seeding = "mke2fs"; };
+        # P0-1 (audit 2026-11-27): hw-id names on Q35/UEFI, 4 NICs, across a reboot.
+        hwid-boot = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; };
+        hwid-boot-kernel-names = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; naming = "kernel"; };
+        # Audit 2026-11-27 §2.3: first-boot import from a local NoCloud seed / config drive.
+        cidata-boot-nocloud = import ./nix/cidata-boot-test.nix { inherit pkgs self; medium = "nocloud"; };
+        cidata-boot-configdrive = import ./nix/cidata-boot-test.nix { inherit pkgs self; medium = "configdrive"; };
+
+        # Regression VM tests that existed under nix/ but no check imported, so
+        # neither CI nor a release ever ran them (1.0.1 inert-test audit).
+        # Stale or superseded ones are quarantined, with the reason, in
+        # scripts/check_test_registry.py, which test-registry runs.
+        api-management-bind = import ./nix/api-management-bind-test.nix { inherit pkgs self; };
+        management-ingress = import ./nix/management-ingress-test.nix { inherit pkgs self; };
+        ssh-listen-boot = import ./nix/ssh-listen-boot-test.nix { inherit pkgs self; };
+        radius-interop = import ./nix/radius-interop-test.nix { inherit pkgs self; };
+        commit-confirm = import ./nix/commit-confirm-test.nix { inherit pkgs self; };
+        confirm-boot-journal = import ./nix/confirm-boot-journal-test.nix { inherit pkgs self; };
+        confirm-boot-late = import ./nix/confirm-boot-late-test.nix { inherit pkgs self; };
+        confirm-crash = import ./nix/confirm-crash-test.nix { inherit pkgs self; };
+        confirm-diagnostics = import ./nix/confirm-diagnostics-test.nix { inherit pkgs self; };
+        confirm-failed-recovery = import ./nix/confirm-failed-recovery-test.nix { inherit pkgs self; };
+        confirm-refresh = import ./nix/confirm-refresh-test.nix { inherit pkgs self; };
+        confirm-special-entrypoints = import ./nix/confirm-special-entrypoints-test.nix { inherit pkgs self; };
+        ha-rejoin = import ./nix/ha-rejoin-test.nix { inherit pkgs self; };
+        nat-admission-collision = import ./nix/nat-admission-collision-test.nix { inherit pkgs self; };
+        # Isolated kernel fragment primitives: no product NAT, policy or HA.
+        fragment-handoff = import ./nix/fragment-handoff-test.nix { inherit pkgs; };
+        fragment-reassembly = import ./nix/fragment-reassembly-test.nix { inherit pkgs; };
+        fragment-reassembly-tcx = import ./nix/fragment-reassembly-tcx-test.nix { inherit pkgs; };
+        # Every test definition is reached by a gate.
+        test-registry = pkgs.runCommand "sentinel-test-registry" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          cp -r ${./.} source && chmod -R u+w source && cd source
+          python3 -B -m unittest discover -s tests -p 'test_check_test_registry.py' -v
+          python3 -B scripts/check_test_registry.py
+          touch "$out"
+        '';
         # IMG-06: no compiler, binutils, kernel headers or -dev output may ship.
         image-closure = pkgs.runCommand "sentinel-image-closure" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           # The one reviewed exception: every NixOS setuid wrapper (sudo, su,
@@ -1996,17 +2217,26 @@
         image-gate-unit = pkgs.runCommand "sentinel-image-gate-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           mkdir -p scripts tests
           cp ${./scripts/image_cve_gate.py} scripts/image_cve_gate.py
+          cp ${./scripts/patch_credit.py} scripts/patch_credit.py
+          cp ${./scripts/nvd_feeds.py} scripts/nvd_feeds.py
           cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
           cp ${./scripts/nix_cpe_map.json} scripts/nix_cpe_map.json
           cp ${./scripts/cve-waivers.json} scripts/cve-waivers.json
           cp ${./tests/test_image_cve_gate.py} tests/test_image_cve_gate.py
           cp ${./tests/test_image_closure.py} tests/test_image_closure.py
           python3 -B -m unittest discover -s tests -p 'test_image_c*.py' -v
+          cp ${./scripts/backport_initrd.py} scripts/backport_initrd.py
+          cp ${./tests/test_backport_initrd.py} tests/test_backport_initrd.py
+          python3 -B -m unittest discover -s tests -p 'test_backport_initrd.py' -v
           mkdir -p nix
           cp ${./scripts/check_security_floor.py} scripts/check_security_floor.py
           cp ${./nix/security-floor.json} nix/security-floor.json
           cp ${./tests/test_security_floor.py} tests/test_security_floor.py
           python3 -B -m unittest discover -s tests -p 'test_security_floor.py' -v
+          cp ${./scripts/check_kernel_config.py} scripts/check_kernel_config.py
+          cp ${./nix/kernel-config.json} nix/kernel-config.json
+          cp ${./tests/test_kernel_config.py} tests/test_kernel_config.py
+          python3 -B -m unittest discover -s tests -p 'test_kernel_config.py' -v
           touch $out
         '';
         # The security fixes ship: the image closure meets every version floor
@@ -2022,7 +2252,19 @@
             replacements = pkgs.writeText "sentinel-security-replacements.json" (builtins.toJSON (map
               (r: { old = "${r.oldDependency}"; new = "${r.newDependency}"; })
               image.system.replaceDependencies.replacements));
+            # The checks boot the kernel the image ships: the appliance
+            # module's default under this flake's package set (what every
+            # nixosTest node gets) and the overlaid linuxPackages_6_18 must be
+            # the image kernel itself, not a sibling build of the recipe.
+            shipped = image.boot.kernelPackages.kernel;
+            tested = {
+              "the appliance module default" = (sentinelKernel pkgs).kernel;
+              "pkgs.linuxPackages_6_18" = pkgs.linuxPackages_6_18.kernel;
+            };
+            differing = lib.filterAttrs (_: k: k.drvPath != shipped.drvPath) tested;
           in
+          assert lib.assertMsg (differing == { }) ("checks would not boot the image kernel ${shipped.version}: "
+            + lib.concatStringsSep ", " (lib.mapAttrsToList (n: k: "${n} is ${k.version}") differing));
           pkgs.runCommand "sentinel-image-security-floor" { nativeBuildInputs = [ pkgs.python3 ]; } ''
             mkdir -p scripts
             cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
@@ -2032,6 +2274,69 @@
               --replacements ${replacements} \
               --forbid-program sqlite3 --forbid-program ocspcheck \
               ${pkgs.closureInfo { rootPaths = [ image.system.build.toplevel ]; }}/store-paths
+            # The subsystems nix/kernel.nix drops stay dropped, and trimming
+            # never takes away what the image or its checks need.
+            cp ${./scripts/check_kernel_config.py} scripts/check_kernel_config.py
+            python3 -B scripts/check_kernel_config.py --policy ${./nix/kernel-config.json} \
+              ${image.boot.kernelPackages.kernel.configfile}
+            touch $out
+          '';
+        # The initrd inside the shipped UKI carries the system's patched set
+        # (nix/initrd-backports.nix): no replaced path, no package below its
+        # floor. 1.0.0's still ran glibc 2.42-103.
+        initrd-security-floor =
+          let
+            image = self.nixosConfigurations.sentinel-image.config;
+          in
+          pkgs.runCommand "sentinel-initrd-security-floor" { nativeBuildInputs = securityFloorTools; } ''
+            ${securityFloorSetup}
+            objcopy -O binary --only-section=.initrd \
+              ${image.system.build.uki}/${image.system.boot.loader.ukiFile} uki-initrd
+            initrdStorePaths uki-initrd > uki-initrd.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} uki-initrd.paths
+            touch $out
+          '';
+        # The installer ISO and its initrd run the image's patched set: no
+        # replaced path, no package below its floor (1.0.0's shipped glibc
+        # 2.42-103, Linux 6.18.63, krb5 1.22.2, SQLite 3.53.3, libcap 2.77).
+        # Read from the ISO file the release publishes: its squashfs store and
+        # the initrd its boot menu loads.
+        iso-security-floor =
+          pkgs.runCommand "sentinel-iso-security-floor" {
+            nativeBuildInputs = securityFloorTools ++ [ pkgs.xorriso pkgs.squashfsTools ];
+          } ''
+            ${securityFloorSetup}
+            xorriso -osirrox on -indev ${shippedIso} -extract / iso >/dev/null 2>&1
+            unsquashfs -l -d "" iso/nix-store.squashfs \
+              | sed -n 's|^/\([0-9a-df-np-sv-z]\{32\}-[^/]*\)$|/nix/store/\1|p' | sort -u > iso.paths
+            test -s iso.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} iso.paths
+            initrd=$(sed -n 's|^[[:space:]]*initrd[[:space:]]*/\([^[:space:]]*\).*|\1|p' iso/EFI/BOOT/grub.cfg | head -1)
+            initrdStorePaths "iso/$initrd" > iso-initrd.paths
+            python3 -B scripts/check_security_floor.py --partial \
+              --floors ${./nix/security-floor.json} --replacements ${securityReplacements} iso-initrd.paths
+            touch $out
+          '';
+        # Boots the ISO file the release publishes (not nix/iso.nix imported
+        # into a test VM, as install-iso and the wizard checks do) up to the
+        # installer's root prompt, and checks that it runs the image's kernel
+        # from its own squashfs (nix/iso-boot-check.py; KVM only).
+        iso-boot =
+          let
+            imageKernel = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages.kernel;
+            isoKernel = self.nixosConfigurations.sentinel-iso.config.boot.kernelPackages.kernel;
+          in
+          assert lib.assertMsg (isoKernel.drvPath == imageKernel.drvPath)
+            "the installer ISO boots ${isoKernel.name}, the image ships ${imageKernel.name}";
+          pkgs.runCommand "sentinel-iso-boot" {
+            nativeBuildInputs = [ pkgs.python3 pkgs.xorriso pkgs.qemu_kvm ];
+            requiredSystemFeatures = [ "kvm" ];
+          } ''
+            mkdir iso
+            xorriso -osirrox on -indev ${shippedIso} -extract /boot iso/boot -extract /EFI iso/EFI
+            python3 -B ${./nix/iso-boot-check.py} iso ${shippedIso} ${imageKernel.modDirVersion}
             touch $out
           '';
         # PROV-01 seeding tool, end to end against real e2fsprogs.
@@ -2249,6 +2554,23 @@
         console-ux = self.checks.${system}.console.overrideAttrs (_: {
           name = "sentinel-console-ux";
           CONSOLE_TEST_FILE = "ux.test.mjs";
+        });
+        # The rest of the README's complete browser set, which no check ran.
+        console-layout = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-layout";
+          CONSOLE_TEST_FILE = "layout.test.mjs";
+        });
+        console-react = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-react";
+          CONSOLE_TEST_FILE = "react.test.mjs";
+        });
+        console-health = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-health";
+          CONSOLE_TEST_FILE = "health.test.mjs";
+        });
+        console-ha-mode = self.checks.${system}.console.overrideAttrs (_: {
+          name = "sentinel-console-ha-mode";
+          CONSOLE_TEST_FILE = "ha-mode.test.mjs";
         });
 
         # The seam between this repository and the data plane's.
@@ -2829,7 +3151,7 @@
           body = (
               '{"system":{"hostname":"api-fw"},'
               '"interface":[{"name":"eth0","zone":"wan","address":"dhcp"}],'
-              '"rule":[{"name":"web","from":"wan","to":"wan","action":"accept"}]}'
+              '"rule":[{"name":"web","from":"wan","action":"accept"}]}'
           )
           out = machine.succeed(
               f"curl -fsSk -X PUT -H 'Authorization: Bearer {token}' "
@@ -5974,8 +6296,21 @@
                 "systemd-run --unit=agent-a --collect velstra run "
                 "--iface tap0 --iface eth1 --config /run/srv6-n1.toml --stats-interval 2"
             )
+            def wait_live(m, unit):
+                """Block until the agent forwards, not merely until it runs.
+
+                `systemctl is-active` holds as soon as the process starts. The
+                agent verifies every program before it attaches any of them, so
+                traffic sent before "Velstra is live." leaves the tap with no
+                program on it and is never counted.
+                """
+                m.wait_until_succeeds(
+                    f"journalctl -u {unit} --no-pager -o cat | grep -qF 'Velstra is live.'",
+                    timeout=90,
+                )
+
             for m, unit in ((n1, "agent-a"), (n2, "agent-b")):
-                m.wait_until_succeeds(f"systemctl is-active {unit}", timeout=30)
+                wait_live(m, unit)
 
             def counters(m, unit):
                 """The agent's latest stats table, as a dict.
@@ -6108,7 +6443,7 @@
                     "systemd-run --unit=agent-b2 --collect "
                     "velstra run --iface eth1 --config /run/srv6-n2.toml --stats-interval 2"
                 )
-                n2.wait_until_succeeds("systemctl is-active agent-b2", timeout=30)
+                wait_live(n2, "agent-b2")
                 n1.execute("ip netns exec tenant ping -c3 -W1 192.168.100.2")
                 got = wait_counter(n2, "agent-b2", "srv6_drop_untrusted", 1)
                 assert got.get("srv6_decap", 0) == 0, (
@@ -9637,6 +9972,9 @@
         ha-masquerade-failover = import ./nix/ha-failover-test.nix { inherit pkgs self; leased = true; masquerade = true; };
         ha-wireguard-failover = import ./nix/ha-failover-test.nix { inherit pkgs self; leased = true; wireguard = true; };
         ha-pair = import ./nix/ha-pair-test.nix { inherit pkgs self; };
+        # Rolling upgrade of the witness lease: never two owners at once.
+        ha-mixed-lease = import ./nix/ha-mixed-lease-test.nix { inherit pkgs self; witnessLease = 250; memberLease = 1000; memberIo = 250; witnessRestart = true; };
+        ha-mixed-lease-reverse = import ./nix/ha-mixed-lease-test.nix { inherit pkgs self; witnessLease = 1000; memberLease = 250; memberIo = 80; };
         ha-two-node = import ./nix/ha-two-node-test.nix { inherit pkgs self; };
         ha-two-node-flow = import ./nix/ha-two-node-flow-test.nix { inherit pkgs self; };
         ha-napt-mixed-version = import ./nix/ha-two-node-flow-test.nix {
@@ -12813,6 +13151,13 @@
             browser.wait_until_succeeds(
                 "avahi-resolve -4 -n responder.local", timeout=120
             )
+            # ...and the reflector really is the one answering: it started and
+            # stayed up. A sandboxed avahi that cannot set up its runtime
+            # directory exits at once, in a loop, and resolution above still
+            # succeeded without it.
+            relay.succeed("journalctl -b -u sentinel-mdns.service | grep -q 'starting up'")
+            restarts = relay.succeed("systemctl show -P NRestarts sentinel-mdns.service").strip()
+            assert restarts == "0", f"the reflector restarted {restarts} times"
           '';
         };
 
@@ -15721,6 +16066,27 @@
             rolled_back("fw-c1", timeout=150)
             # Nothing in this check saved after the baseline.
             machine.succeed("grep -q 'fw-base' /var/lib/sentinel/appliance.toml")
+
+            # --- a crash during a pending confirm boots the saved configuration --
+            # The window is long so this proves the reboot path, not the timer:
+            # nothing unconfirmed was saved, so the box comes back as fw-base,
+            # with no confirmation left pending and no recovery unit failed.
+            machine.succeed(
+                "su admin -c \"printf '%s\\n' "
+                "'set system hostname fw-c4' 'commit-confirm 30' exit "
+                "| sentinel configure\""
+            )
+            machine.succeed("hostname | grep -x fw-c4")
+            machine.succeed("systemctl is-active sentinel-confirm.timer")
+            machine.crash()
+            machine.start()
+            machine.wait_for_unit("multi-user.target")
+            machine.wait_for_unit("sentinel-boot.service")
+            machine.succeed("hostname | grep -x fw-base")
+            machine.fail("systemctl is-active sentinel-confirm.timer")
+            machine.succeed("grep -q 'fw-base' /var/lib/sentinel/appliance.toml")
+            machine.fail("systemctl is-failed --quiet sentinel-apply-recovery.service")
+            machine.succeed("systemctl is-active sentinel-apply-recovery.path")
           '';
         };
 
@@ -15832,7 +16198,7 @@
                 "'set interface eth0 zone wan' 'set interface eth0 address dhcp' "
                 "'set firewall group address-group mgmt address 10.0.0.0/24,192.0.2.5' "
                 "'set firewall group port-group webports port 80,443' "
-                "'set firewall rule web from wan' 'set firewall rule web to wan' "
+                "'set firewall rule web from wan' "
                 "'set firewall rule web action accept' 'set firewall rule web proto tcp' "
                 "'set firewall rule web source-group mgmt' "
                 "'set firewall rule web port-group webports' "
@@ -16625,26 +16991,42 @@
                   raise AssertionError("API configuration worker did not finish")
               primary.succeed("curl -fsSk -H \"Authorization: Bearer $(cat /var/lib/sentinel/api-token)\" -H 'Content-Type: application/json' --data-binary " + shlex.quote(json.dumps(dict(id=pending_revision["id"]))) + " https://127.0.0.1:8080/api/v1/config/confirm")
               primary.succeed("grep -q api-synced-rule /var/lib/sentinel/configsync/pending.json; test $(stat -c %a /var/lib/sentinel/configsync/pending.json) = 600")
-              primary.succeed("systemctl is-active --quiet sentinel-configsync.timer")
+              primary.succeed("systemctl is-active --quiet sentinel-configsync.service")
               backup.fail("grep -q api-synced-rule /var/lib/sentinel/appliance.toml")
+              invocation = primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip()
               import time
               time.sleep(8)
-              # A running retry resets systemd's Result temporarily to success.
-              # Count completed failures beyond the default five-start burst
-              # instead of racing the gap between two one-second attempts.
+              # One worker keeps retrying the away peer every second: at least
+              # six attempts, and no unit start per attempt (the old one-second
+              # timer started one per try).
               primary.wait_until_succeeds(
                   "test -f /var/lib/sentinel/configsync/pending.json && "
                   "test $(journalctl -u sentinel-configsync.service --no-pager -o cat "
-                  "--grep='awaiting configuration delivery' | wc -l) -ge 6",
+                  "--grep='remains pending' | wc -l) -ge 6",
                   timeout=10,
               )
-              primary.succeed("systemctl is-active --quiet sentinel-configsync.timer")
+              primary.succeed("systemctl is-active --quiet sentinel-configsync.service")
+              assert primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip() == invocation, "a unit start per retry"
               primary.fail("systemctl show sentinel-configsync.service -p Result --value | grep -qx start-limit-hit")
+              # A commit queued just as a worker exits, or a worker that ended
+              # with a push queued, gets a new worker: SIGTERM is a clean exit
+              # that Restart= does not undo; only the re-check starts it.
+              # Never `kill $(MainPID)` unguarded: 0 would signal the shell's
+              # own process group, the test backdoor included.
+              worker = primary.wait_until_succeeds("p=$(systemctl show -P MainPID sentinel-configsync.service); test \"$p\" -gt 0 && echo $p", timeout=30).strip()
+              primary.succeed("kill -TERM " + worker)
+              primary.wait_until_succeeds(
+                  "test \"$(systemctl show -P InvocationID sentinel-configsync.service)\" != " + invocation
+                  + " && systemctl is-active --quiet sentinel-configsync.service", timeout=20)
               backup.succeed("systemctl start sentinel-api.service")
               backup.wait_until_succeeds("grep -q api-synced-rule /var/lib/sentinel/appliance.toml",timeout=45)
               primary.wait_until_succeeds("test ! -f /var/lib/sentinel/configsync/pending.json",timeout=20)
-              primary.wait_until_succeeds("! systemctl is-active --quiet sentinel-configsync.timer",timeout=20)
-              backup.succeed("! systemctl is-active --quiet sentinel-configsync.timer")
+              primary.wait_until_succeeds("! systemctl is-active --quiet sentinel-configsync.service",timeout=20)
+              backup.succeed("! systemctl is-active --quiet sentinel-configsync.service")
+              # Idle: nothing queued, nothing runs.
+              idle = primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip()
+              time.sleep(5)
+              assert primary.succeed("systemctl show -P InvocationID sentinel-configsync.service").strip() == idle, "the worker ran on an idle box"
               backup.succeed("ip -o link show eth1 | grep -q 'mtu 1450'; ip -o address show eth1 | grep -q 10.9.0.2; ! ip -o address show eth1 | grep -q 10.9.0.1")
             '';
           };

@@ -1,6 +1,210 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.1]
+
+See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do before upgrading.
+
+### Upgrade warnings
+
+- **Witness HA leases for one second.** The default witness-mode lease is now
+  1000 ms with a 250 ms exchange budget (was 250/80). A sole member no longer
+  drops and re-takes its VIPs on a stall over about 170 ms; a takeover after a
+  member dies waits for up to that second longer. Upgrade the witness too (a
+  member honours the shorter of the two leases), or keep the old behaviour with
+  explicit `lease-ms 250` / `io-timeout-ms 80`. Explicit values are unchanged;
+  two-node mode keeps 250/80.
+  Witness mode: after the witness returns from an outage, the members take
+  ownership up to 0.75 s later than in 1.0.0 (the witness waits out the
+  longer 1000 ms lease before its first grant); during a witness outage they
+  keep forwarding 0.75 s longer. A witness outage over a second costs the
+  same as before.
+- **Known limit, two-node HA:** a member whose peer is down still drops and
+  re-takes its VIPs on an agent or routing-daemon stall over about 170 ms (its
+  lease cannot grow inside the two-node timing budget). Use witness mode for HA
+  that must ride out a loaded host; the fix is planned for 1.1.
+
+### Security
+
+- **Firewall: `to <zone>` fails closed** (audit 2026-11-27, P0-2). An accept that
+  the compiler would have widened toward every zone is refused instead of
+  warned about: `to` beside `source`/`source-group` (`to firewall` included), `to`
+  a zone with no static address (DHCP, PPPoE), `to` on a rule without `proto`,
+  and a destination on a `source-mac-group` accept. With WAN on DHCP,
+  `from dmz to wan … accept` had let the DMZ reach the LAN. A saved
+  configuration holding such a rule still boots exactly as 1.0.0 enforced it.
+  The compiled policy is byte-identical, so no connectivity is lost and HA
+  upgrades stay warm. The boot journal, `show system`, the `configure` banner
+  and `/api/v1/status` name each such rule, and `commit`/`save` refuse it until
+  it is fixed. Two drop/reject rules on one data-plane key now keep both
+  `family`/`direction` scopes. See the
+  [1.0.1 release notes](docs/src/release-notes-1.0.1.md), including the
+  residual exposure.
+- `compare` and `commit` warn when a routing change restarts wren rather than
+  reloading it.
+- `set rule …` and `delete rule …` now point to `firewall rule`.
+
+- **Service privileges.** The long-running services (`sentinel-api`,
+  `link-watch`, `ha-watch`, `ids-watch`, SNMP, IDS, broadcast relay, captive
+  portal, NAT-PMP, remote syslog, mDNS, DHCP relay/DHCPv6, DNS64, dynamic DNS,
+  ACME) ran as root with every capability. Each now has a capability bounding
+  set limited to what it uses, `NoNewPrivileges`, and a read-only view of the
+  system; `checks.service-privileges` reads the live processes and pins it.
+  `sentinel-api` keeps what configuration apply needs (a deny list), pending
+  the privileged-helper split.
+- **Management certificate.** A new automatic certificate is ECDSA P-256 and
+  valid for 397 days (it was RSA-2048 for ten years, which browsers refuse as
+  `ERR_CERT_VALIDITY_TOO_LONG`). An existing one is reissued at the first start
+  with the same key, so config-sync pins stay valid, but a browser exception for
+  the old certificate has to be accepted once more. A running API renews it 30
+  days before expiry without a restart; `systemctl reload sentinel-api` renews
+  now and fails when renewal fails. Operator certificates are never replaced.
+- **Reverse proxy.** `haproxy -c` never ran under the API or the boot service
+  (the binary was not pinned), so a reload went ahead unchecked. It is pinned,
+  and a validator that cannot run now refuses the reload.
+- **Secrets survive a read-then-write.** `GET /api/v1/config` returns every
+  secret as `__redacted__`; `PUT /api/v1/config` stored that word as the new
+  secret. Every write door now reads the marker as "keep the secret that is
+  there" (list entries matched by name, address, server or public key), a
+  marker with no secret behind it is refused with its path, and no commit is
+  admitted while any secret reads as the marker — including one 1.0.0 already
+  saved. Such a box still boots and runs on it; the boot journal and console,
+  `sentinel config check` and the web console name the secret, and the next
+  commit must set it again (P0-5a). A secret 1.0.0 replaced with the marker
+  was a publicly known value: rotate it on the other side too (an SNMP
+  poller, a PPPoE or OpenConnect user).
+- **Accounts see no secrets.** Read-write accounts (local, RADIUS, TACACS+,
+  LDAP) were shown every secret except the machine credential — other
+  administrators' TOTP seeds and password hashes, VPN, AAA and routing keys —
+  in the configuration document, `show configuration` and the console. Every
+  account now reads every secret as `__redacted__`; only the machine
+  credential sees cleartext. Editing is unaffected (P0-5b).
+- **A generated secret is shown once.** A WireGuard pre-shared key or TOTP
+  seed made with `generate` is returned once, in the response of the commit
+  that made it (the console shows it with a "copy now" note; the CLI prints
+  it), and never again — no later read shows it. It is no longer printed into
+  the API's journal; a key generated through the 1.0.0 console or API is in
+  that journal (`journalctl -u sentinel-api`) and should be rotated. The TOML
+  editor's note now says secrets read as `__redacted__`.
+- **LDAP sign-in race.** Concurrent LDAP sign-ins shared one bind-password
+  file, so a sign-in with a wrong password could bind with another sign-in's
+  correct one. Each bind now has its own exclusive 0600 file (P0-5c).
+- **IPS auto-block cannot be aimed at your own peers.** With `block-on-alert`
+  on, a forged alert source could blackhole the default gateway, a DNS
+  upstream, a BGP/HA peer or the box itself. Hosts the configuration names are
+  never blocked automatically, and at most 30 new blocks are taken a minute.
+  Blocking remains opt-in (§4.4).
+- **Installer.** The wizard saved the configuration it seeds with a plain
+  write, world-readable (0644) with the administrator's password hash, and a
+  power cut could leave it empty. It is now written crash-safe, 0640
+  root:wheel, and read back.
+- **Image backports everywhere.** The UKI's initrd and the installer ISO carry
+  the system's backports and kernel: 1.0.0's initrd still ran glibc 2.42-103
+  and krb5 1.22.2, and its ISO Linux 6.18.63 with 15 packages below the
+  security floor. `checks.initrd-security-floor`, `checks.iso-security-floor`
+  and `checks.iso-boot` (boots the shipped ISO file) hold them to it.
+  `getent` and the locale archive are rebuilt from glibc 2.42-113, and the
+  signed disk image references nothing outside itself.
+- **Release CVE gate.** A patch is credited only to the store paths built with
+  it (1.0.0 credited glibc 2.42-113's to `glibc-locales-2.42-103`); a
+  High/Critical match without a fix blocks until a reviewed waiver records
+  the decision (28 are proposed for 1.0.1, unreviewed); the gate fetches and
+  verifies vulnix's NVD feeds itself, and a vulnix exit 2 without output is a
+  failure, not "no findings".
+
+### Fixed
+
+- Management-transaction recovery no longer starts a unit every second
+  (86,400 a day): the transaction journal activates it. Only giving up ends a
+  watch over a waiting transaction; a watcher that dies or ends while one
+  waits is started again.
+- HA config-sync delivery no longer starts a unit every second while a peer
+  is away: one worker retries until the outbox is empty.
+- A configuration warning (such as IDS `block-on-alert` without
+  `never-block`) is logged once per configuration, not every two seconds.
+- `lookup` PTR answers and the installer's release of swap and device-mapper
+  holders no longer depend on the caller's `PATH`.
+- Saving a configuration into a directory you own as a non-root user no longer
+  fails when you are not in `wheel` (or in a rootless sandbox).
+- **`hw-id` renames at boot.** A NIC bound by `hw-id` now takes its
+  configured name on every boot, on Q35/UEFI clouds with predictable names
+  and where the binding swaps names. Before, nothing was renamed: the boot
+  failed health and was retried until the image's tries were spent, or, with
+  kernel `eth*` names, came up healthy with the addresses on the wrong cards
+  (audit 2026-11-27 P0-1). Two interfaces with the same `hw-id` are refused.
+- **No pointless reboots for a missing NIC.** A boot that fails health only
+  because a configured NIC is absent is no longer retried when there is no
+  other blessed image to fall back to.
+- Feed and domain groups are fetched before the configuration lock is taken,
+  not while holding it: a slow publisher or name server no longer stalls every
+  other configuration transaction (§5.5).
+- The web console's dashboard shows the saved rules a boot ran as the
+  previous version enforced them (`boot_warnings` of `GET /api/v1/status`),
+  above the collapsible diagnostics; a commit that fixes them clears it.
+- `seed-image` and the state partition's growth read the GPT in the disk's
+  logical sector size; a 4Kn disk was misread as having no GPT.
+- The release build's watched child closes its pipes, and a child that has
+  exited counts as ended even while it is a zombie (as PID 1 in a sandbox,
+  nothing reaps it).
+
+### Changed
+
+- The appliance kernel is Linux 6.18 (6.18.65), the other longterm series
+  (kernel.org end of life Dec 2028, like 6.12); 1.0.0 shipped 6.12.118. Against
+  the kernel CNA's records 6.18.65 has 92 open CVEs that reach the shipped
+  configuration, 6.12.119 has 133, and Grype's version matching drops from 543
+  kernel matches to 268. `checks.ebpf-verifier-6-18` now verifies the image's
+  own kernel; `checks.ebpf-verifier-6-12` keeps the data plane loading on
+  nixpkgs' 6.12 for hosts that still run it. The security floor requires
+  linux >= 6.18.65.
+- The kernel leaves out subsystems the appliance never uses and whose code
+  carried open High/Critical CVEs: the NFS server, ksmbd, the SMB client, F2FS,
+  Bluetooth, KVM, I3C, InfiniBand and the Intel Xe GPU driver.
+  `checks.image-security-floor` holds the generated configuration to
+  `nix/kernel-config.json`, which also lists what must stay (9p for the test
+  VMs, nftables, cfg80211, mt76, md, KVM guest support, BPF, the Intel IOMMU).
+- Linux 6.6 is no longer a verified kernel: `checks.ebpf-verifier-6-6` is
+  removed. The release's required checks name 6.18 (the appliance kernel)
+  and 6.12 from one list, `VERIFIED_KERNELS` in
+  `scripts/community_release.py`, and a test holds the public CI kernel
+  matrix to the same list.
+- The release CVE gate's kernel baseline is the per-CVE CNA triage of
+  6.18.65 (`scripts/cve-waivers.json`): of the 97 High/Critical kernel matches
+  on the 1.0.1 image, 44 are fixed on 6.18.y, 34 affect 6.18 with no 6.18.y
+  fix yet (CVE-2026-74533 among them, in Bluetooth, and CVE-2026-99472 in KVM
+  and CVE-2026-99792 in ksmbd, which the kernel no longer builds) and 19 have
+  no kernel.org CNA record. It needs the owner's review
+  before a release.
+- The release's exact-disk boot gate proves Secure Boot from the firmware
+  vars each boot runs under (on, user mode, release keys enrolled), checked
+  before and after every boot, plus a negative control once per package job:
+  the same disk with every UKI unsigned must be refused under those vars.
+  Linux 6.18's EFI stub no longer prints "UEFI Secure Boot is enabled", which
+  the gate used to require.
+- The data plane is fabric 2e515a8: the agent verifies its eBPF programs on
+  several threads at start-up, which shortens every agent (re)start. On 6.18
+  the verifier does more work for the same object than on 6.12, and a serial
+  load made HA pairing and the IPsec restart checks run past their limits.
+- Tests that existed but that no check or workflow ran now run: 14 VM tests
+  (commit-confirm and its crash and boot cases, HA rejoin, management ingress
+  and bind, SSH listen at boot, RADIUS interop, NAT admission collision),
+  three kernel fragment tests, the layout, react, health and HA-mode console
+  suites (21 new flake checks), and two Python suites in CI. Their stale
+  fixtures are repaired; tests stale against the current data plane are
+  quarantined with the reason. `checks.test-registry` fails on any test
+  definition no gate reaches.
+- The CLA workflow runs only when the repository variable `CLA_ENFORCED` is
+  set; it failed at set-up on every pull request.
+- The HA handbook says which HA channels are encrypted (configuration sync)
+  and which are only authenticated (state sync, witness), and that a commit
+  that changes the data plane briefly stops traffic.
+
+### Added
+
+- **First-boot import from a local config drive.** An unseeded box reads
+  `appliance.toml` from a NoCloud seed (`cidata`), or an appliance document,
+  the SSH keys and the hostname from an OpenStack config drive (`config-2`),
+  and becomes reachable over SSH (audit 2026-11-27 §2.3). No metadata service
+  is contacted, and a saved configuration is never replaced.
 
 ## [1.0.0]
 

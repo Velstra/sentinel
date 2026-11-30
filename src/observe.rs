@@ -567,15 +567,16 @@ mod tests {
                 .disclosure,
             Disclosure::NoSecrets
         );
+        // P0-5b: a read-write account is shown no secret either.
         assert_eq!(
             account_grant(&appliance, "operator", 1235)
                 .unwrap()
                 .disclosure,
-            Disclosure::NoMachineCredential
+            Disclosure::NoSecrets
         );
         assert_eq!(
             account_grant(&appliance, "admin", 1236).unwrap().disclosure,
-            Disclosure::NoMachineCredential
+            Disclosure::NoSecrets
         );
         assert!(account_grant(&appliance, "ungrouped", 1237).is_err());
         assert!(account_grant(&appliance, "absent", 1238).is_err());

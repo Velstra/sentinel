@@ -746,13 +746,42 @@ pub fn ldap_authenticate(
     password: &str,
     timeout: u32,
 ) -> Result<Directory> {
-    let (uri, dn) = ldap_target(server, port, tls, base_dn, user_attribute, username);
-    let dir = std::path::Path::new("/run/sentinel");
+    let target = ldap_target(server, port, tls, base_dn, user_attribute, username);
+    ldap_bind_in(
+        std::path::Path::new("/run/sentinel"),
+        &target,
+        password,
+        tls == "starttls",
+        timeout,
+    )
+}
+
+/// [`ldap_authenticate`]'s bind, with the password staged in `dir`.
+///
+/// One file per bind, never per process: the API signs people in on many
+/// threads of one process, and a name keyed by the process id was shared by
+/// every concurrent sign-in — one bind's password replaced another's before
+/// its `ldapwhoami` read it, so a wrong password could bind with somebody
+/// else's right one (audit 2026-11-27, P0-5c). The file is created exclusive
+/// (`O_EXCL`, random name, `O_NOFOLLOW`), 0600, and removed when the bind ends.
+fn ldap_bind_in(
+    dir: &std::path::Path,
+    (uri, dn): &(String, String),
+    password: &str,
+    starttls: bool,
+    timeout: u32,
+) -> Result<Directory> {
+    use std::io::Write;
     std::fs::create_dir_all(dir).ok();
-    let secret = dir.join(format!("ldap-bind.{}", std::process::id()));
-    crate::system::stage_private(&secret, password).context("staging the bind password")?;
-    let out = crate::system::ldapwhoami(&uri, &dn, &secret, tls == "starttls", timeout);
-    let _ = std::fs::remove_file(&secret);
+    let mut secret =
+        crate::system::PrivateStage::create(dir, 0o600).context("staging the bind password")?;
+    secret
+        .file
+        .write_all(password.as_bytes())
+        .context("staging the bind password")?;
+    let out = crate::system::ldapwhoami(uri, dn, &secret.path, starttls, timeout);
+    // The stage removes itself on drop; dropped here, before the answer is read.
+    drop(secret);
     directory_from_exit(out?)
 }
 
@@ -1082,6 +1111,91 @@ pub fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A directory that knows `pw-<user>` for every `uid=<user>`, as the
+    /// `ldapwhoami` both LDAP race tests run. It waits 300 ms before reading
+    /// the password file, which is when another bind's write would land. One
+    /// script for both tests, set once: the variable is process-wide.
+    fn fake_directory() {
+        static FAKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        FAKE.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("sentinel-ldap-fake-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let fake = dir.join("ldapwhoami");
+            std::fs::write(
+                &fake,
+                "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -D) dn=$2; shift;; -y) file=$2; shift;; esac; shift; done\n\
+                 sleep 0.3\nuser=${dn%%,*}; user=${user#uid=}\n\
+                 [ \"$(cat \"$file\")\" = \"pw-$user\" ] && exit 0\nexit 49\n",
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+            // SAFETY: set once, before any LDAP test runs the binary; no other
+            // test reads it.
+            unsafe { std::env::set_var("SENTINEL_LDAPWHOAMI_BIN", &fake) };
+            fake
+        });
+    }
+
+    /// P0-5c: the API answers sign-ins on many threads of one process, so a
+    /// bind password staged under a per-process name was shared by every
+    /// concurrent LDAP sign-in — one thread's password overwrote another's
+    /// before its `ldapwhoami` read it, and a wrong password could bind with
+    /// somebody else's right one. Every bind reads only its own password.
+    #[test]
+    fn concurrent_ldap_binds_each_read_only_their_own_password() {
+        let dir = std::env::temp_dir().join(format!("sentinel-ldap-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        fake_directory();
+        let stage = dir.join("stage");
+        let bind = |user: &str, password: &str| {
+            let target = ldap_target("10.0.0.5", None, "none", "dc=example", "uid", user);
+            ldap_bind_in(&stage, &target, password, false, 5).unwrap()
+        };
+        std::thread::scope(|scope| {
+            let right: Vec<_> = (0..6)
+                .map(|n| scope.spawn(move || bind(&format!("user{n}"), &format!("pw-user{n}"))))
+                .collect();
+            // The attack: the victim's name with a wrong password, while the
+            // victim signs in with the right one.
+            let wrong = scope.spawn(|| bind("user0", "guessed"));
+            for handle in right {
+                assert_eq!(handle.join().unwrap(), Directory::Accepted);
+            }
+            assert_eq!(wrong.join().unwrap(), Directory::Rejected);
+        });
+        // Nothing is left behind, and nothing was ever world-readable.
+        let left: Vec<_> = std::fs::read_dir(&stage).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-5c, the bypass itself, with the timing fixed: the attacker's bind
+    /// (the victim's name, a wrong password) stages first, the victim's
+    /// sign-in stages 100 ms later, and the directory reads the attacker's
+    /// password file 300 ms in. With a shared file it reads the victim's right
+    /// password and the attacker is signed in.
+    #[test]
+    fn a_wrong_password_never_binds_with_a_concurrent_right_one() {
+        let dir = std::env::temp_dir().join(format!("sentinel-ldap-bypass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        fake_directory();
+        let stage = dir.join("stage");
+        let target = ldap_target("10.0.0.5", None, "none", "dc=example", "uid", "victim");
+        std::thread::scope(|scope| {
+            let attacker = scope.spawn(|| ldap_bind_in(&stage, &target, "guessed", false, 5));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let victim = scope.spawn(|| ldap_bind_in(&stage, &target, "pw-victim", false, 5));
+            assert_eq!(
+                attacker.join().unwrap().unwrap(),
+                Directory::Rejected,
+                "a wrong password signed in with the victim's concurrent right one"
+            );
+            assert_eq!(victim.join().unwrap().unwrap(), Directory::Accepted);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()

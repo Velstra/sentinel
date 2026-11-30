@@ -14,7 +14,9 @@
 //! winner is emitted, so the data plane, the trace and the attribution all read
 //! the same single entry. Where the winner's family/direction scope does not
 //! cover the loser's, part of what the losing rule said is not enforced at all,
-//! and [`resolve`] says so in a note that `config check` and `commit` print.
+//! and [`resolve`] says so in a note that `config check` and `commit` print —
+//! except between two denies, where the one entry is widened to cover both
+//! scopes, so that what either rule denies stays denied.
 
 use std::collections::BTreeMap;
 
@@ -209,7 +211,30 @@ pub(crate) fn resolve(rules: Vec<PortRule>, zone: &str, notes: &mut Vec<String>)
         // Anything else loses something the operator wrote.
         let equally_strict = strictness(winner.action) == strictness(loser.action);
         let loses_limit = equally_strict && winner.limit != loser.limit;
-        if winner.name != loser.name && (!covers(winner, loser) || loses_limit) {
+        // A deny never loses scope to another deny: the one entry is widened to
+        // cover both, as the stricter of the two. Leaving the loser's part to
+        // the zone default let a deny miss what it names (audit 2026-11-27) —
+        // under a default accept, a `family ipv6` drop that lost to a
+        // `family ipv4` one dropped no IPv6 at all. Widening errs on the
+        // closed side: what either rule denied stays denied.
+        let both_deny = strictness(winner.action) > 0 && strictness(loser.action) > 0;
+        let union = both_deny && !covers(winner, loser);
+        let (family_differs, direction_differs) = (
+            family(winner) != family(loser),
+            winner.direction != loser.direction,
+        );
+        if union && winner.name != loser.name {
+            notes.push(format!(
+                "zone {zone:?}: rules {} and {} both match {}; the data plane holds one \
+                 verdict per zone, protocol, port and address, so both are enforced as one \
+                 {} covering both scopes. Give the rules different ports or addresses to \
+                 keep them apart.",
+                describe(winner),
+                describe(loser),
+                what(winner),
+                winner.action,
+            ));
+        } else if winner.name != loser.name && (!covers(winner, loser) || loses_limit) {
             notes.push(format!(
                 "zone {zone:?}: rules {} and {} both match {}; the data plane holds one \
                  verdict per zone, protocol, port and address, so {} decides it and the \
@@ -224,6 +249,14 @@ pub(crate) fn resolve(rules: Vec<PortRule>, zone: &str, notes: &mut Vec<String>)
         }
         if replace {
             kept[slot] = rule;
+        }
+        if union {
+            if family_differs {
+                kept[slot].family = None;
+            }
+            if direction_differs {
+                kept[slot].direction = None;
+            }
         }
     }
     kept

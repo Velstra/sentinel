@@ -78,6 +78,25 @@ price of not following a faulty "synchronised" peer.
 
 </details>
 
+## The HA link is authenticated, not encrypted
+
+A pair talks over three channels. Only configuration sync is encrypted:
+
+| Channel | Transport | Authenticated | Encrypted |
+| --- | --- | --- | --- |
+| Configuration sync (`PUT /api/v1/config-sync`) | HTTPS to the peer's API | yes: the HA secret and the peer's certificate, pinned at pairing | **yes** (TLS) |
+| Connection state sync (VCS2, TCP 5429 by default) | TCP | yes: mutual challenge, then an HMAC-SHA256 tag and a sequence number on every frame | **no** |
+| Witness and lease exchange | TCP | yes: mutual challenge, then an HMAC-SHA256 tag on every message | **no** |
+
+The state sync carries flow tuples, NAT bindings, SYN-proxy sequence state and
+WireGuard peer endpoints in the clear. Anybody on the path can read them,
+although they cannot forge, replay or reorder a frame. Run the state sync and
+the witness exchange **only over a dedicated cable or VLAN between the members
+and the witness, or inside a tunnel such as WireGuard.** Never run them across
+a shared or untrusted network. Always generate the secret with
+`sentinel ha secret generate` ([The HA secret](#the-ha-secret)); both
+unencrypted channels derive their keys from it.
+
 ## Pair without a witness
 
 ```sh
@@ -153,9 +172,34 @@ established-flow continuity.
 
 | Witness timing | Default |
 | --- | --- |
-| Lease | 250 ms |
-| Exchange budget | 80 ms |
+| Lease (`lease-ms`) | 1000 ms in witness mode, 250 ms in two-node mode |
+| Exchange budget (`io-timeout-ms`) | 250 ms in witness mode, 80 ms in two-node mode |
 | Constraint | the lease must cover `2 × io-timeout-ms + 45 ms` |
+
+1.0.0 used 250 ms / 80 ms in witness mode too. A member renews its lease about
+every 25 ms; at 250 ms any stall over about 170 ms (a heavy commit, CPU steal on
+a busy hypervisor) let it lapse, and a member with no peer to hand over to then
+dropped and re-took its VIPs under a new term. The one-second lease rides out
+such a stall; the price is that a takeover after a member dies waits for up to
+that second. Set the same `lease-ms` on the witness (`system ha-witness
+lease-ms`): a member honours the shorter of the two, so a pair upgraded before
+its witness keeps the old 250 ms. A rolling upgrade is safe in either order:
+the witness grants for its own lease and a member's deadline is cut to the
+grant, so the old owner always stops forwarding before the witness can grant
+the peer (`checks.ha-mixed-lease` and `checks.ha-mixed-lease-reverse` cut an
+owner off from its witness with 250/1000 mixed both ways, and restart the
+witness with a longer lease, judging on the wire that two members never
+forward at once). Explicitly configured values are never
+changed. Two-node mode keeps 250 ms because its peer timeout (750–1200 ms) must
+span four leases inside the data plane's 1500 ms freshness budget.
+
+> **Known limit, two-node mode:** a member with no peer (its partner is down)
+> drops its VIPs and takes them back whenever its data-plane agent or routing
+> daemon stalls for more than about 170 ms (measured: each of three 300 ms
+> agent stalls withdrew the VIPs; the term was kept). Two-node mode has no
+> arbiter, and its 250 ms lease cannot grow inside its timing budget. Use
+> witness mode where HA has to ride out a loaded host or a heavy commit. The
+> fix for both modes is planned for 1.1.
 
 Timing is a safety parameter, not a latency claim: measure under load and test
 loss/recovery before changing it. A longer lease also lets an old owner keep
@@ -342,7 +386,7 @@ sequenceDiagram
   participant C as Clients
   Note over O: velstra crashes, kernel fence closes at once
   O->>W: wren renews until the agent's last report is 100 ms old
-  Note over W: lease (250 ms) runs out
+  Note over W: lease (1000 ms by default) runs out
   S->>W: ready standby votes
   W->>S: grant, new term
   Note over S: agent acknowledges the term
@@ -350,9 +394,20 @@ sequenceDiagram
 ```
 
 An established TCP connection resumes on its next retransmission of the lost
-packet, about 0.2, 0.6 and 1.4 s after the loss (0.2 s timeout, doubling). So a
-connection typically resumes 0.8–1.1 s after the fault, and up to about 1.7 s
-when the takeover ends just after a retransmission. Through HA WireGuard a
+packet, about 0.2, 0.6, 1.4 and 3.0 s after the loss (0.2 s timeout, doubling).
+Measured with the 1000/250 default (`checks.ha-witness-failover`, KVM, one run
+per fault, 2026-11-29), from the first unanswered packet:
+
+| Fault | Standby's first ARP | Stream resumed |
+| --- | --- | --- |
+| Routing daemon (`wren`) crash | 0.80 s | 0.87 s |
+| VM pause | 1.09–1.11 s | 1.74–1.75 s |
+| Data-plane agent crash | 1.16 s | 1.77 s |
+
+With 1.0.0's 250/80 the same faults took 0.23–0.48 s to the ARP and resumed
+after 0.44–0.50 s (one VM-pause sample: 1.07 s / 1.74 s). The difference is the
+lease: the standby is granted only when the lease the old owner last renewed
+runs out. Through HA WireGuard a
 client may also wait for one handshake retry (about 5 s).
 
 ### What each failure does
@@ -363,7 +418,7 @@ client may also wait for one handshake retry (about 5 s).
 | --- | --- |
 | **Data-plane agent crash on the active member** (`velstra` killed, OOM) | Takes longest (diagram above). The ready standby takes over and established flows continue. The crashed member restarts empty, imports the new owner's state and rejoins. |
 | **Routing daemon crash** (`wren` killed) | The lease lapses and the standby takes over the same way. The owner forwards until its own lease ends, so clients lose nothing before that. |
-| **Data-plane agent stalled or ineligible** (`velstra` stopped or wedged, or reporting itself not ready) | `wren` renews only while the agent's report is fresh (100 ms) and eligible. The member gives up its VIPs when that lease ends: at most about 0.45 s after the agent stops (the 100 ms freshness bound, the 250 ms lease, then one coordinator poll and one witness exchange before the release is noticed). The data plane does not wait: an exited agent is fenced at once, an ineligible one closes its own kernel deadline, a wedged one stops extending it. One late report does not move the VIPs. |
+| **Data-plane agent stalled or ineligible** (`velstra` stopped or wedged, or reporting itself not ready) | `wren` renews only while the agent's report is fresh (100 ms) and eligible. The member gives up its VIPs when that lease ends: at most about 1.4 s after the agent stops with the default timing (the 100 ms freshness bound, the 1000 ms lease, then one coordinator poll and one 250 ms witness exchange before the release is noticed; about 0.45 s with a 250 ms lease). The data plane does not wait: an exited agent is fenced at once, an ineligible one closes its own kernel deadline, a wedged one stops extending it. One late report does not move the VIPs. |
 | **VM pause, suspend or live migration** | A resumed member catches up from the current owner by itself and is eligible again; the next failure still fails over. See [VM pause and the clock](#vm-pause-and-the-clock). |
 | **Agent crash while the witness is away** | Neither member can use its state; when the witness returns, the pair opens a new epoch on its own (see [Standby readiness](#standby-readiness)). Expect a short outage and new connections. |
 
@@ -401,7 +456,7 @@ fault, two handovers.
 #### VM pause and the clock
 
 > **Warning:** Drain or demote an active member before migrating or suspending
-> it. A paused VM's clock stops with it, so for up to one lease (250 ms by
+> it. A paused VM's clock stops with it, so for up to one lease (1000 ms by
 > default) after resuming, its data plane can still consider its old lease
 > valid while the witness has already granted the peer.
 
@@ -494,6 +549,19 @@ A commit on the owner that changes the firewall policy:
 | Starts a new authority term: the witness grants the owner a new term for the new policy and the owner re-announces its VIPs (gratuitous ARP and neighbour advertisements). Expected; ownership does not move. | — |
 | Closes the member's configuration gate for the data-plane transaction. Every attached link drops traffic, the HA sync link included: a few packets and about one witness renewal. The owner keeps its lease. | about 20–30 ms for up to 4,500 changed rule entries in our tests |
 | Leaves the pair without failover until the standby has the new policy and the owner's state for the new term. | about 1–3 s in our tests |
+
+**Every commit that changes the data plane briefly stops traffic, on each
+member that applies it** (the standby when the change replicates to it). The
+configuration gate drops packets before any link-layer handling, so the drop
+includes ARP and neighbour discovery and the member's own BGP, VRRP and
+WireGuard traffic, not only forwarded traffic. Packets are dropped, not
+queued. TCP sessions such as BGP and SSH recover by retransmission, and one
+lost VRRP advertisement does not end mastership, but a WireGuard handshake
+lost in the window is retried only after 5 s. A change to a large address set
+(a GeoIP or threat-feed set with tens of thousands of prefixes) holds the gate
+longer, by estimate a few tenths of a second. A refresh of the member's host
+addresses and a FlowSpec change take the same path. Schedule large changes
+like any other short interruption.
 
 ## Regression entry points
 

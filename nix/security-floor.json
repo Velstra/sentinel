@@ -4,8 +4,8 @@
  "floors": [
   {
    "package": "linux",
-   "minimum": "6.12.119",
-   "fixes": "linux-6.12.y stable fixes through 6.12.119, among them CVE-2026-99650, CVE-2026-99669, CVE-2026-99674 (nix/kernel.nix)"
+   "minimum": "6.18.65",
+   "fixes": "linux-6.18.y stable fixes after 6.18.63 (nix/kernel.nix)"
   },
   {
    "package": "haproxy",
@@ -15,7 +15,8 @@
   {
    "package": "glibc",
    "minimum": "2.42-113",
-   "fixes": "CVE-2026-84243, CVE-2026-100290, CVE-2026-115819, CVE-2026-121758 (release/2.42 head)"
+   "family": true,
+   "fixes": "CVE-2026-84243, CVE-2026-100290, CVE-2026-115819, CVE-2026-121758 (release/2.42 head); family: getent-glibc and glibc-locales too"
   },
   {
    "package": "gzip",

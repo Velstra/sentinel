@@ -80,6 +80,46 @@ class BootHealthTests(unittest.TestCase):
             self.assertFalse(health.trial_boot(path))
             self.assertFalse(health.trial_boot(Path(directory) / "absent"))
 
+    def test_a_missing_nic_is_retried_only_when_another_blessed_image_exists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "efivar"
+            path.write_bytes(b"\x07\x00\x00\x00" + "/EFI/Linux/sentinel-a+2-1.efi\0".encode("utf-16-le"))
+            # First boot of an install: no other slot. Tries remain, yet the
+            # same image cannot grow the NIC the configuration names.
+            self.assertTrue(health.trial_boot(path, Path(directory)))
+            self.assertFalse(health.trial_boot(path, Path(directory), hardware=True))
+            # An update trial with a blessed previous image keeps A/B fallback.
+            (Path(directory) / "sentinel-b.efi").write_bytes(b"uki")
+            self.assertTrue(health.trial_boot(path, Path(directory), hardware=True))
+
+    def test_the_verdict_class_round_trips_and_a_healthy_boot_clears_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "boot-health.json"
+            self.assertIsNone(health.failure_class(report))
+            health.record(report, health.HARDWARE)
+            self.assertEqual(health.failure_class(report), health.HARDWARE)
+            health.record(report, None)
+            self.assertFalse(report.exists())
+            for corrupt in ("", "[]", '{"failure": "reboot"}'):
+                report.write_text(corrupt)
+                self.assertIsNone(health.failure_class(report))
+            self.assertIsNone(health.failure_class(None))
+            # Unwritable: reported, never raised into the blessing unit.
+            health.record(Path(directory) / "absent" / "x.json", health.OTHER)
+
+    def test_only_the_missing_nic_refusal_is_classed_as_hardware(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "appliance.toml"
+            config.write_text("[system]\nhostname = \"t\"\n")
+            for stderr, expected in (
+                    (b"Error: configured physical interfaces are missing: eth0, eth1\n", health.HARDWARE),
+                    (b"Error: interface \"eth0\": unknown key\n", health.OTHER)):
+                refused = subprocess.CompletedProcess([], 1, b"", stderr)
+                with patch.object(health.subprocess, "run", return_value=refused):
+                    self.assertEqual(health.assess(config, config, "sentinel", "systemctl", "ip", 1),
+                                     expected)
+                    self.assertFalse(health.verify(config, config, "sentinel", "systemctl", "ip", 1))
+
     def test_exhausted_trial_reboots_only_into_a_real_permanent_other_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

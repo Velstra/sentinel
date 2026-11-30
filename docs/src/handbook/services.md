@@ -176,6 +176,8 @@ show ids alerts 100
 
 Review alert quality before enabling `block-on-alert`, and keep critical management addresses in the configured exclusion list.
 
+An alert's source address is whatever the packet claims, so a forged packet can name any address. The watcher therefore never blocks a host the configuration itself names (the box's own addresses, gateways and next hops, DNS and NTP upstreams, routing, HA, config-sync and AAA peers, tunnel endpoints, health-check targets), takes at most 30 new blocks a minute, and every block expires after `block-duration`. Hosts reached by name, and the management networks you connect from, still belong in `never-block`.
+
 ### Refusing a server by name (SNI)
 
 Needs a visible server name in the handshake; encrypted or absent names are not matched.

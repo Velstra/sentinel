@@ -147,11 +147,16 @@ pub async fn serve(listen: &str, config: &Path, apply: Apply, token_file: &Path)
     let addr: SocketAddr = listen
         .parse()
         .with_context(|| format!("parsing --listen {listen:?} (want host:port)"))?;
+    // Installed before anything can take a while: the unit's ExecReload sends
+    // SIGHUP, whose default action would end the service.
+    let hangups = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        .context("installing the SIGHUP (certificate reload) handler")?;
     let tls_files = resolve_web_tls(config, token_file, &addr)?;
     let tls_pin = tls_files
         .as_ref()
         .map(|(cert, _)| system::cert_pubkey_pin(cert))
         .transpose()?;
+    let served_pin = tls_pin.clone();
     let state = Arc::new(ApiState {
         telemetry: Arc::default(),
         updates: Arc::default(),
@@ -220,6 +225,14 @@ pub async fn serve(listen: &str, config: &Path, apply: Apply, token_file: &Path)
                         key.display()
                     )
                 })?;
+            spawn_tls_renewal(
+                tls.clone(),
+                config.to_path_buf(),
+                token_file.to_path_buf(),
+                addr,
+                served_pin,
+                hangups,
+            );
             // The connection budget (CTRL-05) and the peer address the sign-in
             // and bearer budgets count both come from the limited listener.
             crate::api_listener::serve(
@@ -284,6 +297,91 @@ pub(crate) fn resolve_web_tls(
     }
     system::ensure_self_signed_cert(&cert, &key, &cn, &sans)?;
     Ok(Some((cert, key)))
+}
+
+/// How often a running listener renews its certificate. The automatic one is
+/// renewed 30 days before it expires, so twice a day leaves ample margin for a
+/// box that is never restarted.
+const TLS_RENEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+/// Keep serving a current certificate without a restart: on SIGHUP (the
+/// unit's reload, after `sentinel api --renew-tls` has renewed the files) and
+/// every [`TLS_RENEW_INTERVAL`], renew it exactly as a start would (the
+/// automatic one keeps its key; an operator's is only re-read) and swap it
+/// into the listener. A changed public key is not swapped in: the pin this
+/// process hands to config-sync peers would then be wrong, so that needs a
+/// restart.
+fn spawn_tls_renewal(
+    tls: axum_server::tls_rustls::RustlsConfig,
+    config: PathBuf,
+    token_file: PathBuf,
+    addr: SocketAddr,
+    pin: Option<String>,
+    mut hangups: tokio::signal::unix::Signal,
+) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(TLS_RENEW_INTERVAL);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick is immediate, and the start just renewed.
+        every.tick().await;
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                Some(()) = hangups.recv() => {}
+            }
+            if let Err(error) = renew_tls(&tls, &config, &token_file, addr, pin.as_deref()).await {
+                eprintln!("warning: management TLS renewal: {error:#}");
+            }
+        }
+    });
+}
+
+/// `sentinel api --renew-tls`, the unit's ExecReload: renew the certificate
+/// files the way the listener's start does, and fail the reload when that
+/// fails, so `systemctl reload sentinel-api` reports it. The running listener
+/// swaps the result in on the SIGHUP that follows.
+pub fn renew_tls_files(listen: &str, config: &Path, token_file: &Path) -> Result<()> {
+    let config = std::path::absolute(config).context("resolving the configuration path")?;
+    let token_file = std::path::absolute(token_file).context("resolving the token path")?;
+    let addr: SocketAddr = listen
+        .parse()
+        .with_context(|| format!("parsing --listen {listen:?} (want host:port)"))?;
+    match resolve_web_tls(&config, &token_file, &addr)? {
+        Some((cert, _)) => eprintln!(
+            "management TLS certificate {} is current (sha256//{})",
+            cert.display(),
+            system::cert_pubkey_pin(&cert)?
+        ),
+        None => eprintln!("management TLS is off; nothing to renew"),
+    }
+    Ok(())
+}
+
+async fn renew_tls(
+    tls: &axum_server::tls_rustls::RustlsConfig,
+    config: &Path,
+    token_file: &Path,
+    addr: SocketAddr,
+    pin: Option<&str>,
+) -> Result<()> {
+    let (config, token_file) = (config.to_path_buf(), token_file.to_path_buf());
+    let resolved =
+        tokio::task::spawn_blocking(move || resolve_web_tls(&config, &token_file, &addr))
+            .await
+            .context("renewing the management TLS certificate")??;
+    // TLS switched off since this listener started: the reconcile that did it
+    // restarts the API.
+    let Some((cert, key)) = resolved else {
+        return Ok(());
+    };
+    let current = system::cert_pubkey_pin(&cert)?;
+    anyhow::ensure!(
+        pin == Some(current.as_str()),
+        "the certificate's public key changed; restart sentinel-api to serve the new identity"
+    );
+    tls.reload_from_pem_file(&cert, &key)
+        .await
+        .context("loading the renewed management TLS certificate")
 }
 
 /// A running-only CLI commit must not start its new listener using the old
@@ -1752,15 +1850,59 @@ async fn get_config(State(state): State<Arc<ApiState>>) -> Result<Json<Value>, A
 /// disabled (off-box) — and persisted through the same save path as the CLI
 /// `save` ([`session::persist_appliance`]). A bad config is rejected (400) with
 /// the validation error before anything is applied or saved.
+///
+/// The body is usually what `GET /config` returned, edited — so every secret in
+/// it reads as [`REDACTED`]. The marker means "keep the secret that is there"
+/// ([`restore_withheld_json`]); stored verbatim it would have replaced every
+/// live secret with a word everybody knows (audit 2026-11-27, P0-5a).
 async fn put_config(
     State(state): State<Arc<ApiState>>,
     axum::Extension(caller): axum::Extension<Caller>,
     body: String,
 ) -> Result<Json<Value>, ApiError> {
-    let appliance = Appliance::from_json(&body).map_err(ApiError::bad_request)?;
-    tokio::task::spawn_blocking(move || management_replace(&state, &caller, appliance))
-        .await
-        .map_err(|error| ApiError::internal(anyhow!("configuration task: {error}")))?
+    tokio::task::spawn_blocking(move || {
+        // Downloads and lookups first, outside the lock (audit §5.5).
+        if state.apply.enabled
+            && let Ok(document) = serde_json::from_str::<Value>(&body)
+        {
+            repl::refresh_groups_in(&document);
+        }
+        // The secrets restored are the ones the transaction then replaces:
+        // read under the same lock `management_replace` takes (reentrant).
+        let _transaction = system::apply_lock().map_err(ApiError::internal)?;
+        let body = restore_withheld_json(&state, &body)?;
+        let appliance = Appliance::from_json(&body).map_err(ApiError::bad_request)?;
+        management_replace(&state, &caller, appliance)
+    })
+    .await
+    .map_err(|error| ApiError::internal(anyhow!("configuration task: {error}")))?
+}
+
+/// [`restore_withheld_secrets`] for a JSON document. A body without the marker
+/// is passed through untouched, byte for byte.
+fn restore_withheld_json(state: &ApiState, body: &str) -> Result<String, ApiError> {
+    if !body.contains(REDACTED) {
+        return Ok(body.to_string());
+    }
+    let mut candidate: Value =
+        serde_json::from_str(body).map_err(|e| ApiError::bad_request(e.into()))?;
+    let current = state.appliance().map_err(ApiError::internal)?;
+    let current = serde_json::to_value(&current).map_err(|e| ApiError::internal(e.into()))?;
+    refuse_unmatched_markers(redact::restore_redacted(&mut candidate, &current))?;
+    serde_json::to_string(&candidate).map_err(|e| ApiError::internal(e.into()))
+}
+
+/// A marker the restore could not match stands for no secret on this
+/// appliance; it is refused rather than stored as the value.
+fn refuse_unmatched_markers(unmatched: Vec<String>) -> Result<(), ApiError> {
+    if unmatched.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::bad_request(anyhow!(
+        "{} reads as the redaction marker {REDACTED:?}, but this appliance holds no secret \
+         there to keep (a new or renamed entry, or one that never had it); set the value itself",
+        unmatched.join(", ")
+    )))
 }
 
 /// Advisories are public operator guidance, not another configuration export.
@@ -1966,10 +2108,11 @@ async fn get_config_document(
             anyhow!("full configuration documents require write access"),
         ));
     }
-    // The full document, but not the machine credential: an account edits the
-    // configuration, it does not become the peer that pushes it. The
-    // credential comes back as the redaction marker, which `apply_document`
-    // reads as "unchanged". The revision is the real document's, so the
+    // The full document, but no secret in it (P0-5b): an account edits the
+    // configuration, it is not handed every administrator's TOTP seed and
+    // every VPN key, and it does not become the peer that pushes it. Each
+    // secret comes back as the redaction marker, which `apply_document` reads
+    // as "unchanged". The revision is the real document's, so the
     // compare-and-swap still guards exactly what is on disk.
     let disclosure = Disclosure::for_caller(caller.user.as_deref(), caller.permission);
     tokio::task::spawn_blocking(move || read_config_document(&state, disclosure))
@@ -2012,11 +2155,20 @@ fn apply_document(
     caller: &Caller,
 ) -> Result<Json<Value>, ApiError> {
     let disclosure = Disclosure::for_caller(caller.user.as_deref(), caller.permission);
+    // Downloads and lookups first, outside the lock (audit §5.5); a review
+    // compiles nothing, so it fetches nothing.
+    if state.apply.enabled
+        && !request.validate_only
+        && let Ok(document) = toml::from_str::<toml::Value>(&request.toml)
+        && let Ok(document) = serde_json::to_value(document)
+    {
+        repl::refresh_groups_in(&document);
+    }
     let _lock = system::apply_lock().map_err(ApiError::internal)?;
     let _file = system::lock_config_at(&state.config_path.with_extension("transaction.lock"))
         .map_err(ApiError::internal)?;
     let previous = state.appliance().map_err(ApiError::internal)?;
-    let text = restore_withheld_credential(&request.toml, &previous)?;
+    let text = restore_withheld_secrets(&request.toml, &previous)?;
     let candidate = Appliance::from_toml(&text).map_err(ApiError::bad_request)?;
     if crate::ha::revision(&previous).map_err(ApiError::internal)? != request.expected_revision {
         return Err(ApiError::new(
@@ -2052,19 +2204,19 @@ fn apply_document(
         .map_err(ApiError::internal)
 }
 
-/// Put back the machine credential an account's copy of the document carried
-/// only as [`REDACTED`] (see [`get_config_document`]), before the document is
-/// parsed: the marker is no credential, and the witness credential's length
-/// rule would refuse it outright. A document without the marker is passed
-/// through untouched, byte for byte.
-fn restore_withheld_credential(text: &str, current: &Appliance) -> Result<String, ApiError> {
+/// Put back every secret a reader's copy of the document carried only as
+/// [`REDACTED`] (see [`get_config_document`]), before the document is parsed:
+/// the marker is no secret, and stored it would become one everybody knows. A
+/// marker with no secret behind it is refused. A document without the marker
+/// is passed through untouched, byte for byte.
+fn restore_withheld_secrets(text: &str, current: &Appliance) -> Result<String, ApiError> {
     if !text.contains(REDACTED) {
         return Ok(text.to_string());
     }
     let parsed: toml::Value = toml::from_str(text).map_err(|e| ApiError::bad_request(e.into()))?;
     let mut candidate = serde_json::to_value(parsed).map_err(|e| ApiError::internal(e.into()))?;
     let current = serde_json::to_value(current).map_err(|e| ApiError::internal(e.into()))?;
-    redact::restore_machine_credential(&mut candidate, &current);
+    refuse_unmatched_markers(redact::restore_redacted(&mut candidate, &current))?;
     let restored: toml::Value =
         serde_json::from_value(candidate).map_err(|e| ApiError::internal(e.into()))?;
     toml::to_string(&restored).map_err(|e| ApiError::internal(e.into()))
@@ -2208,9 +2360,15 @@ async fn put_config_sync(
 ) -> Result<Json<Value>, ApiError> {
     require_ha_machine(&state, &caller)?;
     let incoming = Appliance::from_json(&body).map_err(ApiError::bad_request)?;
-    tokio::task::spawn_blocking(move || receive_synced_config(&state, incoming, &query))
-        .await
-        .map_err(|error| ApiError::internal(anyhow!("config-sync task: {error}")))?
+    tokio::task::spawn_blocking(move || {
+        // Downloads and lookups first, outside the lock (audit §5.5).
+        if state.apply.enabled {
+            repl::refresh_groups(&incoming);
+        }
+        receive_synced_config(&state, incoming, &query)
+    })
+    .await
+    .map_err(|error| ApiError::internal(anyhow!("config-sync task: {error}")))?
 }
 
 fn receive_synced_config(
@@ -2471,7 +2629,24 @@ async fn get_status(
     })
     .await
     .unwrap_or_else(|_| json!({}));
+    // Saved rules this version refuses and the boot ran as the previous version
+    // enforced them (audit 2026-11-27, P0-2), for a signed-in console to say as
+    // plainly as `show system` does. Rule names are configuration: not for an
+    // anonymous caller.
+    let boot_warnings: Vec<String> = if you.is_some() {
+        crate::boot_fallback::read_legacy()
+            .into_iter()
+            .map(|n| n.message)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut out = json!({ "you": you });
+    if !boot_warnings.is_empty()
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("boot_warnings".into(), json!(boot_warnings));
+    }
     if let (Some(o), Some(f)) = (out.as_object_mut(), facts.as_object()) {
         for (k, v) in f {
             o.insert(k.clone(), v.clone());
@@ -2624,6 +2799,14 @@ async fn post_configure(
         )));
     }
     tokio::task::spawn_blocking(move || -> Result<Json<Value>, ApiError> {
+        // Downloads and lookups first, outside the lock (audit §5.5): the
+        // batch run once on a scratch session only to learn what the
+        // candidate will name. The real run below, under the lock, decides.
+        if state.apply.enabled && body.lines().any(|line| line.trim() == "commit") {
+            prefetch_configure_groups(&state, &body);
+        }
+        // Nothing minted by an earlier request on this worker thread is ours.
+        let _ = session::take_generated();
         let _transaction = system::apply_lock().map_err(ApiError::internal)?;
         let _file = system::lock_config_at(&state.config_path.with_extension("configure.lock")).map_err(ApiError::internal)?;
         let mut candidate = if state.apply.enabled {
@@ -2656,6 +2839,13 @@ async fn post_configure(
                 return Err(ApiError::bad_request(anyhow!("line {} refused: {error:#}", index + 1)));
             }
         }
+        // Asked before the commit consumes the candidate: a routing change that
+        // restarts wren is said in the console as it is on the CLI.
+        let routing = candidate.routing_restart_warning();
+        // A key or seed `generate` minted for this batch. Returned once, and
+        // only by the response that committed it: a validation run's values
+        // are never stored, so handing them out would hand out nothing.
+        let generated = session::take_generated();
         let appliance = match candidate.commit() {
             Ok(value) => value,
             Err(error) => return Err(ApiError::bad_request(error)),
@@ -2664,12 +2854,48 @@ async fn post_configure(
         // can be admitted by the subsequent commit request.
         crate::admission::check_saved(&state.config_path, state.apply.enabled, &appliance)
             .map_err(ApiError::bad_request)?;
-        let warnings = configuration_advisories(&appliance);
+        let mut warnings = configuration_advisories(&appliance);
+        warnings.extend(routing);
         let mut response = if commit { management_replace(&state, &caller, appliance)?.0 } else { json!({}) };
+        if commit && state.apply.enabled {
+            // The session showed every rule the boot ran as before the way it is
+            // written, and it committed: each was fixed (see `boot_fallback`).
+            crate::boot_fallback::clear_legacy();
+        }
         response["ok"] = json!(true);
+        if commit && !generated.is_empty() {
+            response["generated"] = json!(generated);
+        }
         response["output"] = json!(if response.get("pending").is_some() { "commit ok; provisional application started; confirmation required" } else if commit { "commit ok; configuration applied and saved" } else { "validation ok; nothing applied" });
         Ok(Json(with_configuration_advisories(response, &warnings)))
     }).await.map_err(|e|ApiError::internal(anyhow!("configuration task: {e}")))?
+}
+
+/// The groups a `/configure` batch's candidate names, fetched before the
+/// lock: the batch's firewall-group lines are replayed on a scratch session
+/// that is never committed (only those, so no other setter — a key `generate`
+/// among them — runs twice). Anything that does not apply is skipped here and
+/// refused by the real run.
+fn prefetch_configure_groups(state: &ApiState, body: &str) {
+    let Ok(mut scratch) = session::Session::load_live(&state.config_path) else {
+        return;
+    };
+    for line in body.lines() {
+        let Ok(words) = repl::split_line(line) else {
+            continue;
+        };
+        let args: Vec<&str> = words.iter().map(String::as_str).collect();
+        let _ = match args.as_slice() {
+            ["set", rest @ ..] if rest.starts_with(&["firewall", "group"]) => scratch.set(rest),
+            ["delete", rest @ ..] if rest.starts_with(&["firewall", "group"]) => {
+                scratch.delete(rest)
+            }
+            _ => Ok(()),
+        };
+    }
+    if let Ok(candidate) = scratch.preview() {
+        repl::refresh_groups(&candidate);
+    }
 }
 
 /// `POST /api/v1/clear/*path` — run an operational `clear` command.
@@ -3526,6 +3752,8 @@ mod tests {
     // Dedicated failed-show disclosure regressions reuse this module's real
     // account/HTTPS fixtures rather than introducing a second auth setup.
     include!("api_show_disclosure_tests.rs");
+    // P0-5a/P0-5b: secrets survive every read-then-write door (audit 2026-11-27).
+    include!("api_secret_writeback_tests.rs");
 
     fn observer_context_fixture() -> crate::update_jobs::Snapshot {
         crate::update_jobs::Snapshot {
@@ -6154,7 +6382,7 @@ action="reject"
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        // …given to a read-write account without the machine credential…
+        // …given to a read-write account without any secret (P0-5b)…
         let resp = app
             .clone()
             .oneshot(get("/api/v1/config/document", Some(&vera)))
@@ -6169,7 +6397,11 @@ action="reject"
                 "{credential} reached an account"
             );
         }
-        assert!(toml.contains("zq-ipsec-psk"), "other secrets stay editable");
+        assert_eq!(
+            leaked(&toml),
+            Vec::<String>::new(),
+            "no secret reaches an account"
+        );
         assert!(toml.contains(REDACTED));
         // …and in full to the machine credential.
         let resp = app
@@ -6208,7 +6440,7 @@ action="reject"
         }
         let current = Appliance::load(&st.config_path).unwrap();
         let restored =
-            Appliance::from_toml(&restore_withheld_credential(&edited, &current).unwrap()).unwrap();
+            Appliance::from_toml(&restore_withheld_secrets(&edited, &current).unwrap()).unwrap();
         assert_eq!(
             restored.system.config_sync.secret.as_deref(),
             Some(MACHINE_CREDENTIALS[0])
@@ -6241,7 +6473,7 @@ action="reject"
                 .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
         assert_eq!(level(&viewer, &none).as_deref(), Some("secrets"));
-        assert_eq!(level(&vera, &none).as_deref(), Some("machine-credential"));
+        assert_eq!(level(&vera, &none).as_deref(), Some("secrets"));
         assert_eq!(level(TOKEN, &none), None);
         // The stack proxy's header only ever narrows.
         let mut narrowing = axum::http::HeaderMap::new();

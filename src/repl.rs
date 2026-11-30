@@ -171,7 +171,12 @@ pub fn exec_line(session: &mut Session, act: &Apply, ctx: &mut Vec<String>, line
         "set" => {
             let full = with_ctx(rest);
             let view: Vec<&str> = full.iter().map(String::as_str).collect();
-            session.set(&view)
+            let result = session.set(&view);
+            // A key or seed `generate` just minted: the one time it is shown.
+            for line in crate::session::take_generated() {
+                println!("{line}");
+            }
+            result
         }
         "delete" | "del" => {
             let full = with_ctx(rest);
@@ -268,6 +273,7 @@ pub fn exec_line(session: &mut Session, act: &Apply, ctx: &mut Vec<String>, line
             saved.map(|p| {
                 if act.enabled && to.is_none() {
                     crate::boot_fallback::clear_status();
+                    crate::boot_fallback::clear_legacy();
                 }
                 eprintln!(
                     "{} saved {} (persists across reboot)",
@@ -499,6 +505,12 @@ fn unknown_command(cmd: &str, rest: &[&str], ctx: &[String]) -> anyhow::Error {
 /// plane, and set the hostname live. No rebuild, no reboot. Never exits the
 /// shell. Returns `false`.
 fn commit(session: &mut Session, act: &Apply) -> bool {
+    // Before the lock: the downloads and lookups the apply will fold in.
+    if act.enabled
+        && let Ok(candidate) = session.preview()
+    {
+        refresh_groups(&candidate);
+    }
     let _transaction = match system::apply_lock() {
         Ok(lock) => lock,
         Err(error) => {
@@ -600,6 +612,11 @@ fn commit_admitted(
     for w in appliance.warnings() {
         eprintln!("{} {w}", ui::yellow("warning:"));
     }
+    if let Some(before) = running_before.as_ref().or(saved_before.as_ref())
+        && let Some(w) = crate::wren::restart_warning(before, &appliance)
+    {
+        eprintln!("{} {w}", ui::yellow("warning:"));
+    }
     // Not a property of the configuration — a property of the box it is being
     // committed to — so it is said here rather than in `warnings()`, which is
     // pure. This is the moment the operator asked for a schedule to take
@@ -667,6 +684,10 @@ fn commit_admitted(
         note_refusal();
         return false;
     }
+    // This session showed every rule the boot ran as the previous version
+    // enforced it the way it is written, and the commit validated: each one
+    // was fixed or deleted, so what is running no longer holds any of them.
+    crate::boot_fallback::clear_legacy();
     if appliance.system.hostname != old_host {
         eprintln!("  hostname: {old_host} -> {}", appliance.system.hostname);
     }
@@ -705,6 +726,12 @@ fn commit_admitted(
 /// C21). Parses the optional window (default [`crate::confirm::
 /// DEFAULT_CONFIRM_MINUTES`]) and never exits the shell. Returns `false`.
 fn commit_confirm_line(session: &mut Session, act: &Apply, rest: &[&str]) -> bool {
+    // Before the lock `commit_confirm` takes: the downloads and lookups.
+    if act.enabled
+        && let Ok(candidate) = session.preview()
+    {
+        refresh_groups(&candidate);
+    }
     let minutes = match rest.first() {
         None => crate::confirm::DEFAULT_CONFIRM_MINUTES,
         Some(s) => match s.parse::<u32>() {
@@ -748,6 +775,11 @@ fn do_compare(session: &Session, rest: &[&str]) -> Result<()> {
         eprintln!("no differences");
     } else {
         print!("{diff}");
+        if matches!(rest, [] | ["running"])
+            && let Some(w) = session.routing_restart_warning()
+        {
+            eprintln!("{} {w}", ui::yellow("warning:"));
+        }
     }
     Ok(())
 }
@@ -1042,17 +1074,49 @@ impl ServiceControl for SystemServiceControl {
         // Read-only startup observation, never a retry of candidate mutation.
         // A final probe can add at most 3s (root) / 4s (sudo monitor) to this
         // 15s observation window, apart from OS scheduling/teardown delays.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        loop {
-            match self.ready(unit) {
-                Ok(()) => return Ok(()),
-                Err(error)
-                    if !readiness_socket_starting(&error)
-                        || std::time::Instant::now() >= deadline =>
-                {
-                    return Err(error);
+        wait_until_ready(
+            unit,
+            || self.ready(unit),
+            READINESS_WINDOW,
+            |line| crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line),
+        )
+    }
+}
+
+/// How long a commit waits for a restarted or reloaded service to be ready.
+const READINESS_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Ask `probe` until it answers ready, fails for real, or `window` has passed.
+/// A pending answer (see `readiness_pending`) is asked again 50 ms later. Once
+/// the window has passed, the last answer stands, so a commit fails closed.
+/// `note` receives one line per retry after a probe timeout.
+fn wait_until_ready(
+    unit: &str,
+    mut probe: impl FnMut() -> Result<()>,
+    window: std::time::Duration,
+    mut note: impl FnMut(&str),
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + window;
+    let mut attempt = 1;
+    loop {
+        match probe() {
+            Ok(()) => return Ok(()),
+            Err(error) if !readiness_pending(&error) || std::time::Instant::now() >= deadline => {
+                return Err(error);
+            }
+            Err(error) => {
+                attempt += 1;
+                // A probe that ran out of time is the retry an operator needs
+                // to find afterwards: it means a starved box. A socket that is
+                // not listening yet is ordinary start-up and stays quiet.
+                if error.downcast_ref::<ReadinessTimedOut>().is_some() {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    note(&format!(
+                        "{unit} readiness probe timed out, retrying (attempt {attempt}, {:.1} s left)",
+                        left.as_secs_f64()
+                    ));
                 }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
     }
@@ -1094,6 +1158,21 @@ impl std::error::Error for ReadinessSocketStarting {
         Some(&self.0)
     }
 }
+
+/// A readiness probe that ran out of its own time budget. On a CPU-starved
+/// host the probe itself (sudo, the helper's exec, systemctl, the socket round
+/// trip) can outlast that budget while the service is fine, so this is pending
+/// (`readiness_pending`), not a failure.
+#[derive(Debug)]
+struct ReadinessTimedOut;
+
+impl std::fmt::Display for ReadinessTimedOut {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("readiness probe timed out")
+    }
+}
+
+impl std::error::Error for ReadinessTimedOut {}
 
 fn readiness_connect_error(error: std::io::Error) -> anyhow::Error {
     if matches!(
@@ -1142,11 +1221,18 @@ fn service_ready(unit: &str) -> Result<()> {
         &mut command,
         std::time::Instant::now() + std::time::Duration::from_secs(4),
     )?;
-    match output.as_slice() {
+    readiness_reply(service, &output)
+}
+
+/// The caller's reading of the privileged helper's token (`readiness_token`).
+/// The helper is this same binary (`sentinel-self`), so both read one table.
+fn readiness_reply(service: ReadinessService, output: &[u8]) -> Result<()> {
+    match output {
         b"ready\n" => Ok(()),
         b"starting\n" => {
             Err(ReadinessSocketStarting(std::io::Error::from(std::io::ErrorKind::NotFound)).into())
         }
+        b"timeout\n" => Err(ReadinessTimedOut.into()),
         b"failed\n" => anyhow::bail!("{} readiness probe failed", service.unit()),
         _ => anyhow::bail!("invalid privileged readiness response"),
     }
@@ -1164,15 +1250,18 @@ pub(crate) fn dataplane_ready() -> Result<()> {
 pub(crate) fn service_readiness(unit: &str) -> Result<()> {
     let service = ReadinessService::from_unit(unit)?;
     anyhow::ensure!(system::is_root(), "service readiness helper requires root");
-    println!(
-        "{}",
-        match service_ready_root(service) {
-            Ok(()) => "ready",
-            Err(error) if readiness_socket_starting(&error) => "starting",
-            Err(_) => "failed",
-        }
-    );
+    println!("{}", readiness_token(&service_ready_root(service)));
     Ok(())
+}
+
+/// The token the privileged helper prints for one root probe.
+fn readiness_token(result: &Result<()>) -> &'static str {
+    match result {
+        Ok(()) => "ready",
+        Err(error) if readiness_socket_starting(error) => "starting",
+        Err(error) if error.downcast_ref::<ReadinessTimedOut>().is_some() => "timeout",
+        Err(_) => "failed",
+    }
 }
 
 fn service_ready_root(service: ReadinessService) -> Result<()> {
@@ -1252,10 +1341,9 @@ fn readiness_process(
         let mut output = Vec::new();
         let mut eof = false;
         loop {
-            anyhow::ensure!(
-                std::time::Instant::now() < deadline,
-                "readiness probe timed out"
-            );
+            if std::time::Instant::now() >= deadline {
+                return Err(ReadinessTimedOut.into());
+            }
             let mut bytes = [0u8; 4096];
             match stdout.read(&mut bytes) {
                 Ok(0) => eof = true,
@@ -1308,7 +1396,9 @@ fn readiness_wait_fd(
 ) -> Result<()> {
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        anyhow::ensure!(!remaining.is_zero(), "readiness probe timed out");
+        if remaining.is_zero() {
+            return Err(ReadinessTimedOut.into());
+        }
         let mut poll = libc::pollfd {
             fd,
             events,
@@ -1439,10 +1529,20 @@ fn readiness_query(path: &Path, request: &str, deadline: std::time::Instant) -> 
 }
 
 fn readiness_socket_starting(error: &anyhow::Error) -> bool {
-    // Only an absent/not-yet-listening startup socket is pending. An actual
-    // Failed reply, a stalled query, an inactive unit or a malformed response
-    // is a failure, never polled until it happens to look healthy.
+    // An absent/not-yet-listening startup socket. An actual Failed reply, an
+    // inactive unit or a malformed response is a failure, never polled until
+    // it happens to look healthy.
     error.downcast_ref::<ReadinessSocketStarting>().is_some()
+}
+
+/// Whether a failed probe only means "not ready yet", worth asking again
+/// within the readiness window: the startup socket is not listening yet, or
+/// the probe ran out of its own time budget. A starved host can stretch sudo,
+/// the helper's exec and systemctl past that budget while the service is
+/// fine. A service that never answers in time still fails, once the window
+/// has passed.
+fn readiness_pending(error: &anyhow::Error) -> bool {
+    readiness_socket_starting(error) || error.downcast_ref::<ReadinessTimedOut>().is_some()
 }
 
 /// Match the boot-readiness gate's central routing-task response, not merely
@@ -1826,6 +1926,69 @@ fn mixed_or_rolled_message(
 /// to the honest MIXED-STATE report (see [`unwind_err_mixed`]). This is the case
 /// for the revert paths themselves (`confirm`/archive rollback): reconciling a
 /// failed revert back to the config it is trying to leave would defeat it.
+/// Fetch the feed groups and resolve the domain groups `appliance` names, so
+/// the apply that follows folds in fresh answers.
+///
+/// Call it **before** taking the configuration lock: it waits on other
+/// people's web and name servers, and everything that needs the lock would
+/// wait with it (audit 2026-11-27 §5.5). The apply itself only reads what this
+/// recorded; with the lock already held this does nothing but say so.
+pub(crate) fn refresh_groups(appliance: &crate::config::Appliance) {
+    crate::domain::refresh(&appliance.firewall.group.domain);
+    crate::feed::refresh(&appliance.firewall.group.feed);
+}
+
+/// [`refresh_groups`] for a document that has not been parsed into a
+/// configuration yet — a request body, still unvalidated and possibly still
+/// carrying redaction markers. Only the group lists are read; anything else,
+/// or a body that does not parse at all, fetches nothing.
+pub(crate) fn refresh_groups_in(document: &serde_json::Value) {
+    #[derive(serde::Deserialize, Default)]
+    struct Lists {
+        #[serde(default)]
+        domain: std::collections::BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        feed: std::collections::BTreeMap<String, Vec<String>>,
+    }
+    let Some(group) = document.get("firewall").and_then(|f| f.get("group")) else {
+        return;
+    };
+    let Ok(lists) = serde_json::from_value::<Lists>(group.clone()) else {
+        return;
+    };
+    crate::domain::refresh(&lists.domain);
+    crate::feed::refresh(&lists.feed);
+}
+
+/// Groups an apply under the lock had no answer on record for (a document
+/// that arrived through a door that did not fetch first: config-sync, HA
+/// pairing, fleet, an archived revision). The firewall refresh unit fetches
+/// outside the lock and re-applies; enqueued, never waited for, because the
+/// caller still holds the lock that unit will take.
+fn schedule_group_refresh(appliance: &crate::config::Appliance, act: &Apply) {
+    if !act.enabled {
+        return;
+    }
+    let missing: Vec<String> = crate::feed::unfetched(appliance)
+        .into_iter()
+        .chain(crate::domain::unresolved(appliance))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    eprintln!(
+        "note: {} has no answer on record yet; fetching it outside the configuration lock \
+         and re-applying the firewall",
+        missing.join(", ")
+    );
+    if let Err(e) = system::service_start_nowait("sentinel-fwsched.service") {
+        eprintln!(
+            "warning: could not schedule the group refresh ({e:#}); \
+             run `sentinel refresh-firewall` to fetch them"
+        );
+    }
+}
+
 pub(crate) fn apply_live(
     appliance: &crate::config::Appliance,
     act: &Apply,
@@ -1865,8 +2028,10 @@ fn apply_live_as(
 
     // ---- Phase 1: prepare (fallible, NO live side effects) ----
     // Domain groups become address groups here: the compiler matches addresses and
-    // knows nothing about names. Resolution never fails the commit — a name that
-    // will not resolve falls back to its cached answer.
+    // knows nothing about names. Only answers on record are read: the lookups
+    // and downloads ran before the lock (`refresh_groups`), and one missing
+    // here is fetched after it (`schedule_group_refresh`).
+    schedule_group_refresh(appliance, act);
     let appliance = &crate::identity::with_resolved(&crate::feed::with_fetched(
         &crate::domain::with_resolved(appliance),
     ));
@@ -7140,11 +7305,172 @@ mod tests {
             );
             match mode {
                 "ready" => assert_eq!(result.unwrap(), "Ready\n"),
-                "stall" => assert!(result.unwrap_err().to_string().contains("timed out")),
+                "stall" => {
+                    let error = result.unwrap_err();
+                    assert!(error.to_string().contains("timed out"), "{error:#}");
+                    assert!(readiness_pending(&error), "{error:#}");
+                }
                 _ => assert!(result.unwrap_err().to_string().contains("output limit")),
             }
             server.join().unwrap();
         }
+    }
+
+    /// On a CPU-starved host the probe itself can outlast its budget while the
+    /// service is fine: a timed-out probe is pending, through any context. A
+    /// unit that is not active, a reply that is not Ready, or a timeout from
+    /// anything but the probe's own deadline is a failure.
+    #[test]
+    fn service_recovery_a_timed_out_probe_is_pending_and_a_real_failure_is_not() {
+        let mut stalled = std::process::Command::new("sh");
+        stalled.args(["-c", "sleep 30 & wait"]);
+        let timed_out = readiness_process(
+            &mut stalled,
+            std::time::Instant::now() + std::time::Duration::from_millis(50),
+        )
+        .context("checking service active state")
+        .unwrap_err();
+        assert!(readiness_pending(&timed_out), "{timed_out:#}");
+        assert!(
+            format!("{timed_out:#}").contains("readiness probe timed out"),
+            "{timed_out:#}"
+        );
+        // `systemctl is-active --quiet` exits 3 for an inactive or failed unit.
+        let mut inactive = std::process::Command::new("sh");
+        inactive.args(["-c", "exit 3"]);
+        let failed = readiness_process(
+            &mut inactive,
+            std::time::Instant::now() + std::time::Duration::from_secs(3),
+        )
+        .context("checking service active state")
+        .unwrap_err();
+        assert!(!readiness_pending(&failed), "{failed:#}");
+        for error in [
+            anyhow!("dataplane configuration is not Ready"),
+            anyhow!("routing control response is not ready"),
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+        ] {
+            assert!(!readiness_pending(&error), "{error:#}");
+        }
+    }
+
+    /// The sudo path carries each root verdict through one token, and a probe
+    /// that timed out inside the privileged helper stays retryable.
+    #[test]
+    fn service_recovery_helper_tokens_keep_a_timed_out_probe_retryable() {
+        let service = ReadinessService::Dataplane;
+        let starting = readiness_connect_error(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let timed_out =
+            anyhow::Error::from(ReadinessTimedOut).context("checking service active state");
+        let cases = [
+            (Ok(()), "ready", None),
+            (Err(starting), "starting", Some(true)),
+            (Err(timed_out), "timeout", Some(true)),
+            (
+                Err(anyhow!("dataplane configuration is not Ready")),
+                "failed",
+                Some(false),
+            ),
+        ];
+        for (result, token, pending) in cases {
+            assert_eq!(readiness_token(&result), token);
+            let reply = readiness_reply(service, format!("{token}\n").as_bytes());
+            match pending {
+                None => reply.unwrap(),
+                Some(pending) => {
+                    let error = reply.unwrap_err();
+                    assert_eq!(readiness_pending(&error), pending, "{token}: {error:#}");
+                }
+            }
+        }
+        let malformed = readiness_reply(service, b"Ready\n").unwrap_err();
+        assert!(!readiness_pending(&malformed), "{malformed:#}");
+    }
+
+    /// A commit's readiness wait asks again after a timed-out probe and notes
+    /// each such retry, fails at once on a real failure, and still fails closed
+    /// once its window has passed.
+    #[test]
+    fn service_recovery_wait_retries_a_timed_out_probe_and_still_fails_closed() {
+        let mut answers = vec![
+            Err(anyhow::Error::from(ReadinessTimedOut).context("checking service active state")),
+            Err(anyhow::Error::from(ReadinessTimedOut)),
+            Err(readiness_connect_error(std::io::Error::from(
+                std::io::ErrorKind::ConnectionRefused,
+            ))),
+            Ok(()),
+        ]
+        .into_iter();
+        let mut asked = 0;
+        let mut notes = Vec::new();
+        wait_until_ready(
+            "velstra.service",
+            || {
+                asked += 1;
+                answers.next().unwrap()
+            },
+            std::time::Duration::from_secs(5),
+            |line| notes.push(line.to_string()),
+        )
+        .unwrap();
+        assert_eq!(asked, 4);
+        // One line per retry after a timeout. A socket that is not listening
+        // yet is ordinary start-up, retried without a line.
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        for (line, attempt) in notes.iter().zip([2, 3]) {
+            let prefix =
+                format!("velstra.service readiness probe timed out, retrying (attempt {attempt}, ");
+            assert!(
+                line.starts_with(&prefix) && line.ends_with(" s left)"),
+                "{line}"
+            );
+        }
+
+        let mut asked = 0;
+        let mut notes = Vec::new();
+        let error = wait_until_ready(
+            "velstra.service",
+            || {
+                asked += 1;
+                Err(anyhow!("dataplane configuration is not Ready"))
+            },
+            std::time::Duration::from_secs(5),
+            |line| notes.push(line.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(asked, 1, "a real failure must not be retried: {error:#}");
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let window = std::time::Duration::from_millis(200);
+        let start = std::time::Instant::now();
+        let mut asked = 0;
+        let mut notes = Vec::new();
+        let error = wait_until_ready(
+            "wren.service",
+            || {
+                asked += 1;
+                Err(anyhow::Error::from(ReadinessTimedOut))
+            },
+            window,
+            |line| notes.push(line.to_string()),
+        )
+        .unwrap_err();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= window && elapsed < std::time::Duration::from_secs(2),
+            "{elapsed:?}"
+        );
+        assert!(asked > 1, "asked {asked} times");
+        assert!(
+            format!("{error:#}").contains("readiness probe timed out"),
+            "{error:#}"
+        );
+        // Every retry is noted; the last probe, after the window, is the error.
+        assert_eq!(notes.len(), asked - 1, "{notes:?}");
+        assert!(
+            notes.iter().all(|line| line.starts_with("wren.service ")),
+            "{notes:?}"
+        );
     }
 
     #[test]
