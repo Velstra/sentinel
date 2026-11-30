@@ -168,13 +168,26 @@ def ha_retry_at_or_after(sends, point):
     return when
 
 
-# The server's data answer to a retransmitted request. It may trail the
-# server's own ACK by ~0.1 s on a SYN-proxied connection: captured on the new
-# owner, the retransmission left towards the server in the same millisecond,
-# the server ACKed it 3 ms later and sent its data 94 ms after that; i5b
-# measured up to 101 ms, only on SYN-proxied runs. 101 ms plus a stated 50 ms
-# margin. Only the secondary assertion uses it.
-HA_SERVER_ANSWER_MAX = 0.15
+# The server's data answer to a retransmitted request: how long after the
+# retransmission the design allows (ha_retry_at_or_after(s + P_max)) the
+# client's stream sees its reply. It does not depend on the lease: it is what
+# happens after the new owner forwards. Only the secondary assertion uses it.
+#
+# Idle builders: a SYN-proxied server ACKs at once and sends its data up to
+# 101 ms later (i5b); otherwise the answer comes with the retransmission.
+# Under parallel load (2026-11-30, two failover checks side by side on one
+# 16-vCPU builder, load average 4.9-10.7; ha-witness-failover and
+# ha-masquerade-failover, 6 rounds each, plus integ101's failing edb8b69 run):
+# the allowance each takeover needed (resume minus that retransmission) for
+# the vm-pause class, whose answering retransmission is the one the design
+# allows, n=25: min 0.006 s, median 0.010 s, max 0.273 s. Three of the 25
+# (12%) were answered about one RTO (0.22-0.27 s) late. The other classes
+# were answered by an earlier retransmission (every one inside the limit).
+# The loaded maximum plus the stated 50 ms margin. It is the same at 250/80
+# and 1000/250: it is independent of the lease.
+HA_SERVER_ANSWER_LOADED_MAX = 0.273
+HA_SERVER_ANSWER_MARGIN = 0.05
+HA_SERVER_ANSWER_MAX = HA_SERVER_ANSWER_LOADED_MAX + HA_SERVER_ANSWER_MARGIN
 
 
 def ha_judge_takeover(s, sends, owner_frame, resumed, p_max, rtt=HA_SERVER_ANSWER_MAX):
@@ -232,6 +245,13 @@ HA_STREAM_PROGRESS = 3
 # Steady replies after the last silence before the outage is judged over: a
 # fault takes up to HA_FAULT_COMMAND_MAX plus one lease to bite.
 HA_STREAM_SETTLE = HA_FAULT_COMMAND_MAX + HA_LEASE
+# A witness outage (stopped, restarted) removes authority from both members
+# until the restarted witness's quarantine (one lease plus the margin) ends and
+# it grants again; the stream then resumes on its next retransmission. Measured
+# with the 1000 ms lease under load (n=12): 4.41-4.70 s after the stop. The
+# stream's own socket timeout must outlast it, or the client gives up first
+# (a 4 s timeout did, at load 10.5).
+HA_WITNESS_OUTAGE_MAX = 10.0
 
 
 def ha_resume(times, anchor, outage=True, gap=HA_STREAM_GAP, progress=HA_STREAM_PROGRESS,
