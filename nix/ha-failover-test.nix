@@ -234,8 +234,11 @@ let
   '';
   stream = pkgs.writeText "ha-stream.py" ''
     import socket, time, json
-    # Through WireGuard the timeout must outlast one handshake retry (5 s).
-    connection = socket.create_connection(("10.1.0.10",8443),timeout=${if wireguard then "8" else "4"})
+    # The timeout must outlast every outage the check allows: the witness
+    # outage (HA_WITNESS_OUTAGE_MAX, about 4.7 s measured with the 1000 ms
+    # lease) and, through WireGuard, one handshake retry (5 s). A client that
+    # gives up first fails the check for the stream's sake, not the product's.
+    connection = socket.create_connection(("10.1.0.10",8443),timeout=12)
     connection.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
     reader = connection.makefile("rb")
     count = 0; maximum_gap = 0; last = time.monotonic()
@@ -735,7 +738,7 @@ in pkgs.testers.runNixOSTest {
     # neither, and (with the WireGuard handover) overran the stream's timeout.
     # The outage ends with whichever member the restarted witness grants
     # first after its quarantine.
-    wait_forwarding("witness outage (by design)",witness_lost,10.0)
+    wait_forwarding("witness outage (by design)",witness_lost,ha_bound.HA_WITNESS_OUTAGE_MAX)
     # If that was the backup, the master takes the pair back only after the
     # backup's preemption hold: a handover of its own, with its own bound.
     master.wait_until_succeeds(owner_now(master),timeout=int(preempt_hold)+10)
