@@ -2074,6 +2074,9 @@
           publicationFailure = true;
         };
         ota-mutation = import ./nix/ota-mutation-test.nix { inherit pkgs self; };
+        # The API job lookup for a job created outside the API (1.0.2): never a
+        # 404 for it, and an id that never existed still ends in 404.
+        update-job-observation = import ./nix/update-job-observation-test.nix { inherit pkgs self; };
         ota-confirmation = import ./nix/ota-confirmation-test.nix { inherit pkgs self; };
         ota-journal = import ./nix/ota-journal-test.nix { inherit pkgs self; };
         react-ui = sentinelFrontend;
