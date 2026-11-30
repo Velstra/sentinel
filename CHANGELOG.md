@@ -13,6 +13,11 @@ See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do be
   member honours the shorter of the two leases), or keep the old behaviour with
   explicit `lease-ms 250` / `io-timeout-ms 80`. Explicit values are unchanged;
   two-node mode keeps 250/80.
+  Witness mode: after the witness returns from an outage, the members take
+  ownership up to 0.75 s later than in 1.0.0 (the witness waits out the
+  longer 1000 ms lease before its first grant); during a witness outage they
+  keep forwarding 0.75 s longer. A witness outage over a second costs the
+  same as before.
 - **Known limit, two-node HA:** a member whose peer is down still drops and
   re-takes its VIPs on an agent or routing-daemon stall over about 170 ms (its
   lease cannot grow inside the two-node timing budget). Use witness mode for HA

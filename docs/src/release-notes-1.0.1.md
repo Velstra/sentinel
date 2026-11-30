@@ -287,6 +287,12 @@ longer. Explicit `lease-ms` and `io-timeout-ms` values are kept;
 keeps 250/80 (see [Known limitations](#known-limitations);
 [HA handbook](handbook/ha.md)).
 
+Witness mode: after the witness returns from an outage, the members take
+ownership up to 0.75 s later than in 1.0.0 (the witness waits out the longer
+1000 ms lease before its first grant); during a witness outage they keep
+forwarding 0.75 s longer. A witness outage over a second costs the same as
+before.
+
 ## Routing: a warning before wren restarts
 
 Wren applies static-route changes on a reload. Any other routing change
