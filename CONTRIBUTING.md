@@ -4,6 +4,13 @@ Open a pull request with a focused change, reproduction and regression test.
 Run `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`
 and `cargo test --workspace --locked` before requesting review.
 
+## Branches
+
+Open pull requests against `main`. A fix for the current release line goes
+to `release/X.Y` instead and reaches `main` by a forward merge; see
+[docs/branches.md](docs/branches.md). Pull requests from velstra[bot]
+([docs/bot.md](docs/bot.md)) are reviewed like any other.
+
 ## Contributor License Agreement
 
 The repository is licensed under `LICENSE` (AGPL-3.0-or-later). Before a pull
