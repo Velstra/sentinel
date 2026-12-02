@@ -33,16 +33,31 @@ class KeyTests(unittest.TestCase):
             self.assertIsNone(cache.trusted_key(Path(temp) / "ci-cache.pub"))
             (Path(temp) / "ci-cache.pub").write_text(PUBLIC + "\n")
             self.assertEqual(cache.trusted_key(Path(temp) / "ci-cache.pub"), PUBLIC)
-        self.assertEqual(cache.key_outputs(None, lambda: self.fail("no evaluation when off")), "key=\n")
+        self.assertEqual(cache.key_outputs(None, lambda: self.fail("no evaluation when off"), WRITER),
+                         "key=\nwriter=true\n")
         self.assertEqual(cache.PUBLIC_KEY_FILE, ROOT / "nix/ci-cache.pub")
 
     def test_the_key_names_the_derivation_and_the_signing_key(self):
-        out = cache.key_outputs(PUBLIC, lambda: DRV + "\n")
-        self.assertRegex(out, r"^key=sentinel-ci-nix-lzdhx5h7dskb1sb380y0m8z33lmxiihw-[0-9a-f]{12}\n$")
+        out = cache.key_outputs(PUBLIC, lambda: DRV + "\n", {})
+        self.assertRegex(out, r"^key=sentinel-ci-nix-lzdhx5h7dskb1sb380y0m8z33lmxiihw-[0-9a-f]{12}\nwriter=false\n$")
+        key = out.split("\n")[0][4:]
         # Another signing key never meets the entries of this one.
         other = "sentinel-ci-2:" + PUBLIC.split(":", 1)[1]
-        self.assertNotEqual(cache.cache_key(DRV, other), out[4:-1])
-        self.assertNotEqual(cache.cache_key(DRV.replace("lzdh", "lzdi"), PUBLIC), out[4:-1])
+        self.assertNotEqual(cache.cache_key(DRV, other), key)
+        self.assertNotEqual(cache.cache_key(DRV.replace("lzdh", "lzdi"), PUBLIC), key)
+
+    def test_only_pushes_and_dispatches_of_main_and_maintenance_branches_write(self):
+        for ref, event in (("refs/heads/main", "push"), ("refs/heads/main", "schedule"),
+                           ("refs/heads/release/1.0", "workflow_dispatch"), ("refs/heads/release/12.3", "push")):
+            with self.subTest(ref=ref, event=event):
+                self.assertTrue(cache.writer({"GITHUB_REF": ref, "GITHUB_EVENT_NAME": event}))
+        for ref, event in (("refs/heads/main", "pull_request"), ("refs/heads/release/1.0", "pull_request"),
+                           ("refs/heads/release/1.0/x", "push"), ("refs/heads/release/01.0", "push"),
+                           ("refs/heads/release/1", "push"), ("refs/heads/release/*", "push"),
+                           ("refs/heads/mainline", "push"), ("refs/tags/v1.0.2", "push"),
+                           ("refs/pull/7/merge", "pull_request"), ("", "push")):
+            with self.subTest(ref=ref, event=event):
+                self.assertFalse(cache.writer({"GITHUB_REF": ref, "GITHUB_EVENT_NAME": event}))
 
     def test_anything_but_a_public_key_and_a_derivation_fails(self):
         for value in ("sentinel-ci-1", "sentinel-ci-1:short=", PUBLIC + "\nfallback = false", "a b:" + PUBLIC[14:],

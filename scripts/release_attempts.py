@@ -20,12 +20,15 @@ FIRST_ATTEMPT_ONLY = ("plan",)
 DOWNSTREAM = ("sign", "package", "seal", "publish")
 # Jobs that must be green before any downstream job may act on their output.
 UPSTREAM = ("plan", "build")
-# The CI cache job (1.0.2): green too, in every run that has it. Every step of
-# it continues on error, so it does not fail for a build that failed (the jobs
-# after it then build themselves). Only a lost runner or a refused ci-cache
-# environment fails it; the jobs that need it were then skipped, and a skipped
-# job may not run again (judge): that takes a new run.
+# The CI cache jobs (1.0.2): cache green, cache-build green or skipped (no
+# build needed, or not a run that may write), in every run that has them.
+# Every step of both continues on error, so neither fails for a build that
+# failed, and the jobs that use them run whatever became of them. Only a lost
+# runner or a refused ci-cache environment fails one; "Re-run failed jobs"
+# would then run its dependents again too, which the policy refuses (judge):
+# that takes a new run.
 CACHE = "cache"
+CACHE_BUILD = "cache-build"
 REGRESSION = re.compile(r"regressions \(([a-zA-Z0-9_-]+)\)")
 # What may run again. A timeout is a failure of the job; a cancelled job was
 # stopped on purpose and is a reason to start a new run, except when GitHub
@@ -151,7 +154,7 @@ def listing_of(jobs, number):
 
 
 def known(name):
-    return (name in FIRST_ATTEMPT_ONLY or name in UPSTREAM or name == CACHE or name in DOWNSTREAM
+    return (name in FIRST_ATTEMPT_ONLY or name in UPSTREAM or name in (CACHE, CACHE_BUILD) or name in DOWNSTREAM
             or REGRESSION.fullmatch(name))
 
 
@@ -248,6 +251,8 @@ def require_green(history):
     and so does any entry that is still running."""
     upstream = UPSTREAM + ((CACHE,) if CACHE in history["latest"] else ())
     failing = [name for name in upstream if history["latest"][name]["conclusion"] != "success"]
+    if CACHE_BUILD in history["latest"] and history["latest"][CACHE_BUILD]["conclusion"] not in ("success", "skipped"):
+        failing.append(CACHE_BUILD)
     failing += sorted(REGRESSION.fullmatch(name).group(1) for name, state in history["latest"].items()
                       if REGRESSION.fullmatch(name) and state["conclusion"] != "success")
     if failing:

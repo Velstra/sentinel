@@ -826,6 +826,11 @@ class ReRunPolicyTests(unittest.TestCase):
         history = attempts.review([failed, again(failed, 2, [("cache", "success")])])
         attempts.require_green(history)
         self.assertEqual(history["reruns"]["cache"]["attempts"], [2])
+        # cache-build is skipped whenever no build is needed or the run may not write.
+        for conclusion in ("success", "skipped"):
+            attempts.require_green(attempts.review([first + [job("cache-build", conclusion)]]))
+        with self.assertRaisesRegex(ValueError, "cache-build"):
+            attempts.require_green(attempts.review([first + [job("cache-build", "failure")]]))
 
     def test_a_failed_build_may_be_built_again(self):
         first = first_attempt(failed=(), overrides={"build": {"conclusion": "failure"}})

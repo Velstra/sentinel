@@ -20,7 +20,8 @@ have written is refused path by path. The public key is the file
 nix/ci-cache.pub; without it the cache is off.
 
 Commands:
-  key     the cache key, as a GITHUB_OUTPUT line; empty when the cache is off
+  key     the cache key (empty when the cache is off) and whether this run
+          may write the cache, as GITHUB_OUTPUT lines
   verify  every path of the restored --dir carries a valid CI signature
   export  sign the built set's uncached paths and leave them in --dir
   use     the GITHUB_ENV lines that make Nix substitute from --dir
@@ -89,9 +90,17 @@ def cache_key(drv_path, key):
     return f"sentinel-ci-nix-{match.group(1)}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
 
 
-def key_outputs(key, evaluate):
-    """The GITHUB_OUTPUT line key=, empty when the cache is off."""
-    return "key=\n" if key is None else f"key={cache_key(evaluate(), key)}\n"
+def writer(environ):
+    """This run may build, sign and save the cache: a push, schedule or
+    dispatch of main or release/MAJOR.MINOR, never a pull request."""
+    return (environ.get("GITHUB_EVENT_NAME") != "pull_request"
+            and bool(WRITER_REF.fullmatch(environ.get("GITHUB_REF", ""))))
+
+
+def key_outputs(key, evaluate, environ):
+    """GITHUB_OUTPUT lines: key= (empty when the cache is off) and writer=."""
+    return (("key=\n" if key is None else f"key={cache_key(evaluate(), key)}\n")
+            + f"writer={'true' if writer(environ) else 'false'}\n")
 
 
 def closure(*outputs):
@@ -169,8 +178,7 @@ def export(directory, environ, check=publicly_cached, attr=ATTR, key_file=None):
     must match the committed public key; anything else exports nothing."""
     expected = trusted_key(key_file)
     secret = environ.get("NIX_CI_CACHE_SIGNING_KEY", "").strip()
-    if (environ.get("GITHUB_EVENT_NAME") == "pull_request" or not WRITER_REF.fullmatch(environ.get("GITHUB_REF", ""))
-            or expected is None or not secret):
+    if not writer(environ) or expected is None or not secret:
         raise ValueError("no signing key in this job: the CI cache is only written from main or release/*")
     if Path(directory).exists():
         raise ValueError(f"{directory} exists; export into a new directory")
@@ -214,7 +222,7 @@ def main():
     args = parser.parse_args()
     if args.command == "key":
         sys.stdout.write(key_outputs(trusted_key(args.key_file),
-                                     lambda: nix("eval", "--raw", f"{args.attr}.drvPath")))
+                                     lambda: nix("eval", "--raw", f"{args.attr}.drvPath"), os.environ))
     elif args.command == "verify":
         verify(args.dir, trusted_key(args.key_file))
     elif args.command == "export":
