@@ -76,7 +76,7 @@ jobs:
           HIT: ${{ steps.restore.outputs.cache-hit }}
           VERIFIED: ${{ steps.verify.outcome }}
         run: |
-          key= build=false save_key=
+          key='' build=false save_key=''
           if [ "$VERIFIED" = success ]; then
             key=$KEY
           elif [ -n "$KEY" ] && [ "$WRITER" = true ]; then
