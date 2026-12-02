@@ -66,6 +66,7 @@ jobs:
           python3 -B -m unittest discover -s tests -p 'test_bot_changelog.py'
           cargo release version "$VERSION" --execute --no-confirm
           python3 -B scripts/bot_changelog.py "$VERSION" --release-notes Sentinel
+          python3 -B scripts/readme_release.py "$VERSION"
           cargo metadata --locked --format-version 1 >/dev/null
       - name: Write the proposal
         env:
@@ -83,6 +84,7 @@ jobs:
           - \`Cargo.toml\`, \`Cargo.lock\`: version $VERSION (cargo-release \`version\` step only).
           - \`CHANGELOG.md\`: the $VERSION section. Fill in the empty headings or delete them.
           - \`docs/src/release-notes-$VERSION.md\`: a skeleton; replace every comment.
+          - \`README.md\`: the release status names $VERSION (stable releases only).
 
           Before merging: the changelog and release notes are complete, and CI is green.
           Merge with a merge commit.
@@ -116,5 +118,6 @@ jobs:
         Cargo\.toml
         Cargo\.lock
         CHANGELOG\.md
+        README\.md
         docs/src/SUMMARY\.md
         docs/src/release-notes-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?\.md

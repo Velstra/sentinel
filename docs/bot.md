@@ -9,7 +9,7 @@ do not). A maintainer reviews and merges every one of them.
 
 | Workflow | When | Pull request |
 | --- | --- | --- |
-| `bot-release-pr.yml` | dispatched with a version | `chore(release): X.Y.Z` on `main` (X.Y.0) or `release/X.Y` (X.Y.Z): `Cargo.toml`/`Cargo.lock` version, the `CHANGELOG.md` section, and the `docs/src/release-notes-X.Y.Z.md` skeleton linked from the book |
+| `bot-release-pr.yml` | dispatched with a version | `chore(release): X.Y.Z` on `main` (X.Y.0) or `release/X.Y` (X.Y.Z): `Cargo.toml`/`Cargo.lock` version, the `CHANGELOG.md` section, the `docs/src/release-notes-X.Y.Z.md` skeleton linked from the book, and the README's release status (stable releases) |
 | `bot-pins.yml` | daily | `main` only: moves the `fabric` and `wren` pins to their `main`, re-locks them, and measures `ebpfHash` when fabric moved |
 | `bot-nixpkgs.yml` | weekly | `main` and the newest `release/X.Y`: `nix flake update nixpkgs` and nothing else; the release gate refuses a nixpkgs pin older than 21 days |
 | `bot-forward-merge.yml` | daily | `release/X.Y` into `main` when the maintenance branch has commits that `main` lacks ([branches](branches.md)) |
