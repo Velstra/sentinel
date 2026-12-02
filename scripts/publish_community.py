@@ -22,7 +22,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from check_release_environment import approvals_statement  # noqa: E402
 from community_release import (BUILD_STAGES, HOSTED_LABEL, STALL_SECONDS, build_stalls, digest,  # noqa: E402
-                               regression_runner, rerun_attempts, source, verify_bundle, version)
+                               dispatch_branch, regression_runner, require_series, rerun_attempts, source,
+                               verify_bundle, version)
 import release_attempts  # noqa: E402
 
 
@@ -178,22 +179,24 @@ def read_back(release, repository, scratch, run=None, sleep=time.sleep):
 
 def publish(directory):
     if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-            or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("RELEASE_PUBLISH_REQUESTED") != "true"
             or os.environ.get("GITHUB_RUN_ATTEMPT") not in
             {str(n) for n in range(1, release_attempts.MAX_ATTEMPT + 1)}):
-        raise ValueError("publication requires an explicitly requested main dispatch, "
+        raise ValueError("publication requires an explicitly requested dispatch, "
                          f"in its first attempt or one of its re-runs (attempts 1 to {release_attempts.MAX_ATTEMPT})")
+    # main, or the release/MAJOR.MINOR branch of the release's own series.
+    branch = dispatch_branch(os.environ.get("GITHUB_REF"))
     verify_bundle(directory)
     release = version(os.environ["RELEASE_VERSION"])
+    require_series(branch, release)
     sha = source()
     repository = os.environ["GITHUB_REPOSITORY"]
     if repository != "Velstra/sentinel":
         raise ValueError("publication is restricted to Velstra/sentinel")
     root = f"repos/{repository}"
-    comparison = api(root + f"/compare/{sha}...main")
+    comparison = api(root + f"/compare/{sha}...{quote(branch, safe='/')}")
     if comparison.get("status") not in ("identical", "ahead"):
-        raise ValueError("qualified source is no longer on main")
+        raise ValueError(f"qualified source is no longer on {branch}")
     if api(root + "/releases/tags/" + quote(release, safe=""), missing=True) is not None:
         raise ValueError("release already exists; never overwrite or clobber its assets")
     tag = api(root + "/git/ref/tags/" + quote(release, safe=""), missing=True)

@@ -130,6 +130,29 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             protection.validate(environment, branches | {"total_count": 101})
 
+    def test_maintenance_branches_may_enter_by_exact_name_only(self):
+        environment = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}],
+                                            "prevent_self_review": True}], "can_admins_bypass": False,
+                       "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+        def policies(*entries):
+            return {"total_count": len(entries), "branch_policies": [{"type": k, "name": n} for k, n in entries]}
+
+        for accepted in (policies(("branch", "main"), ("branch", "release/1.0")),
+                         policies(("branch", "main"), ("tag", "v*"), ("branch", "release/1.0"),
+                                  ("branch", "release/1.1"))):
+            with self.subTest(policies=accepted):
+                protection.validate(environment, accepted)
+        for refused in (policies(("branch", "release/1.0")), policies(("branch", "main"), ("branch", "release/*")),
+                        policies(("branch", "main"), ("branch", "release/**")),
+                        policies(("branch", "main"), ("branch", "release/1.0.2")),
+                        policies(("branch", "main"), ("tag", "release/1.0")),
+                        policies(("branch", "main"), ("branch", "release/1.0"), ("branch", "release/1.0")),
+                        policies(("branch", "main"), ("branch", "releases/1.0")),
+                        policies(("branch", "main"), *[("branch", f"release/1.{n}") for n in range(8)])):
+            with self.subTest(policies=refused), self.assertRaises(ValueError):
+                protection.validate(environment, refused)
+
     def test_protection_api_refuses_truncated_or_paginated_history(self):
         self.assertEqual(protection.response_document('HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n[]'), [])
         for raw in ('[]', 'HTTP/2.0 200 OK\nLink: <next>; rel="next"\n\n[]'):
@@ -1127,6 +1150,60 @@ class ReRunPolicyTests(unittest.TestCase):
             protection.approval({"id": 1}, history, {"maintainer"}, single_operator=True, runs=1)
 
 
+class BranchTests(unittest.TestCase):
+    """A release comes from main or from the release/MAJOR.MINOR maintenance
+    branch of its own series; anything else fails closed."""
+
+    def test_main_and_maintenance_branches_may_dispatch(self):
+        self.assertEqual(release.dispatch_branch("refs/heads/main"), "main")
+        self.assertEqual(release.dispatch_branch("refs/heads/release/1.0"), "release/1.0")
+        self.assertEqual(release.dispatch_branch("refs/heads/release/12.34"), "release/12.34")
+        for ref in ("refs/heads/feature", "refs/heads/release/1", "refs/heads/release/1.0.2",
+                    "refs/heads/release/01.0", "refs/heads/release/1.0/x", "refs/heads/release/1.0\n",
+                    "refs/heads/release/*", "refs/heads/release/v1.0", "refs/tags/v1.0.2", "refs/heads/Main",
+                    "refs/pull/7/merge", "main", "release/1.0", "", None):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                release.dispatch_branch(ref)
+
+    def test_a_maintenance_branch_releases_its_own_series_only(self):
+        for version in ("v1.0.0", "v1.0.2", "v1.0.3-rc.1", "v1.0.10"):
+            with self.subTest(version=version):
+                self.assertEqual(release.require_series("release/1.0", version), "release/1.0")
+                self.assertEqual(release.require_series("main", version), "main")
+        for branch, version in (("release/1.0", "v1.1.0"), ("release/1.0", "v2.0.0"), ("release/1.1", "v1.0.2"),
+                                ("release/0.1", "v1.0.2"), ("release/1.0", "1.0.2"), ("release/1.0", "v1.0")):
+            with self.subTest(branch=branch, version=version), self.assertRaises(ValueError):
+                release.require_series(branch, version)
+
+    def test_the_source_must_be_on_the_dispatch_branch_or_for_a_tag_its_series(self):
+        self.assertEqual(release.source_branches("refs/heads/main", "v1.0.2"), ("main",))
+        self.assertEqual(release.source_branches("refs/heads/release/1.0", "v1.0.2"), ("release/1.0",))
+        self.assertEqual(release.source_branches("refs/tags/v1.0.2", "v1.0.2"), ("main", "release/1.0"))
+        for ref, version in (("refs/tags/v1.0.3", "v1.0.2"), ("refs/tags/x", "v1.0.2"),
+                             ("refs/heads/release/1.1", "v1.0.2"), ("refs/heads/feature", "v1.0.2")):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                release.source_branches(ref, version)
+
+    def test_ancestry_is_read_from_the_remote_tracking_branches(self):
+        from types import SimpleNamespace
+        asked = []
+
+        def merge_base(command, **kw):
+            asked.append(command[-1])
+            return SimpleNamespace(returncode=0 if command[-1] in on else 1)
+
+        with patch.object(release.subprocess, "run", side_effect=merge_base):
+            on = {"refs/remotes/origin/release/1.0"}
+            self.assertEqual(release.on_branch("refs/tags/v1.0.2", "v1.0.2", "a" * 40), "release/1.0")
+            self.assertEqual(asked, ["refs/remotes/origin/main", "refs/remotes/origin/release/1.0"])
+            on = {"refs/remotes/origin/main"}
+            with self.assertRaisesRegex(ValueError, "not on release/1.0"):
+                release.on_branch("refs/heads/release/1.0", "v1.0.2", "a" * 40)
+            on = set()
+            with self.assertRaisesRegex(ValueError, "not on main or release/1.0"):
+                release.on_branch("refs/tags/v1.0.2", "v1.0.2", "a" * 40)
+
+
 class RunnerTests(unittest.TestCase):
     """Only the regression jobs may run on self-hosted ephemeral runners;
     every job that builds, signs or publishes stays on GitHub's."""
@@ -1276,6 +1353,10 @@ class PublicationContracts(unittest.TestCase):
 
     def test_direct_publisher_rejects_unrequested_or_retry_runs_before_api(self):
         for key, value in (("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/feature"),
+                           ("GITHUB_REF", "refs/heads/release/x"), ("GITHUB_REF", "refs/heads/release/1.0/x"),
+                           ("GITHUB_REF", "refs/heads/release/01.0"), ("GITHUB_REF", "refs/heads/release/1"),
+                           ("GITHUB_REF", "refs/tags/" + VERSION), ("GITHUB_REF", "refs/heads/mainline"),
+                           ("GITHUB_REF", "refs/pull/1/merge"), ("GITHUB_REF", ""),
                            ("RELEASE_PUBLISH_REQUESTED", "false"), ("GITHUB_RUN_ATTEMPT", "4"),
                            ("GITHUB_RUN_ATTEMPT", "0")):
             with patch.dict(os.environ, {key: value}), patch.object(publisher, "api") as api, \
@@ -1291,6 +1372,24 @@ class PublicationContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no longer on main"):
                 publisher.publish(Path(temp))
             self.assertEqual(api.call_count, 1)
+
+    def test_a_maintenance_branch_publishes_its_own_series_only(self):
+        major, minor = release.series(VERSION)
+        own, other = f"release/{major}.{minor}", f"release/{major}.{int(minor) + 1}"
+        with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
+                patch.object(publisher, "source", return_value="a" * 40), \
+                patch.object(publisher, "api", return_value={"status": "behind"}) as api, \
+                patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel",
+                                        "GITHUB_REF": "refs/heads/" + own}):
+            # The source must still be on the dispatch branch, not on main.
+            with self.assertRaisesRegex(ValueError, f"no longer on {own}"):
+                publisher.publish(Path(temp))
+            self.assertEqual(api.call_args.args[0], f"repos/Velstra/sentinel/compare/{'a' * 40}...{own}")
+            api.reset_mock()
+            with patch.dict(os.environ, {"GITHUB_REF": "refs/heads/" + other}), \
+                    self.assertRaisesRegex(ValueError, f"{other} releases"):
+                publisher.publish(Path(temp))
+            api.assert_not_called()
 
     def test_existing_release_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \

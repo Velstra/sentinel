@@ -201,6 +201,27 @@ class ReleaseWorkflowTests(unittest.TestCase):
                         self.assertTrue("GH_TOKEN: ${{ github.token }}" in step
                                         or "GH_TOKEN: ${{ github.token }}" in job_env)
 
+    def test_a_release_is_dispatched_from_main_or_a_maintenance_branch(self):
+        plan = self.jobs["plan"]
+        self.assertNotIn("origin/main", plan)
+        self.assertIn('python3 scripts/community_release.py branch --ref "$GITHUB_REF" --version "$REQUESTED_VERSION"',
+                      plan)
+        # Before anything the run produces is trusted.
+        self.assertLess(plan.index("community_release.py branch"), plan.index("community_release.py checks"))
+        dispatched = ("github.event_name == 'workflow_dispatch'",
+                      "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))")
+        for name in ("sign", "publish"):
+            with self.subTest(job=name):
+                condition = re.search(r"(?m)^    if: (.*)$", self.jobs[name]).group(1)
+                for part in dispatched:
+                    self.assertIn(part, condition)
+
+    def test_public_ci_runs_on_the_maintenance_branches(self):
+        for name in ("ci-public.yml", "docs.yml"):
+            with self.subTest(workflow=name):
+                push = (ROOT / ".github/workflows" / name).read_text().split("\n  push:\n", 1)[1]
+                self.assertRegex(push, r"^(?:    #.*\n)*    branches: \[main, 'release/\*\*'\]\n")
+
     def test_the_re_run_policy_may_read_failure_annotations(self):
         text = WORKFLOW.read_text()
         top = text.split("\njobs:\n", 1)[0]

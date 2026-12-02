@@ -130,6 +130,62 @@ def version(value):
     return value
 
 
+# The branches a release may be dispatched, signed and published from: main,
+# and the maintenance branch of the release's own MAJOR.MINOR series
+# (release/1.0 publishes 1.0.z and nothing else).
+MAIN_BRANCH = "main"
+MAINTENANCE_BRANCH = re.compile(r"release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+def series(release):
+    """(MAJOR, MINOR) of a vMAJOR.MINOR.PATCH[-rc.N] version."""
+    match = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?",
+                         release if isinstance(release, str) else "")
+    if not match:
+        raise ValueError("expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N")
+    return match.groups()
+
+
+def dispatch_branch(ref):
+    """The branch of a dispatch (GITHUB_REF) that may release: main or a
+    release/MAJOR.MINOR maintenance branch. Anything else fails closed."""
+    branch = ref.removeprefix("refs/heads/") if isinstance(ref, str) and ref.startswith("refs/heads/") else None
+    if branch != MAIN_BRANCH and not MAINTENANCE_BRANCH.fullmatch(branch or ""):
+        raise ValueError(f"a release is dispatched from {MAIN_BRANCH} or a release/MAJOR.MINOR branch, "
+                         f"not {ref!r}")
+    return branch
+
+
+def require_series(branch, release):
+    """A maintenance branch releases only its own series; main any."""
+    match = MAINTENANCE_BRANCH.fullmatch(branch)
+    if match and match.groups() != series(release):
+        raise ValueError(f"{branch} releases {branch.removeprefix('release/')}.z only, not {release}")
+    return branch
+
+
+def source_branches(ref, release):
+    """The branches one of which must contain a run's source: the dispatch
+    branch; for a tag push of the release itself, main or the release's
+    maintenance branch."""
+    if isinstance(ref, str) and ref.startswith("refs/tags/"):
+        if ref != f"refs/tags/{release}":
+            raise ValueError(f"tag {ref!r} does not name the release {release}")
+        return (MAIN_BRANCH, "release/{}.{}".format(*series(release)))
+    return (require_series(dispatch_branch(ref), release),)
+
+
+def on_branch(ref, release, sha):
+    """The branch of `source_branches` whose history contains `sha` (the
+    remote-tracking refs of a full-history checkout); none fails."""
+    for branch in source_branches(ref, release):
+        status = subprocess.run(["git", "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{branch}"],
+                                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        if status == 0:
+            return branch
+    raise ValueError(f"{sha} is not on " + " or ".join(source_branches(ref, release)))
+
+
 def source():
     sha = run("git", "rev-parse", "HEAD", capture=True)
     if not re.fullmatch("[0-9a-f]{40}", sha):
@@ -688,18 +744,20 @@ HOSTED_ONLY = ("build", "sign", "package", "aggregate", "validate", "seal", "ver
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["build", "sign", "package", "checks", "aggregate", "validate", "seal",
-                                            "verify", "budget", "runner"])
+                                            "verify", "budget", "runner", "branch"])
     parser.add_argument("--version")
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--check")
     parser.add_argument("--runner")
+    parser.add_argument("--ref")
     args = parser.parse_args()
     # Only the regression checks may run on self-hosted runners.
     if args.command in HOSTED_ONLY:
         release_attempts.require_github_hosted()
     if args.command == "runner": sys.stdout.write(runner_outputs(args.runner))
+    elif args.command == "branch": print(on_branch(args.ref, version(args.version), source()))
     elif args.command == "build": build_image(args)
     elif args.command == "sign": sign_image(args)
     elif args.command == "package": package(args)

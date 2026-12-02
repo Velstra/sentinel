@@ -2,7 +2,8 @@ name: Public CI
 
 on:
   push:
-    branches: [main]
+    # release/MAJOR.MINOR: the maintenance branches a patch release is built from.
+    branches: [main, 'release/**']
   pull_request:
   workflow_dispatch:
   schedule:

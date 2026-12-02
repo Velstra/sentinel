@@ -16,11 +16,14 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import release_attempts  # noqa: E402
+from community_release import MAINTENANCE_BRANCH  # noqa: E402
 
 # Single-operator mode: the shortest wait_timer (minutes) an environment may
 # carry, so a run started with a stolen token cannot release before the owner
 # can reject it.
 SINGLE_OPERATOR_MIN_WAIT_MINUTES = 30
+# main, the v* tags and a few maintenance branches (release/MAJOR.MINOR).
+MAX_BRANCH_POLICIES = 8
 # A run of this workflow has at most a handful of runs per protected job.
 MAX_MATCHED_RUNS = 6
 # The one job each environment admits.
@@ -68,13 +71,21 @@ def validate(environment, branches, single_operator=False):
             raise ValueError("required reviewers and prevent-self-review must be enabled")
     entries = branches.get("branch_policies", [])
     if (type(branches.get("total_count")) is not int
-            or branches["total_count"] != len(entries) or not 1 <= len(entries) <= 2):
+            or branches["total_count"] != len(entries) or not 1 <= len(entries) <= MAX_BRANCH_POLICIES):
         raise ValueError("complete exact release branch policies required")
     names = {(b.get("type"), b.get("name")) for b in entries}
     if (policy != {"protected_branches": False, "custom_branch_policies": True}
-            or not names or not names <= {("branch", "main"), ("tag", "v*")}
-            or ("branch", "main") not in names):
-        raise ValueError("only main and optional v* tags may enter the release environment")
+            or len(names) != len(entries) or ("branch", "main") not in names
+            or any(not allowed_source(kind, name) for kind, name in names)):
+        raise ValueError("only main, exact release/MAJOR.MINOR branches and optional v* tags "
+                         "may enter the release environment")
+
+
+def allowed_source(kind, name):
+    """A deployment branch policy entry a release environment may have: main,
+    one exact maintenance branch (no pattern), or the v* tags."""
+    return ((kind, name) in {("branch", "main"), ("tag", "v*")}
+            or (kind == "branch" and isinstance(name, str) and bool(MAINTENANCE_BRANCH.fullmatch(name))))
 
 
 def matched(logins, runs):

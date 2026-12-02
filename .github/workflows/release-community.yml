@@ -76,7 +76,9 @@ jobs:
           # repeats it; "Re-run all jobs" fails here.
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$RELEASE_ARTIFACT_BYTE_BUDGET" -gt 0
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          # A dispatch from main, or from release/MAJOR.MINOR for that series
+          # only; a tag push from either. Anything else fails here.
+          python3 scripts/community_release.py branch --ref "$GITHUB_REF" --version "$REQUESTED_VERSION"
           python3 scripts/check_repository_hygiene.py --history
           python3 scripts/check_input_freshness.py --max-age-days 21
           python3 -B -m unittest discover -s tests -p 'test_community_release.py' -v
@@ -233,8 +235,9 @@ jobs:
           compression-level: 0
 
   sign:
-    # Tags build/test only. Signing/publication is an explicit main-branch dispatch.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # Tags build/test only. Signing/publication is an explicit dispatch from
+    # main or a release/MAJOR.MINOR branch (the plan holds the series to it).
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     needs: [plan, build, regressions]
     environment: community-signing
     runs-on: ubuntu-24.04
@@ -452,7 +455,7 @@ jobs:
           python3 -c 'import os,pathlib,shutil; p=os.environ.get("RELEASE_IDENTITY"); shutil.rmtree(p) if p and pathlib.Path(p).parent==pathlib.Path(os.environ["RUNNER_TEMP"]) and pathlib.Path(p).name.startswith("sentinel-identity-") else None'
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     needs: [plan, seal]
     runs-on: ubuntu-24.04
     environment: community-publish

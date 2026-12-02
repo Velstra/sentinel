@@ -15,7 +15,16 @@ gh run watch RUN_ID --exit-status
 ```
 
 The version's base must match `Cargo.toml`. Tag pushes build and test only.
-A main-branch dispatch additionally requests production signing approval.
+A dispatch from `main` or from a maintenance branch additionally requests
+production signing approval. A maintenance branch `release/MAJOR.MINOR`
+releases its own series only: `release/1.0` may publish `v1.0.2`, never
+`v1.1.0`. Any other branch fails the plan. Publication rechecks that the
+qualified commit is still on the branch the run was dispatched from:
+
+```sh
+gh workflow run release-community.yml --ref release/1.0 -f version=v1.0.2 -F publish=true
+```
+
 `publish=false` never creates a GitHub Release. A failed check blocks the
 subsequent jobs. A failed job may be run again in the same run, up to run
 attempt 3 ([re-runs](#re-runs-after-a-failure)); for anything else, start a
@@ -40,7 +49,8 @@ the same commit. Existing releases are never overwritten.
 - Configure distinct `community-signing`, `community-attestation` and
   `community-publish` environments with
   required reviewers, self-review disabled, administrator bypass disabled,
-  and only branch `main` (optionally tag `v*`) allowed. The action verifies the
+  and only branch `main`, the exact maintenance branches `release/MAJOR.MINOR`
+  in use (no patterns) and optionally tag `v*` allowed. The action verifies the
   reviewer/branch API configuration and a real independent human approval for
   the current run before loading keys or publishing. It does not infer an
   approval from a job merely having started (for example through bypass).
