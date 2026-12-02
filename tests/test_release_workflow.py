@@ -222,6 +222,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 push = (ROOT / ".github/workflows" / name).read_text().split("\n  push:\n", 1)[1]
                 self.assertRegex(push, r"^(?:    #.*\n)*    branches: \[main, 'release/\*\*'\]\n")
 
+    def test_no_workflow_writes_python_bytecode_into_the_checkout(self):
+        # A .pyc in the checkout used to change the flake source of every job.
+        for name in ("release-community.yml", "ci-public.yml"):
+            with self.subTest(workflow=name):
+                top = (ROOT / ".github/workflows" / name).read_text().split("\njobs:\n", 1)[0]
+                self.assertRegex(top, r"(?m)^env:\n(?:  .*\n)*  PYTHONDONTWRITEBYTECODE: '1'$")
+
+    def test_the_flake_source_leaves_python_bytecode_out(self):
+        flake = (ROOT / "flake.nix").read_text()
+        self.assertIn('notBytecode = path: _: baseNameOf path != "__pycache__" && !(lib.hasSuffix ".pyc" path);',
+                      flake)
+        self.assertNotIn("lib.cleanSourceFilter path type\n", flake.split("sourceFilter = ", 1)[1])
+        self.assertNotIn("${./tests/console}", flake)
+
     def test_the_re_run_policy_may_read_failure_annotations(self):
         text = WORKFLOW.read_text()
         top = text.split("\njobs:\n", 1)[0]

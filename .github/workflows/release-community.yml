@@ -29,6 +29,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # No scripts/__pycache__ in the checkout: the release builds from the
+  # checkout as it is (builtins.getFlake of the path), and the flake source
+  # filter drops bytecode too.
+  PYTHONDONTWRITEBYTECODE: '1'
   # Explicit per-transfer cap; leave unset to prevent large artifact storage.
   RELEASE_ARTIFACT_BYTE_BUDGET: ${{ vars.RELEASE_ARTIFACT_BYTE_BUDGET || '0' }}
   # Opt-in single-operator approvals (docs/releases.md); only exactly `true` enables it.

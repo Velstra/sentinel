@@ -95,6 +95,12 @@
       # Only the fixed-output eBPF object is built from this set (see inputs).
       pkgsEbpf = nixpkgs-ebpf.legacyPackages.${system};
       lib = nixpkgs.lib;
+      # Python bytecode is a by-product of running the repository's scripts
+      # (CI runs some before any build). In a source it made every checkout a
+      # different input: nothing built from it was shared or cached between
+      # jobs, and the release built another derivation than the one tested.
+      notBytecode = path: _: baseNameOf path != "__pycache__" && !(lib.hasSuffix ".pyc" path);
+      sourceFilter = path: type: lib.cleanSourceFilter path type && notBytecode path type;
 
       # Verify existing imported hashes without enabling legacy hashes in PAM.
       # Newly generated passwords still use cost-5 yescrypt.
@@ -150,7 +156,7 @@
           src = ./.;
           filter = path: type:
             let rel = lib.removePrefix (toString ./. + "/") (toString path);
-            in lib.cleanSourceFilter path type
+            in sourceFilter path type
               && baseNameOf path != "node_modules"
               && (rel == "ui" || lib.hasPrefix "ui/" rel
                   || rel == "src" || rel == "src/management.js");
@@ -215,7 +221,7 @@
           filter = path: type:
             let rel = lib.removePrefix (toString ./. + "/") (toString path);
             in
-            lib.cleanSourceFilter path type
+            sourceFilter path type
             && !(lib.hasSuffix ".nix" path)
             # Browser drivers are not Rust inputs. Keep the golden CLI field
             # inventory: grammar_walk's unit test really reads that one file.
@@ -2537,7 +2543,7 @@
             # prints nothing for twenty minutes and then says "the page stopped
             # answering" names nothing at all.
             export CONSOLE_PROGRESS=1
-            cp -r ${./tests/console} tests-console
+            cp -r ${lib.cleanSourceWith { src = ./tests/console; filter = notBytecode; name = "console"; }} tests-console
             chmod -R u+w tests-console
             bash tests-console/run.sh ${sentinel}/bin/sentinel | tee output
             CONSOLE_TEST_FILE=peer.test.mjs bash tests-console/run.sh ${sentinel}/bin/sentinel | tee -a output

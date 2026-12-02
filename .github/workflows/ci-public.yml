@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # No __pycache__ in the checkout that the Nix builds read.
+  PYTHONDONTWRITEBYTECODE: '1'
+
 concurrency:
   group: public-ci-${{ github.ref }}
   cancel-in-progress: true
