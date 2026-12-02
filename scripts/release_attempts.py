@@ -34,8 +34,21 @@ GENERIC_FAILURE = re.compile(r"Process completed with exit code \d+\.?")
 # 243 jobs); 30 per page works. 20 pages cover 600 entries.
 PAGE_SIZE = 30
 MAX_PAGES = 20
-# Waits between the attempts of one API read; a 5xx is retried, nothing else.
+# Waits between the attempts of one API read; a server error or a transport
+# failure is retried, nothing else.
 API_RETRY_DELAYS = (5, 10, 20, 40)
+# What gh prints when GitHub answered: "gh: Not Found (HTTP 404)" or
+# "HTTP 404: Not Found (https://...)".
+HTTP_STATUS = re.compile(r"\bHTTP ([1-5][0-9][0-9])\b")
+# What gh prints when the request got no answer at all: the connection or the
+# HTTP/2 stream broke, or timed out. Run 46481769253 died on the first of these
+# ("stream error: stream ID 1; CANCEL; received from peer") in a read that
+# would have succeeded seconds later. A proxy's 502/503/504 page counts too.
+TRANSPORT_FAILURE = re.compile(
+    r"stream error|GOAWAY|connection reset|broken pipe|connection refused|unexpected EOF|\bEOF\b"
+    r"|TLS handshake timeout|i/o timeout|context deadline exceeded|Client\.Timeout exceeded"
+    r"|server closed idleconnection|temporary failure in name resolution"
+    r"|\b502 Bad Gateway\b|\b503 Service Unavailable\b|\b504 Gateway Time-?out\b", re.IGNORECASE)
 
 
 def attempt():
@@ -244,10 +257,21 @@ def first_failure(job, annotations):
     return text.splitlines()[0][:200]
 
 
+def transient(stderr):
+    """gh's error output says the read may simply be asked again: GitHub
+    answered with a server error (HTTP 5xx), or the request got no answer
+    (TRANSPORT_FAILURE). Any other answer GitHub gave is final, whatever else
+    the output says."""
+    statuses = {int(code) for code in HTTP_STATUS.findall(stderr)}
+    if any(not 500 <= status <= 599 for status in statuses):
+        return False
+    return bool(statuses) or bool(TRANSPORT_FAILURE.search(stderr))
+
+
 def retrying(args, once, sleep=time.sleep):
-    """Run one `gh api` read until it succeeds. A server error (HTTP 5xx) or a
-    timeout is retried after API_RETRY_DELAYS; anything else, or the last
-    failure, fails closed with what GitHub said."""
+    """Run one `gh api` read until it succeeds. A server error (HTTP 5xx), a
+    transport failure or a timeout is retried after API_RETRY_DELAYS; anything
+    else, or the last failure, fails closed with what GitHub said."""
     for attempt, delay in enumerate((*API_RETRY_DELAYS, None), start=1):
         try:
             result = once()
@@ -261,7 +285,7 @@ def retrying(args, once, sleep=time.sleep):
                 stderr = stderr.decode(errors="replace")
             lines = stderr.strip().splitlines()
             reason = lines[-1] if lines else f"exit {result.returncode}"
-            if not re.search(r"HTTP 5\d\d", reason):
+            if not transient(stderr):
                 raise ValueError(f"GitHub API read {args[-1]} failed: {reason}")
         if delay is None:
             raise ValueError(f"GitHub API read {args[-1]} failed {attempt} times; last: {reason}")

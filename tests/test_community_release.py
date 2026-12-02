@@ -33,6 +33,10 @@ with patch.dict(sys.modules, {"community_release": release, "check_release_envir
     publisher = load("publish_community")
 
 
+# A gh command that succeeded.
+GH_OK = __import__("types").SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
 def process_is_dead(pid):
     """Gone, or a zombie: killed but not yet reaped. When PID 1 does not reap
     orphans (a container's init that is not an init), a killed grandchild stays
@@ -847,6 +851,60 @@ class ReRunPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timed out"):
             attempts.gh_get(["jobs"], run=hang, sleep=waits.append)
 
+    def test_api_reads_retry_transport_failures(self):
+        # Run 46481769253: one broken HTTP/2 stream failed the publish job's
+        # validation closed, although the same read succeeded seconds later.
+        from types import SimpleNamespace
+        ok = SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        for stderr in ('Get "https://api.github.com/repos/Velstra/sentinel/environments/community-publish": '
+                       "stream error: stream ID 1; CANCEL; received from peer",
+                       "read tcp 10.1.0.4:41324->140.82.112.6:443: read: connection reset by peer",
+                       'Get "https://api.github.com/x": unexpected EOF', 'Post "https://api.github.com/graphql": EOF',
+                       'Get "https://api.github.com/x": net/http: TLS handshake timeout',
+                       "dial tcp 140.82.112.6:443: i/o timeout",
+                       'Get "https://api.github.com/x": context deadline exceeded (Client.Timeout exceeded '
+                       "while awaiting headers)", "http2: server sent GOAWAY and closed the connection",
+                       "dial tcp: lookup api.github.com: Temporary failure in name resolution",
+                       "gh: 502 Bad Gateway", "gh: 503 Service Unavailable", "gh: 504 Gateway Timeout",
+                       "HTTP 502: Bad Gateway (https://api.github.com/x)"):
+            with self.subTest(stderr=stderr):
+                bad = SimpleNamespace(returncode=1, stdout="", stderr=stderr + "\n")
+                replies, waits = iter([bad, ok]), []
+                out = attempts.gh_get(["x"], run=lambda command, **kw: next(replies), sleep=waits.append)
+                self.assertEqual((out, waits), ("{}", [5]))
+
+    def test_an_answer_github_gave_is_never_retried(self):
+        # A definite answer other than a server error is final, even when the
+        # output also has a word that looks like a transport failure.
+        from types import SimpleNamespace
+        for stderr in ("gh: Not Found (HTTP 404)", "gh: Resource not accessible by integration (HTTP 403)",
+                       "HTTP 401: Bad credentials (https://api.github.com/x)",
+                       "gh: Validation Failed (HTTP 422)\nunexpected EOF in body",
+                       "gh: API rate limit exceeded (HTTP 429)", "unknown flag: --paginatex",
+                       "invalid character 'x' looking for beginning of value", "", "cancelled by user"):
+            with self.subTest(stderr=stderr):
+                bad = SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+                waits = []
+                with self.assertRaisesRegex(ValueError, r"GitHub API read x failed: "):
+                    attempts.gh_get(["x"], run=lambda command, **kw: bad, sleep=waits.append)
+                self.assertEqual(waits, [])
+        self.assertTrue(attempts.transient("gh: Server Error (HTTP 500)\nconnection reset by peer"))
+        self.assertFalse(attempts.transient("gh: Not Found (HTTP 404)\nconnection reset by peer"))
+
+    def test_artifact_downloads_retry_transport_failures(self):
+        from types import SimpleNamespace
+        replies, waits = iter([b"stream error: stream ID 3; INTERNAL_ERROR; received from peer", None]), []
+
+        def run(command, stdout, **kw):
+            failure = next(replies)
+            stdout.write(b"partial " if failure else b"complete zip")
+            return SimpleNamespace(returncode=1 if failure else 0, stderr=failure or b"")
+
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "artifact.zip"
+            attempts.gh_download(["repos/Velstra/sentinel/actions/artifacts/1/zip"], target, run=run, sleep=waits.append)
+            self.assertEqual((target.read_bytes(), waits), (b"complete zip", [5]))
+
     def test_the_first_failure_names_the_real_error(self):
         failed = job("regressions (rip)", "failure")
         generic = {"annotation_level": "failure", "message": "Process completed with exit code 1."}
@@ -1256,7 +1314,7 @@ class PublicationContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
                 patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, None, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
-                patch.object(publisher.subprocess, "run"), \
+                patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
             directory = Path(temp)
             (directory / "fixture.iso").write_bytes(b"not a real ISO")
@@ -1273,7 +1331,7 @@ class PublicationContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
                 patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, None, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
-                patch.object(publisher.subprocess, "run"), \
+                patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"} | extra):
             directory = Path(temp)
             (directory / "fixture.iso").write_bytes(b"not a real ISO")
@@ -1408,6 +1466,67 @@ class PublicationContracts(unittest.TestCase):
             with patch.object(publisher, "build_opener", return_value=fake), self.assertRaises(HTTPError):
                 publisher.api("repos/x/releases", {"draft": True}, method="POST", sleep=lambda s: None)
             self.assertEqual(calls, ["POST"], "a write is never repeated")
+            calls, fake = opener(iter([404]))
+            with patch.object(publisher, "build_opener", return_value=fake), self.assertRaises(HTTPError):
+                publisher.api("repos/x/compare/a...main", sleep=lambda s: None)
+            self.assertEqual(calls, ["GET"], "an answer other than a server error is final")
+
+    def test_publication_reads_retry_transport_failures_but_writes_never_repeat(self):
+        # The classes the publisher catches: the module loader above can leave
+        # this test process with second copies of http.client and ssl.
+        http, ssl = publisher.http, publisher.ssl
+
+        class Reply:
+            def __init__(self, failure): self.failure = failure
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+            def read(self, *args):
+                if self.failure: raise self.failure
+                return b'{"status": "identical"}'
+
+        failures = (ConnectionResetError(104, "Connection reset by peer"),
+                    http.client.RemoteDisconnected("Remote end closed connection without response"),
+                    http.client.IncompleteRead(b"{"), ssl.SSLError("record layer failure"), TimeoutError())
+        with patch.dict(os.environ, {"GH_TOKEN": "test-only"}):
+            for failure in failures:
+                with self.subTest(failure=type(failure).__name__):
+                    replies, calls, waits = iter([Reply(failure), Reply(None)]), [], []
+
+                    class Opener:
+                        def open(self, request, timeout):
+                            calls.append(request.get_method())
+                            return next(replies)
+
+                    with patch.object(publisher, "build_opener", return_value=Opener()):
+                        self.assertEqual(publisher.api("repos/x/compare/a...main", sleep=waits.append),
+                                         {"status": "identical"})
+                    self.assertEqual((calls, waits), (["GET", "GET"], [5]))
+                    calls.clear()
+                    replies = iter([Reply(failure), Reply(None)])
+                    with patch.object(publisher, "build_opener", return_value=Opener()), \
+                            self.assertRaises(type(failure)):
+                        publisher.api("repos/x/releases/1", {"draft": False}, method="PATCH", sleep=waits.append)
+                    self.assertEqual(calls, ["PATCH"], "a write is never repeated")
+
+    def test_the_read_back_download_is_retried_into_a_fresh_directory(self):
+        from types import SimpleNamespace
+        replies, targets, waits = iter(["stream error: stream ID 5; CANCEL; received from peer", None]), [], []
+
+        def run(command, **kw):
+            target = Path(command[command.index("--dir") + 1])
+            targets.append(target)
+            self.assertEqual(list(target.iterdir()), [], "every attempt starts empty")
+            failure = next(replies)
+            (target / ("partial" if failure else "fixture.iso")).write_bytes(b"x")
+            return SimpleNamespace(returncode=1 if failure else 0, stderr=failure or "")
+
+        with tempfile.TemporaryDirectory() as temp:
+            files = publisher.read_back(VERSION, "Velstra/sentinel", Path(temp), run=run, sleep=waits.append)
+            self.assertEqual(([p.name for p in files], waits, len(set(targets))), (["fixture.iso"], [5], 2))
+        refused = SimpleNamespace(returncode=1, stderr="release not found (HTTP 404)")
+        with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(ValueError, "HTTP 404"):
+            publisher.read_back(VERSION, "Velstra/sentinel", Path(temp), run=lambda c, **kw: refused,
+                                sleep=waits.append)
 
     def test_cross_run_artifact_is_refused_before_download(self):
         metadata = {"expired": False, "workflow_run": {"id": 1, "head_sha": "a" * 40},

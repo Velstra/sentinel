@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Create a draft, verify uploaded bytes, then expose the release atomically."""
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
 import subprocess
+import ssl
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -29,9 +31,14 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError("GitHub API redirects are forbidden")
 
 
+# A request that got no complete answer: the connection broke, was reset or
+# timed out, or the TLS session failed, before or while the body was read.
+TRANSPORT_ERRORS = (URLError, TimeoutError, ConnectionError, http.client.HTTPException, ssl.SSLError)
+
+
 def api(path, payload=None, method="GET", missing=False, sleep=time.sleep):
     """One GitHub API call. A read (GET) is retried after a server error
-    (HTTP 5xx) or a network failure, like release_attempts' reads; a write
+    (HTTP 5xx) or a transport failure, like release_attempts' reads; a write
     is never repeated."""
     request = Request("https://api.github.com/" + path,
                       data=json.dumps(payload).encode() if payload is not None else None,
@@ -50,7 +57,7 @@ def api(path, payload=None, method="GET", missing=False, sleep=time.sleep):
             if error.code < 500 or not delays:
                 raise
             last = error
-        except (URLError, TimeoutError) as error:
+        except TRANSPORT_ERRORS as error:
             if not delays:
                 raise
             last = error
@@ -152,6 +159,23 @@ def rerun_statement(directory):
     return "\n\n".join(lines)
 
 
+def read_back(release, repository, scratch, run=None, sleep=time.sleep):
+    """Download the draft's assets, a read: retried like release_attempts'
+    reads, each attempt into an empty directory of its own. Returns the files."""
+    run = run or subprocess.run
+    tries = iter(range(1, len(release_attempts.API_RETRY_DELAYS) + 2))
+
+    def once():
+        target = scratch / f"attempt-{next(tries)}"
+        target.mkdir()
+        once.target = target
+        return run(["gh", "release", "download", release, "--repo", repository, "--dir", str(target)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=3600)
+
+    release_attempts.retrying(["release", "download", release], once, sleep)
+    return sorted(once.target.iterdir())
+
+
 def publish(directory):
     if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
@@ -205,9 +229,7 @@ def publish(directory):
                     *[str(p) for p in paths]], check=True, timeout=3600)
     # A successful upload API call alone is not a byte-for-byte publication check.
     with tempfile.TemporaryDirectory(prefix="sentinel-release-readback-", dir=os.environ.get("RUNNER_TEMP")) as temp:
-        subprocess.run(["gh", "release", "download", release, "--repo", repository,
-                        "--dir", temp], check=True, timeout=3600)
-        downloaded = sorted(Path(temp).iterdir())
+        downloaded = read_back(release, repository, Path(temp))
         if {p.name: digest(p) for p in downloaded} != {p.name: digest(p) for p in paths}:
             raise ValueError("uploaded artifact inventory or bytes differ; draft retained")
     verify_bundle(directory)
