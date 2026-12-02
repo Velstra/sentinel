@@ -141,7 +141,7 @@
       # neither the appliance nor an isolated browser needs Node or a CDN.
       sentinelFrontend = pkgs.buildNpmPackage {
         pname = "sentinel-ui";
-        version = "1.0.0";
+        version = "1.0.2";
         # The repository root, cut down to `ui/` plus the legacy page's adapter
         # (`src/management.js`): the tests import that adapter to prove the page
         # offers writes only to an account the appliance called read-write, and
@@ -156,7 +156,7 @@
                   || rel == "src" || rel == "src/management.js");
         };
         sourceRoot = "source/ui";
-        npmDepsHash = "sha256-lSrSTn/hhuhnNRdLgQ5zv43Xs/r/ugWWWWzwo+rPvls=";
+        npmDepsHash = "sha256-GojfiV+NghYTJrAzZEhsRLfUh3exvU4C32MXkWBWzsI=";
         doCheck = true;
         preBuild = "cp -r dist expected-dist";
         checkPhase = ''
