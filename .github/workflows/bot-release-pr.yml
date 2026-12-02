@@ -1,0 +1,120 @@
+# velstra[bot]: open the release pull request for a version (docs/bot.md).
+#
+# Bumps Cargo.toml/Cargo.lock (cargo-release's `version` step only: no
+# commit, tag or publish), cuts the CHANGELOG section and writes the
+# release-notes skeleton linked from the book. X.Y.0 and its candidates
+# target main; X.Y.Z with Z > 0 targets release/X.Y. After the maintainer
+# merges it, the maintainer GPG-signs and pushes the tag; the bot never tags.
+#
+# The prepare job runs the build tools without any credential; only
+# bot-propose.yml holds one.
+
+name: velstra[bot] release PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without the v, e.g. 1.0.2 or 1.1.0-rc.1
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: bot-release-pr
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: vars.VELSTRA_BOT_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.plan.outputs.base }}
+    steps:
+      - name: Choose the base branch from the version
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$'
+          [[ "$VERSION" =~ $re ]] || { echo "::error::'$VERSION' is not X.Y.Z or X.Y.Z-rc.N"; exit 1; }
+          if [ "${BASH_REMATCH[3]}" = 0 ]; then
+            base=main
+          else
+            base="release/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          fi
+          git ls-remote --exit-code --heads "https://github.com/$REPOSITORY.git" "refs/heads/$base" >/dev/null \
+            || { echo "::error::$base does not exist; cut it from main first (docs/branches.md)"; exit 1; }
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.plan.outputs.base }}
+          persist-credentials: false
+      - name: Install cargo-release
+        run: cargo install --locked cargo-release@1.1.7
+      - name: Bump the version, cut the changelog, write the notes skeleton
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s tests -p 'test_bot_changelog.py'
+          cargo release version "$VERSION" --execute --no-confirm
+          python3 -B scripts/bot_changelog.py "$VERSION" --release-notes Sentinel
+          cargo metadata --locked --format-version 1 >/dev/null
+      - name: Write the proposal
+        env:
+          VERSION: ${{ inputs.version }}
+          BASE: ${{ steps.plan.outputs.base }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proposal"
+          git add -A
+          git diff --cached --binary --no-renames > "$RUNNER_TEMP/proposal/change.patch"
+          cat > "$RUNNER_TEMP/proposal/body.md" <<EOF
+          Release preparation for Sentinel $VERSION on \`$BASE\`, opened by velstra[bot] ([run]($RUN)).
+
+          - \`Cargo.toml\`, \`Cargo.lock\`: version $VERSION (cargo-release \`version\` step only).
+          - \`CHANGELOG.md\`: the $VERSION section. Fill in the empty headings or delete them.
+          - \`docs/src/release-notes-$VERSION.md\`: a skeleton; replace every comment.
+
+          Before merging: the changelog and release notes are complete, and CI is green.
+          Merge with a merge commit.
+
+          After merging (maintainer only): sign and push the tag on the merge commit, then run the
+          release workflow as described in \`docs/releases.md\`:
+
+              git tag -s v$VERSION -m "sentinel $VERSION" MERGE_COMMIT
+              git push origin v$VERSION
+
+          velstra[bot] never tags, signs, approves a deployment or publishes.
+          EOF
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bot-release-pr
+          path: ${{ runner.temp }}/proposal
+          if-no-files-found: error
+          retention-days: 1
+
+  propose:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/bot-propose.yml
+    with:
+      base: ${{ needs.prepare.outputs.base }}
+      branch: bot/release-${{ inputs.version }}
+      title: "chore(release): ${{ inputs.version }}"
+      artifact: bot-release-pr
+      allowed-paths: |
+        Cargo\.toml
+        Cargo\.lock
+        CHANGELOG\.md
+        docs/src/SUMMARY\.md
+        docs/src/release-notes-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?\.md

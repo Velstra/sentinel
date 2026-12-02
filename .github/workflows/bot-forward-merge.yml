@@ -1,0 +1,84 @@
+# velstra[bot]: propose forward-merging the newest release/X.Y into main (docs/branches.md).
+#
+# Fixes land on the maintenance branch first; main receives them by a merge,
+# so every maintenance tag stays an ancestor of main. When release/X.Y has
+# commits main lacks and no such pull request is open, this opens one with
+# release/X.Y itself as the head: no branch is written, no code is checked
+# out or run. Merge it with a merge commit; resolve conflicts on a separate
+# branch (the version line in Cargo.toml usually keeps main's value).
+
+name: velstra[bot] forward-merge
+
+on:
+  schedule:
+    - cron: '29 5 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bot-forward-merge
+  cancel-in-progress: false
+
+jobs:
+  forward-merge:
+    if: vars.VELSTRA_BOT_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: velstra-bot
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Find unmerged maintenance commits
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          newest=$(git ls-remote --heads "https://github.com/$REPOSITORY.git" 'refs/heads/release/*' \
+            | sed -nE 's#^[0-9a-f]{40}\trefs/heads/(release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$#\1#p' \
+            | sort -t/ -k2,2V | tail -n 1)
+          if [ -z "$newest" ]; then echo "No release/X.Y branch."; echo "open=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          ahead=$(gh api "repos/$REPOSITORY/compare/main...$newest" --jq .ahead_by)
+          open=$(gh pr list --repo "$REPOSITORY" --state open --base main --head "$newest" --json number --jq length)
+          echo "$newest is $ahead commit(s) ahead of main; $open forward-merge pull request(s) open."
+          if [ "$ahead" -gt 0 ] && [ "$open" = 0 ]; then
+            { echo "open=true"; echo "branch=$newest"; echo "ahead=$ahead"; } >> "$GITHUB_OUTPUT"
+          else
+            echo "open=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Require the velstra[bot] private key
+        if: steps.check.outputs.open == 'true'
+        env:
+          HAS_KEY: ${{ secrets.VELSTRA_BOT_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::VELSTRA_BOT_PRIVATE_KEY is not set in the velstra-bot environment (docs/bot.md)"
+            exit 1
+          fi
+      - name: Mint a velstra[bot] token for this repository
+        if: steps.check.outputs.open == 'true'
+        id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.VELSTRA_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.VELSTRA_BOT_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Open the forward-merge pull request
+        if: steps.check.outputs.open == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+          AHEAD: ${{ steps.check.outputs.ahead }}
+        run: |
+          set -euo pipefail
+          gh pr create --repo "$REPOSITORY" --base main --head "$BRANCH" \
+            --title "chore: forward-merge $BRANCH into main" \
+            --body "$(printf '%s\n\n%s\n\n%s\n' \
+              "$BRANCH has $AHEAD commit(s) that main does not, opened by velstra[bot]." \
+              "Merge with a merge commit, never squash or rebase: the maintenance tags must stay ancestors of main (docs/branches.md)." \
+              "On conflicts, merge $BRANCH into a branch off main, resolve there (Cargo.toml and CHANGELOG.md usually keep main's version line), and merge that pull request instead.")"
