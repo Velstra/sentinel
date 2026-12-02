@@ -2,7 +2,8 @@ name: Public CI
 
 on:
   push:
-    branches: [main]
+    # release/MAJOR.MINOR: the maintenance branches a patch release is built from.
+    branches: [main, 'release/**']
   pull_request:
   workflow_dispatch:
   schedule:
@@ -11,17 +12,148 @@ on:
 permissions:
   contents: read
 
+env:
+  # No __pycache__ in the checkout that the Nix builds read.
+  PYTHONDONTWRITEBYTECODE: '1'
+
 concurrency:
   group: public-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A push must not cancel the run before it on main or release/*: its cache
+  # job may be hours into the kernel that every later run then substitutes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  cache:
+    # What cache.nixos.org does not carry (the appliance kernel above all,
+    # 2-2.75 h to compile on a hosted runner; flake output ci-cache) is kept,
+    # signed, in the GitHub Actions cache (scripts/ci_cache.py). This job
+    # restores the entry and requires the CI signature on every path of it;
+    # cache-build makes a missing or bad one. The jobs after them substitute
+    # only paths with that signature and build anything else themselves: a
+    # missing, foreign or broken entry costs time, never correctness. Every
+    # step of both jobs continues on error, and the jobs that use them run
+    # whatever became of them.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.result.outputs.key }}
+      build: ${{ steps.result.outputs.build }}
+      save_key: ${{ steps.result.outputs.save_key }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+        continue-on-error: true
+      - name: Name the entry by the derivation it holds and the signing key
+        id: key
+        continue-on-error: true
+        run: python3 -B scripts/ci_cache.py key >> "$GITHUB_OUTPUT"
+      - name: Restore the entry
+        id: restore
+        if: steps.key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Require a valid CI signature on every path of it
+        id: verify
+        if: steps.restore.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: python3 -B scripts/ci_cache.py verify
+      - name: Name the entry the jobs after it restore, or what cache-build is to make
+        id: result
+        if: always()
+        continue-on-error: true
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+          WRITER: ${{ steps.key.outputs.writer }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+          VERIFIED: ${{ steps.verify.outcome }}
+        run: |
+          key= build=false save_key=
+          if [ "$VERIFIED" = success ]; then
+            key=$KEY
+          elif [ -n "$KEY" ] && [ "$WRITER" = true ]; then
+            build=true
+            # An entry that does not verify cannot be replaced under its
+            # immutable key: this run saves its own under a key of its own.
+            if [ "$HIT" = true ]; then save_key=$KEY-run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT; else save_key=$KEY; fi
+          fi
+          printf 'key=%s\nbuild=%s\nsave_key=%s\n' "$key" "$build" "$save_key" >> "$GITHUB_OUTPUT"
+
+  cache-build:
+    # Builds, signs and saves the CI cache set when the cache job found no
+    # good entry. Only pushes, schedules and dispatches of main and
+    # release/MAJOR.MINOR (scripts/ci_cache.py writer) run it, never a pull
+    # request or a self-hosted runner: the signing key is a secret of the
+    # ci-cache environment, whose deployment branch policy names exactly
+    # main and the maintenance branches.
+    needs: cache
+    if: needs.cache.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    environment: ci-cache
+    timeout-minutes: 345
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.result.outputs.key }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+        continue-on-error: true
+      - name: Build what no cache has (a failure only leaves the jobs after it to build)
+        id: build
+        continue-on-error: true
+        # Below the job's limit: a build that runs out of time is a failed
+        # build (the jobs after it build themselves), not a failed job.
+        timeout-minutes: 280
+        run: nix build --no-link --cores 0 -L .#ci-cache
+      - name: Sign what the public cache lacks
+        id: export
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        env:
+          NIX_CI_CACHE_SIGNING_KEY: ${{ secrets.NIX_CI_CACHE_SIGNING_KEY }}
+        run: python3 -B scripts/ci_cache.py export
+      - name: Save it
+        id: save
+        if: steps.export.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ needs.cache.outputs.save_key }}
+      - name: Name the saved entry (none when nothing was saved)
+        id: result
+        if: always()
+        continue-on-error: true
+        env:
+          SAVED: ${{ steps.save.outcome }}
+          SAVE_KEY: ${{ needs.cache.outputs.save_key }}
+        run: |
+          if [ "$SAVED" = success ]; then key=$SAVE_KEY; else key=; fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
   kernel-verifier:
     name: Kernel verifier (${{ matrix.kernel }})
+    needs: [cache, cache-build]
+    # Whatever became of the cache jobs: without their entry it builds.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     # A release kernel newer than the nixpkgs pin (6.18.65 in 1.0.1) is not in
-    # the public binary cache, and hosted runners keep no store, so every run
-    # compiles it: more than two hours on two cores. Use every core.
+    # the public binary cache, and hosted runners keep no store: without the
+    # cache job's entry every run compiles it, more than two hours on two
+    # cores. Use every core.
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -34,6 +166,17 @@ jobs:
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
         with:
           enable_kvm: true
+      # Before anything evaluates the flake: evaluation builds too.
+      - name: Restore the CI binary cache
+        id: ci-cache
+        if: needs.cache-build.outputs.key != '' || needs.cache.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ needs.cache-build.outputs.key || needs.cache.outputs.key }}
+      - name: Substitute from it, only paths with the CI signature (the rest builds)
+        if: steps.ci-cache.outputs.cache-hit == 'true'
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
       - name: Require real KVM access
         run: |
           test -c /dev/kvm
@@ -100,6 +243,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests -p 'test_repository_hygiene.py' -v
           python3 -B -m unittest discover -s tests -p 'test_community_release.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_ci_cache.py' -v
           python3 -B -m unittest discover -s tests -p 'test_release_image_boot.py' -v
           python3 -B -m unittest discover -s tests -p 'test_release_workflow.py' -v
           python3 scripts/check_repository_hygiene.py --history

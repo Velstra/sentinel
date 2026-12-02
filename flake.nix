@@ -95,6 +95,12 @@
       # Only the fixed-output eBPF object is built from this set (see inputs).
       pkgsEbpf = nixpkgs-ebpf.legacyPackages.${system};
       lib = nixpkgs.lib;
+      # Python bytecode is a by-product of running the repository's scripts
+      # (CI runs some before any build). In a source it made every checkout a
+      # different input: nothing built from it was shared or cached between
+      # jobs, and the release built another derivation than the one tested.
+      notBytecode = path: _: baseNameOf path != "__pycache__" && !(lib.hasSuffix ".pyc" path);
+      sourceFilter = path: type: lib.cleanSourceFilter path type && notBytecode path type;
 
       # Verify existing imported hashes without enabling legacy hashes in PAM.
       # Newly generated passwords still use cost-5 yescrypt.
@@ -150,7 +156,7 @@
           src = ./.;
           filter = path: type:
             let rel = lib.removePrefix (toString ./. + "/") (toString path);
-            in lib.cleanSourceFilter path type
+            in sourceFilter path type
               && baseNameOf path != "node_modules"
               && (rel == "ui" || lib.hasPrefix "ui/" rel
                   || rel == "src" || rel == "src/management.js");
@@ -215,7 +221,7 @@
           filter = path: type:
             let rel = lib.removePrefix (toString ./. + "/") (toString path);
             in
-            lib.cleanSourceFilter path type
+            sourceFilter path type
             && !(lib.hasSuffix ".nix" path)
             # Browser drivers are not Rust inputs. Keep the golden CLI field
             # inventory: grammar_walk's unit test really reads that one file.
@@ -663,6 +669,28 @@
         # install`).  nix build .#sentinel-iso
         sentinel-iso = self.nixosConfigurations.sentinel-iso.config.system.build.isoImage;
         qemu-firmware = pkgs.OVMF.fd;
+        # What cache.nixos.org does not carry and the CI jobs need, built once
+        # by the CI cache job (scripts/ci_cache.py, .github/workflows) and
+        # substituted by the jobs after it: the appliance kernel above all
+        # (2-2.75 h on a hosted runner), then the builds of the pinned
+        # siblings and of the overridden packages. None of it is built from
+        # this repository's own sources, so it changes only with the pins
+        # and recipes, and its cache entry with it.
+        ci-cache =
+          let
+            kernel = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages.kernel;
+          in
+          pkgs.linkFarm "sentinel-ci-cache" (
+            map (output: { name = "kernel-${output}"; path = kernel.${output}; }) kernel.outputs
+            ++ lib.mapAttrsToList (name: path: { inherit name path; }) {
+              kernel-config = kernel.configfile;
+              inherit velstra velstra-ebpf;
+              wren = wrenPkg;
+              haproxy = haproxyFor pkgs;
+              rsyslog = pkgs.rsyslog.override rsyslogFlags;
+              password-crypt = passwordCrypt;
+              password-hasher = passwordHasher;
+            });
       };
 
       # `nix run .#vm` — boot the appliance in a throwaway QEMU VM. The easy
@@ -2540,7 +2568,7 @@
             # prints nothing for twenty minutes and then says "the page stopped
             # answering" names nothing at all.
             export CONSOLE_PROGRESS=1
-            cp -r ${./tests/console} tests-console
+            cp -r ${lib.cleanSourceWith { src = ./tests/console; filter = notBytecode; name = "console"; }} tests-console
             chmod -R u+w tests-console
             bash tests-console/run.sh ${sentinel}/bin/sentinel | tee output
             CONSOLE_TEST_FILE=peer.test.mjs bash tests-console/run.sh ${sentinel}/bin/sentinel | tee -a output
