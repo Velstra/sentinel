@@ -36,6 +36,11 @@ with patch.dict(sys.modules, {"community_release": release, "check_release_envir
 SINGLE_OPERATOR_STATEMENT = ("Release approvals: single-operator mode (one maintainer approves signing after a "
                              "wait timer \u2265 30 min and approves publication; the attestation of the signed "
                              "artifacts has no gate of its own).")
+def SIGNED_TAG(commit):
+    """GitHub's answers for an annotated tag: the ref, then the tag object."""
+    return [{"object": {"type": "tag", "sha": "c" * 40}}, {"object": {"type": "commit", "sha": commit}}]
+
+
 # A gh command that succeeded.
 GH_OK = __import__("types").SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -1601,16 +1606,33 @@ class PublicationContracts(unittest.TestCase):
     def test_wrong_existing_tag_cannot_publish(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, {"object": {"type": "commit", "sha": "b" * 40}}]) as api, \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("b" * 40)]) as api, \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
             with self.assertRaisesRegex(ValueError, "qualified source"):
                 publisher.publish(Path(temp))
-            self.assertEqual(api.call_count, 3)
+            self.assertEqual(api.call_count, 4)
+
+    def test_a_missing_or_lightweight_tag_is_refused_before_any_write(self):
+        # Publishing a draft without its tag made GitHub create a lightweight
+        # tag with the job's token: the tag ruleset refuses that only after
+        # the whole upload, and leaves a draft no re-run can see.
+        for tag, message in ((None, f"push the signed tag {VERSION} before publishing"),
+                             ({"object": {"type": "commit", "sha": "a" * 40}}, "annotated, signed tag")):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as temp, \
+                    patch.object(publisher, "verify_bundle"), patch.object(publisher, "source", return_value="a" * 40), \
+                    patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, tag]) as api, \
+                    patch.object(publisher.subprocess, "run") as run, \
+                    patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
+                with self.assertRaisesRegex(ValueError, message):
+                    publisher.publish(Path(temp))
+                self.assertEqual(api.call_count, 3)
+                self.assertTrue(all(c.kwargs.get("method", "GET") == "GET" for c in api.call_args_list))
+                run.assert_not_called()
 
     def test_failed_readback_leaves_a_draft_without_publishing(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, None, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
                 patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
             directory = Path(temp)
@@ -1619,15 +1641,17 @@ class PublicationContracts(unittest.TestCase):
                 {"checks": [], "regression_runner": {"class": "github-hosted", "label": "ubuntu-24.04"}}))
             with self.assertRaisesRegex(ValueError, "draft retained"):
                 publisher.publish(directory)
-            self.assertEqual(api.call_count, 4)
+            self.assertEqual(api.call_count, 5)
             self.assertEqual(api.call_args.kwargs["method"], "POST")
             self.assertTrue(api.call_args.args[1]["draft"])
+            # The existing signed tag names the commit; the release never does.
+            self.assertNotIn("target_commitish", api.call_args.args[1])
 
     def draft_body(self, extra, runner=None):
         runner = runner or {"class": "github-hosted", "label": "ubuntu-24.04"}
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, None, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
                 patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"} | extra):
             directory = Path(temp)

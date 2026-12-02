@@ -41,8 +41,11 @@ gh workflow run release-community.yml --ref main -f version=v1.0.0 -F publish=tr
 To publish, dispatch the same action with `-F publish=true`. This performs a
 new complete qualification and requires independent environment approvals
 (or, in [single-operator mode](#single-operator-mode), the maintainer's own);
-it does not promote an arbitrary old artifact. Existing tags must identify
-the same commit. Existing releases are never overwritten.
+it does not promote an arbitrary old artifact. The signed tag must exist and
+identify the qualified commit; the release never creates it. Push the
+annotated, signed tag before dispatching; a missing or lightweight tag fails
+publication before anything is written. Existing releases are never
+overwritten.
 
 ## One-time prerequisites
 

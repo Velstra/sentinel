@@ -201,15 +201,22 @@ def publish(directory):
         raise ValueError(f"qualified source is no longer on {branch}")
     if api(root + "/releases/tags/" + quote(release, safe=""), missing=True) is not None:
         raise ValueError("release already exists; never overwrite or clobber its assets")
+    # The maintainer pushes the signed tag; the release never creates one.
+    # Without it, publishing the draft would make GitHub create a lightweight
+    # tag with the job's token, which the tag ruleset refuses only after the
+    # whole upload, leaving a draft no re-run can see.
     tag = api(root + "/git/ref/tags/" + quote(release, safe=""), missing=True)
-    if tag is not None:
-        target = tag["object"]
-        for _ in range(8):
-            if target["type"] == "commit": break
-            if target["type"] != "tag": raise ValueError("invalid tag target")
-            target = api(root + "/git/tags/" + target["sha"])["object"]
-        if target.get("type") != "commit" or target.get("sha") != sha:
-            raise ValueError("existing tag does not identify the qualified source")
+    if tag is None:
+        raise ValueError(f"push the signed tag {release} before publishing")
+    target = tag.get("object") or {}
+    if target.get("type") != "tag":
+        raise ValueError(f"{release} must be an annotated, signed tag, not a lightweight one")
+    for _ in range(8):
+        if target.get("type") == "commit": break
+        if target.get("type") != "tag": raise ValueError("invalid tag target")
+        target = api(root + "/git/tags/" + target["sha"])["object"]
+    if target.get("type") != "commit" or target.get("sha") != sha:
+        raise ValueError("existing tag does not identify the qualified source")
     body = ("ISO installer, QCOW2 appliance and compressed RAW disk. Verify SHA256SUMS.gpg "
             "using the independently published release fingerprint before installing.\n\n"
             "The live ISO currently requires Secure Boot disabled; the installed disk uses "
@@ -225,7 +232,7 @@ def publish(directory):
         if line:
             body += "\n\n" + line
     created = api(root + "/releases", {
-        "tag_name": release, "target_commitish": sha, "name": f"Sentinel {release}",
+        "tag_name": release, "name": f"Sentinel {release}",
         "draft": True, "prerelease": "-rc." in release, "body": body}, method="POST")
     if created.get("draft") is not True or created.get("tag_name") != release:
         raise ValueError("server did not create the expected draft")
