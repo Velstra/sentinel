@@ -257,7 +257,11 @@ of the self-hosted runners miss although nothing is wrong. These are listed
 by name in `TIMING_SENSITIVE_CHECKS` in `scripts/community_release.py`, a
 reviewed list, and run on GitHub-hosted `ubuntu-24.04` whatever
 `regression_runner` says: the plan gives every matrix entry its own runner,
-and fails if a listed check is missing from the catalog.
+and fails if a listed check is missing from the catalog. As `max-parallel`
+bounds the whole matrix, a matrix with any GitHub-hosted entry keeps the
+hosted bound of 19, also when the other entries run self-hosted. The jobs are
+named `regressions (CHECK)` explicitly (GitHub then appends no matrix values),
+which is the name the re-run policy reads.
 
 Plan, build, sign, package, seal and publish always run on GitHub-hosted
 `ubuntu-24.04` (a workflow test enforces it), and every one of their release

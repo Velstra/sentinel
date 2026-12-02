@@ -1385,8 +1385,15 @@ class RunnerTests(unittest.TestCase):
                           {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4",
                            "github_hosted_checks": list(release.TIMING_SENSITIVE_CHECKS)}))
         outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
+        # The timing-sensitive checks run on GitHub's runners in every
+        # catalog, so the whole matrix keeps the hosted bound.
         self.assertEqual((outputs["regression_runner"], outputs["regression_max_parallel"]),
-                         ("velstra-rel-a1b2c3d4", "40"))
+                         ("velstra-rel-a1b2c3d4", "19"))
+        with patch.object(release, "TIMING_SENSITIVE_CHECKS", ()):
+            outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
+        self.assertEqual(outputs["regression_max_parallel"], "40")
+        self.assertTrue(all(e["runs_on"] == self.SELF_HOSTED
+                            for e in json.loads(outputs["regression_matrix"])["include"]))
         release.regression_runner("velstra-rel-" + "a" * 32)
 
     def test_timing_sensitive_checks_stay_on_github_hosted_runners(self):

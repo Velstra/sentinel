@@ -128,8 +128,13 @@ def runner_outputs(value, catalog):
     runner = regression_runner(value)
     names = json.loads(catalog)["check"] if isinstance(catalog, str) else None
     matrix = regression_matrix(value, names)
+    # max-parallel bounds the whole matrix: with any entry on GitHub's runners
+    # it is the hosted bound, or the hosted entries would take every slot
+    # the build and the cache job need.
+    parallel = HOSTED_PARALLEL if any(e["runs_on"] == HOSTED_LABEL for e in matrix["include"]) \
+        else runner["max_parallel"]
     return (f"regression_runner={runner['runner']}\n"
-            f"regression_max_parallel={runner['max_parallel']}\n"
+            f"regression_max_parallel={parallel}\n"
             f"regression_matrix={json.dumps(matrix, separators=(',', ':'))}\n")
 
 
