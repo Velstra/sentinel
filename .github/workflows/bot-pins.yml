@@ -1,0 +1,154 @@
+# velstra[bot]: move Sentinel main's fabric and wren pins to their main (docs/bot.md).
+#
+# Daily. When fabric or wren main has moved, this rewrites both flake.nix
+# URLs, re-locks exactly those inputs and, when fabric moved, measures the
+# new ebpfHash: the eBPF object is a fixed-output derivation, so the hash
+# must move in the same commit as the fabric pin or Nix keeps serving the
+# object of the old source. Only main follows fabric/wren main; a
+# maintenance branch moves its pins by hand (docs/branches.md).
+#
+# The prepare job builds without any credential; only bot-propose.yml holds one.
+
+name: velstra[bot] fabric/wren pins
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/bot_pins.py
+      - tests/test_bot_pins.py
+
+permissions: {}
+
+concurrency:
+  group: bot-pins
+  cancel-in-progress: false
+
+jobs:
+  selftest:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tests -p 'test_bot_pins.py' -v
+
+  prepare:
+    if: github.event_name != 'pull_request' && vars.VELSTRA_BOT_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.revisions.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Resolve fabric and wren main
+        id: revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s tests -p 'test_bot_pins.py'
+          tip() { git ls-remote --exit-code "https://github.com/Velstra/$1.git" refs/heads/main | cut -f1; }
+          fabric=$(tip fabric); wren=$(tip wren)
+          [[ "$fabric" =~ ^[0-9a-f]{40}$ && "$wren" =~ ^[0-9a-f]{40}$ ]]
+          wanted=$(printf '{"fabric": "%s", "wren": "%s"}' "$fabric" "$wren")
+          now=$(python3 -B scripts/bot_pins.py show)
+          proposed=none
+          if gh api "repos/$REPOSITORY/contents/flake.nix?ref=bot/pins" --jq .content > "$RUNNER_TEMP/open.b64" 2>/dev/null; then
+            mkdir -p "$RUNNER_TEMP/open"
+            base64 -d "$RUNNER_TEMP/open.b64" > "$RUNNER_TEMP/open/flake.nix"
+            proposed=$(python3 -B scripts/bot_pins.py --root "$RUNNER_TEMP/open" show || echo none)
+          fi
+          same() { python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1]) != json.loads(sys.argv[2]))' "$1" "$2"; }
+          if same "$now" "$wanted"; then
+            echo "main already pins fabric $fabric and wren $wren."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          elif [ "$proposed" != none ] && same "$proposed" "$wanted"; then
+            echo "The open bot/pins pull request already proposes these revisions."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          { echo "fabric=$fabric"; echo "wren=$wren"; } >> "$GITHUB_OUTPUT"
+          echo "$now" > "$RUNNER_TEMP/old-pins.json"
+      - if: steps.revisions.outputs.changed == 'true'
+        uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Move the pins, re-lock them and measure ebpfHash
+        if: steps.revisions.outputs.changed == 'true'
+        env:
+          FABRIC: ${{ steps.revisions.outputs.fabric }}
+          WREN: ${{ steps.revisions.outputs.wren }}
+        run: |
+          set -euo pipefail
+          old_fabric=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fabric"])' "$RUNNER_TEMP/old-pins.json")
+          python3 -B scripts/bot_pins.py set "fabric=$FABRIC" "wren=$WREN"
+          nix flake lock
+          python3 -B scripts/check_source_pins.py .
+          if [ "$old_fabric" != "$FABRIC" ]; then
+            python3 -B scripts/bot_pins.py ebpf-hash "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            if nix build --no-link -L .#velstra-ebpf 2> "$RUNNER_TEMP/ebpf.log"; then
+              echo "::error::the eBPF object built with a placeholder hash"; exit 1
+            fi
+            python3 -B scripts/bot_pins.py ebpf-hash --from-log "$RUNNER_TEMP/ebpf.log"
+            nix build --no-link -L .#velstra-ebpf .#checks.x86_64-linux.ebpf-maps
+          fi
+      - name: Write the proposal
+        if: steps.revisions.outputs.changed == 'true'
+        env:
+          FABRIC: ${{ steps.revisions.outputs.fabric }}
+          WREN: ${{ steps.revisions.outputs.wren }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proposal"
+          git add -A
+          git diff --cached --binary --no-renames > "$RUNNER_TEMP/proposal/change.patch"
+          old() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$RUNNER_TEMP/old-pins.json" "$1"; }
+          line() {
+            if [ "$2" = "$3" ]; then echo "- $1: unchanged (\`${2:0:12}\`)"
+            else echo "- $1: \`${2:0:12}\` → \`${3:0:12}\`, https://github.com/Velstra/$1/compare/$2...$3"; fi
+          }
+          cat > "$RUNNER_TEMP/proposal/body.md" <<EOF
+          Moves Sentinel main to the current fabric and wren main, opened by velstra[bot] ([run]($RUN)).
+
+          $(line fabric "$(old fabric)" "$FABRIC")
+          $(line wren "$(old wren)" "$WREN")
+
+          \`flake.nix\` and \`flake.lock\` move together; when fabric moved, \`ebpfHash\` was measured by
+          building \`velstra-ebpf\` and \`checks.ebpf-maps\` from the new source. Before merging, the
+          datapath VM checks must be green: a stale or mismatched object fails the agent at load, and a
+          dead datapath can pass "not blocked" assertions for the wrong reason. A new git dependency in
+          fabric's Cargo.lock needs its \`outputHashes\` entry by hand.
+          EOF
+      - if: steps.revisions.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bot-pins
+          path: ${{ runner.temp }}/proposal
+          if-no-files-found: error
+          retention-days: 1
+
+  propose:
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    uses: ./.github/workflows/bot-propose.yml
+    with:
+      base: main
+      branch: bot/pins
+      title: "chore(deps): move fabric and wren to their main"
+      artifact: bot-pins
+      allowed-paths: |
+        flake\.nix
+        flake\.lock

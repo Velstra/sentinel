@@ -1,0 +1,118 @@
+# velstra[bot]: weekly nixpkgs update for main and the newest release/X.Y (docs/bot.md).
+#
+# The image's userspace CVE fixes arrive through the nixpkgs pin, and the
+# release gate refuses a pin older than 21 days (scripts/check_input_freshness.py).
+# Only the `nixpkgs` input moves: nixpkgs-ebpf and fenix build the eBPF
+# object and advance deliberately, with ebpfHash and the verifier matrix,
+# never with a CVE bump (flake.nix). fabric, wren and the frozen
+# fabric-legacy-napt fixture do not move either.
+#
+# The prepare job runs Nix without any credential; only bot-propose.yml holds one.
+
+name: velstra[bot] nixpkgs
+
+on:
+  schedule:
+    - cron: '41 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bot-nixpkgs
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: vars.VELSTRA_BOT_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      bases: ${{ steps.bases.outputs.bases }}
+    steps:
+      - name: main and the newest release/X.Y
+        id: bases
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          newest=$(git ls-remote --heads "https://github.com/$REPOSITORY.git" 'refs/heads/release/*' \
+            | sed -nE 's#^[0-9a-f]{40}\trefs/heads/(release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$#\1#p' \
+            | sort -t/ -k2,2V | tail -n 1)
+          python3 -c '
+          import json, sys
+          bases = ["main"] + [b for b in sys.argv[1:] if b]
+          print("bases=" + json.dumps([{"base": b, "id": b.replace("/", "-")} for b in bases]))
+          ' "$newest" >> "$GITHUB_OUTPUT"
+
+  prepare:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.bases) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ matrix.base }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Update nixpkgs only
+        run: |
+          set -euo pipefail
+          cp flake.lock "$RUNNER_TEMP/old.lock"
+          nix flake update nixpkgs
+          python3 -B scripts/check_source_pins.py .
+          python3 -c '
+          import json, sys
+          old, new = (json.load(open(p))["nodes"] for p in sys.argv[1:])
+          moved = sorted(k for k in set(old) | set(new) if k != "nixpkgs" and old.get(k) != new.get(k))
+          if moved:
+              sys.exit(f"inputs other than nixpkgs moved: {moved}")
+          ' "$RUNNER_TEMP/old.lock" flake.lock
+          python3 -B scripts/check_input_freshness.py --max-age-days 21
+      - name: Write the proposal
+        env:
+          BASE: ${{ matrix.base }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proposal"
+          git diff --binary --no-renames > "$RUNNER_TEMP/proposal/change.patch"
+          summary=$(python3 -B scripts/bot_pins.py nixpkgs-summary "$RUNNER_TEMP/old.lock" flake.lock)
+          cat > "$RUNNER_TEMP/proposal/body.md" <<EOF
+          Weekly nixpkgs update for \`$BASE\`, opened by velstra[bot] ([run]($RUN)).
+
+          $summary
+
+          Only the \`nixpkgs\` input moved. The release gate refuses a nixpkgs pin older than 21 days, so
+          a release from \`$BASE\` needs this (or a newer) update merged. A kernel or toolchain change in
+          the new pin shows in the kernel verifier and VM checks of this pull request.
+          EOF
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bot-nixpkgs-${{ matrix.id }}
+          path: ${{ runner.temp }}/proposal
+          if-no-files-found: error
+          retention-days: 1
+
+  propose:
+    needs: [plan, prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.bases) }}
+    uses: ./.github/workflows/bot-propose.yml
+    with:
+      base: ${{ matrix.base }}
+      branch: bot/nixpkgs/${{ matrix.base }}
+      title: "chore(deps): update nixpkgs on ${{ matrix.base }}"
+      artifact: bot-nixpkgs-${{ matrix.id }}
+      allowed-paths: |
+        flake\.lock
