@@ -54,7 +54,11 @@ the same commit. Existing releases are never overwritten.
   reviewers with self-review disabled. `community-attestation` has no
   reviewer and no wait timer: its job only signs the checksums of bytes an
   approved signing job produced and the package job tested, and it runs only
-  after them. As nobody approves it, no tag may enter it. The action verifies the
+  after them. As nobody approves it, no tag may enter it, and every branch
+  that may enter it must be protected by an active ruleset: no deletion, no
+  force push, changes only by pull request with at least one approval. The
+  environment check reads GitHub's rules for each of these branches and fails
+  closed when one is missing. The action verifies the
   reviewer/branch API configuration and a real independent human approval for
   the current run before loading keys or publishing. It does not infer an
   approval from a job merely having started (for example through bypass).

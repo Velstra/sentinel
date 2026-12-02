@@ -300,6 +300,69 @@ class ReleaseTests(unittest.TestCase):
         protection.validate(single_operator_environment(), {"total_count": 2, "branch_policies": [
             {"type": "branch", "name": "main"}, {"type": "tag", "name": "v*"}]}, single_operator=True)
 
+    def test_an_environment_nobody_approves_requires_protected_branches(self):
+        protected = [{"type": "deletion", "ruleset_id": 1}, {"type": "non_fast_forward", "ruleset_id": 1},
+                     {"type": "pull_request", "ruleset_id": 1, "parameters": {"required_approving_review_count": 1}},
+                     {"type": "required_status_checks", "ruleset_id": 1, "parameters": {}}]
+        protection.require_protected("release/1.0", protected)
+        protection.require_protected("main", [r for r in protected if r["type"] != "required_status_checks"])
+        weakened = {
+            "no rules": [], "no deletion rule": [r for r in protected if r["type"] != "deletion"],
+            "force push allowed": [r for r in protected if r["type"] != "non_fast_forward"],
+            "no pull request rule": [r for r in protected if r["type"] != "pull_request"],
+            "no approval": [r if r["type"] != "pull_request" else r | {"parameters": {
+                "required_approving_review_count": 0}} for r in protected],
+            "approval count not a number": [r if r["type"] != "pull_request" else r | {"parameters": {
+                "required_approving_review_count": "1"}} for r in protected],
+            "no parameters": [r if r["type"] != "pull_request" else {"type": "pull_request"} for r in protected],
+            "not a list": {"rules": protected}, "unavailable": None, "malformed": ["deletion"]}
+        for name, rules in weakened.items():
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                protection.require_protected("release/1.0", rules)
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "release/1.0"},
+                                                          {"type": "branch", "name": "main"}]}
+        self.assertEqual(protection.ungated_branches(ungated_environment(), branches), ["main", "release/1.0"])
+        self.assertEqual(protection.ungated_branches(single_operator_environment(), branches), [])
+
+    def test_the_environment_check_reads_the_rules_of_every_branch_that_may_enter_unapproved(self):
+        environment = ungated_environment()
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "main"},
+                                                          {"type": "branch", "name": "release/1.0"}]}
+        rules = [{"type": "deletion"}, {"type": "non_fast_forward"},
+                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1}}]
+        asked = []
+
+        def read(path):
+            asked.append(path)
+            if path.endswith("/community-attestation"):
+                return environment
+            if "/deployment-branch-policies" in path:
+                return branches
+            if "/rules/branches/" in path:
+                return [] if "release%2F1.0" in path and unprotected else rules
+            self.fail(path)
+
+        for unprotected in (False, True):
+            asked.clear()
+            with self.subTest(unprotected=unprotected), \
+                    patch.dict(os.environ, {"GITHUB_REPOSITORY": "Velstra/sentinel", "RELEASE_SINGLE_OPERATOR": "true"}), \
+                    patch("sys.stdout", new_callable=__import__("io").StringIO):
+                if unprotected:
+                    with self.assertRaisesRegex(ValueError, "release/1.0 may enter"):
+                        protection.check("community-attestation", read=read)
+                else:
+                    protection.check("community-attestation", read=read)
+                self.assertIn("repos/Velstra/sentinel/rules/branches/main?per_page=100", asked)
+                self.assertIn("repos/Velstra/sentinel/rules/branches/release%2F1.0?per_page=100", asked)
+        # A gated environment reads no branch rules.
+        asked.clear()
+        environment = single_operator_environment()
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "Velstra/sentinel", "RELEASE_SINGLE_OPERATOR": "true"}), \
+                patch("sys.stdout", new_callable=__import__("io").StringIO):
+            protection.check("community-signing", read=lambda path: read(path.replace("community-signing",
+                                                                                      "community-attestation")))
+        self.assertFalse([p for p in asked if "/rules/" in p])
+
     def test_attestation_needs_no_approval_but_the_attempt_policy_still_applies(self):
         with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "github-hosted"}), \
                 patch.object(attempts, "current", return_value=json.loads(json.dumps(attempts.FIRST))):

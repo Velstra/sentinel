@@ -127,6 +127,30 @@ def allowed_source(kind, name):
             or (kind == "branch" and isinstance(name, str) and bool(MAINTENANCE_BRANCH.fullmatch(name))))
 
 
+def require_protected(branch, rules):
+    """`rules` (GitHub's active rules for `branch`) keep anyone from changing
+    the branch alone: no deletion, no force push, and changes only by pull
+    request with at least one approval. An environment nobody approves is
+    only as safe as the branches that may enter it."""
+    if not isinstance(rules, list) or any(not isinstance(r, dict) for r in rules):
+        raise ValueError(f"branch rules of {branch} unavailable")
+    kinds = {r.get("type") for r in rules}
+    reviews = [r.get("parameters") or {} for r in rules if r.get("type") == "pull_request"]
+    if (not {"deletion", "non_fast_forward"} <= kinds
+            or not any(type(p.get("required_approving_review_count")) is int
+                       and p["required_approving_review_count"] >= 1 for p in reviews)):
+        raise ValueError(f"{branch} may enter an environment without a reviewer, so it must be protected: "
+                         "no deletion, no force push, pull requests with at least one approval")
+
+
+def ungated_branches(environment, branches):
+    """The branches that may enter `environment` when nobody approves it;
+    none when it has a reviewer. validate() allowed branches only."""
+    if gate(environment)["reviewer"]:
+        return []
+    return sorted(b["name"] for b in branches.get("branch_policies", []) if b.get("type") == "branch")
+
+
 def matched(logins, runs):
     """Some order of the approvers gives every run an approver it allows."""
     return any(all(login not in forbidden for login, forbidden in zip(order, runs))
@@ -197,25 +221,35 @@ def api(path):
     return response_document(release_attempts.gh_get(["--include", path]))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("environment")
-    parser.add_argument("--approved", action="store_true")
-    args = parser.parse_args()
-    root = f"repos/{os.environ['GITHUB_REPOSITORY']}/environments/{quote(args.environment, safe='')}"
-    environment = api(root)
-    if environment.get("name") != args.environment or type(environment.get("id")) is not int:
+def check(name, approved_run=False, read=None):
+    """Check the release environment `name` as the job sees it now, and with
+    `approved_run` the approvals of this run too."""
+    read = read or api
+    repository = os.environ["GITHUB_REPOSITORY"]
+    root = f"repos/{repository}/environments/{quote(name, safe='')}"
+    environment = read(root)
+    if environment.get("name") != name or type(environment.get("id")) is not int:
         raise ValueError("environment identity mismatch")
     single = single_operator_enabled()
-    validate(environment, api(root + f"/deployment-branch-policies?per_page={release_attempts.PAGE_SIZE}"), single)
-    if args.approved:
-        record = approved(environment, api(f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-                                           f"{os.environ['GITHUB_RUN_ID']}/approvals"),
+    policies = read(root + f"/deployment-branch-policies?per_page={release_attempts.PAGE_SIZE}")
+    validate(environment, policies, single)
+    for branch in ungated_branches(environment, policies):
+        require_protected(branch, read(f"repos/{repository}/rules/branches/{quote(branch, safe='')}?per_page=100"))
+    if approved_run:
+        record = approved(environment, read(f"repos/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}/approvals"),
                           {os.environ.get("GITHUB_ACTOR"), os.environ.get("GITHUB_TRIGGERING_ACTOR")}, single,
-                          ENVIRONMENT_JOBS[args.environment])
+                          ENVIRONMENT_JOBS[name])
         rerun = sorted(record["checks"]) + sorted(record["jobs"])
         if rerun:
             print(f"::notice title=Re-run attempt::attempt {record['attempt']} follows failed jobs re-run: "
                   + ", ".join(rerun))
     if single:
-        print(f"::notice title={args.environment}::{approvals_statement()}")
+        print(f"::notice title={name}::{approvals_statement()}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("environment")
+    parser.add_argument("--approved", action="store_true")
+    args = parser.parse_args()
+    check(args.environment, args.approved)
