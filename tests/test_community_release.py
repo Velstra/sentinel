@@ -33,6 +33,9 @@ with patch.dict(sys.modules, {"community_release": release, "check_release_envir
     publisher = load("publish_community")
 
 
+SINGLE_OPERATOR_STATEMENT = ("Release approvals: single-operator mode (one maintainer approves signing after a "
+                             "wait timer \u2265 30 min and approves publication; the attestation of the signed "
+                             "artifacts has no gate of its own).")
 # A gh command that succeeded.
 GH_OK = __import__("types").SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -50,7 +53,7 @@ def process_is_dead(pid):
     return stat.rsplit(")", 1)[1].split()[0] in ("Z", "X")
 
 
-def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review=False):
+def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review=False, name="community-signing"):
     """GitHub's environment shape: one reviewer, a wait timer, custom branches."""
     rules = [{"id": 2, "node_id": "R", "type": "required_reviewers", "prevent_self_review": prevent_self_review,
               "reviewers": list(reviewers) if reviewers != () else
@@ -58,7 +61,14 @@ def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review
              {"id": 3, "node_id": "B", "type": "branch_policy"}]
     if wait_timer is not None:
         rules.insert(0, {"id": 1, "node_id": "W", "type": "wait_timer", "wait_timer": wait_timer})
-    return {"id": 7, "name": "community-signing", "protection_rules": rules, "can_admins_bypass": False,
+    return {"id": 7, "name": name, "protection_rules": rules, "can_admins_bypass": False,
+            "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+
+def ungated_environment(name="community-attestation"):
+    """GitHub's shape of an environment with only a branch restriction."""
+    return {"id": 8, "name": name, "protection_rules": [{"id": 3, "node_id": "B", "type": "branch_policy"}],
+            "can_admins_bypass": False,
             "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
 
 
@@ -237,6 +247,74 @@ class ReleaseTests(unittest.TestCase):
             protection.validate(single_operator_environment() | {"deployment_branch_policy": None},
                                 branches, single_operator=True)
 
+    def test_each_environment_has_the_gate_the_owner_chose(self):
+        self.assertEqual(sorted(protection.GATES), sorted(protection.ENVIRONMENT_JOBS))
+        self.assertEqual(protection.GATES["community-signing"], {"reviewer": True, "wait": 30})
+        self.assertEqual(protection.GATES["community-publish"], {"reviewer": True, "wait": None})
+        self.assertEqual(protection.GATES["community-attestation"], {"reviewer": False, "wait": None})
+
+    def test_publication_takes_an_approval_without_a_wait_timer(self):
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "main"},
+                                                          {"type": "branch", "name": "release/1.0"}]}
+        publish = lambda **kw: single_operator_environment(name="community-publish", **kw)
+        protection.validate(publish(wait_timer=None), branches, single_operator=True)
+        protection.validate(publish(wait_timer=0), branches, single_operator=True)
+        for environment in (publish(wait_timer=30), publish(wait_timer=1), publish(wait_timer=None, reviewers=[]),
+                            publish(wait_timer=None) | {"can_admins_bypass": True},
+                            publish(wait_timer=None) | {"protection_rules": []},
+                            publish(wait_timer=-1)):
+            with self.subTest(environment=environment), self.assertRaises(ValueError):
+                protection.validate(environment, branches, single_operator=True)
+        # The two-person rule still holds for publication.
+        with self.assertRaisesRegex(ValueError, "prevent-self-review"):
+            protection.validate(publish(wait_timer=None), branches)
+        protection.validate(publish(wait_timer=None, prevent_self_review=True), branches)
+
+    def test_signing_keeps_its_reviewer_and_abort_window(self):
+        branches = {"total_count": 1, "branch_policies": [{"type": "branch", "name": "main"}]}
+        for wait_timer in (None, 0, 29):
+            with self.subTest(wait_timer=wait_timer), self.assertRaisesRegex(ValueError, "at least 30 minutes"):
+                protection.validate(single_operator_environment(wait_timer=wait_timer), branches, single_operator=True)
+
+    def test_attestation_has_no_gate_but_its_branches(self):
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "main"},
+                                                          {"type": "branch", "name": "release/1.0"}]}
+        for single in (True, False):
+            with self.subTest(single_operator=single):
+                protection.validate(ungated_environment(), branches, single_operator=single)
+                for environment in (single_operator_environment(name="community-attestation"),
+                                    single_operator_environment(name="community-attestation", wait_timer=None),
+                                    ungated_environment() | {"protection_rules": [
+                                        {"type": "wait_timer", "wait_timer": 30}]},
+                                    ungated_environment() | {"can_admins_bypass": True},
+                                    ungated_environment() | {"deployment_branch_policy": None},
+                                    ungated_environment() | {"deployment_branch_policy": {
+                                        "protected_branches": True, "custom_branch_policies": False}}):
+                    with self.subTest(environment=environment), self.assertRaises(ValueError):
+                        protection.validate(environment, branches, single_operator=single)
+                # Without a reviewer, pushing a tag must not reach its key.
+                with self.assertRaisesRegex(ValueError, "no tags"):
+                    protection.validate(ungated_environment(), {"total_count": 2, "branch_policies": [
+                        {"type": "branch", "name": "main"}, {"type": "tag", "name": "v*"}]}, single_operator=single)
+        # The gated environments may still carry the tag policy.
+        protection.validate(single_operator_environment(), {"total_count": 2, "branch_policies": [
+            {"type": "branch", "name": "main"}, {"type": "tag", "name": "v*"}]}, single_operator=True)
+
+    def test_attestation_needs_no_approval_but_the_attempt_policy_still_applies(self):
+        with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "github-hosted"}), \
+                patch.object(attempts, "current", return_value=json.loads(json.dumps(attempts.FIRST))):
+            for single in (True, False):
+                protection.approved(ungated_environment(), [], {"owner"}, single_operator=single, job="seal")
+            with self.assertRaisesRegex(ValueError, "approval"):
+                protection.approved(single_operator_environment(), [], {"owner"}, single_operator=True, job="sign")
+        with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "self-hosted"}), \
+                patch.object(attempts, "current", return_value=json.loads(json.dumps(attempts.FIRST))), \
+                self.assertRaisesRegex(ValueError, "GitHub-hosted"):
+            protection.approved(ungated_environment(), [], {"owner"}, job="seal")
+        with patch.object(attempts, "current", side_effect=ValueError("only a failed job may run again")), \
+                self.assertRaisesRegex(ValueError, "only a failed job"):
+            protection.approved(ungated_environment(), [], {"owner"}, job="seal")
+
     def test_single_operator_approval_may_be_self_but_must_exist(self):
         environment = {"id": 7}
         mine = {"environments": [{"id": 7}], "state": "approved", "user": {"type": "User", "login": "owner"}}
@@ -255,8 +333,7 @@ class ReleaseTests(unittest.TestCase):
     def test_single_operator_releases_say_so(self):
         with patch.dict(os.environ, {"RELEASE_SINGLE_OPERATOR": "true"}):
             statement = protection.approvals_statement()
-        self.assertEqual(statement, "Release approvals: single-operator mode "
-                                    "(one maintainer, wait timer \u2265 30 min).")
+        self.assertEqual(statement, SINGLE_OPERATOR_STATEMENT)
         with patch.dict(os.environ, {"RELEASE_SINGLE_OPERATOR": "false"}):
             self.assertIsNone(protection.approvals_statement())
 
@@ -1446,8 +1523,7 @@ class PublicationContracts(unittest.TestCase):
                                          "Regression checks and every release job ran on GitHub-hosted "
                                          "runners (ubuntu-24.04)."))
         single = self.draft_body({"RELEASE_SINGLE_OPERATOR": "true"})
-        self.assertEqual(single, default + "\n\nRelease approvals: single-operator mode "
-                                           "(one maintainer, wait timer \u2265 30 min).")
+        self.assertEqual(single, default + "\n\n" + SINGLE_OPERATOR_STATEMENT)
 
     def test_release_body_names_the_runners_of_the_regression_checks(self):
         body = self.draft_body({}, {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"})

@@ -47,10 +47,14 @@ the same commit. Existing releases are never overwritten.
 ## One-time prerequisites
 
 - Configure distinct `community-signing`, `community-attestation` and
-  `community-publish` environments with
-  required reviewers, self-review disabled, administrator bypass disabled,
+  `community-publish` environments, each with administrator bypass disabled
   and only branch `main`, the exact maintenance branches `release/MAJOR.MINOR`
-  in use (no patterns) and optionally tag `v*` allowed. The action verifies the
+  in use (no patterns) and, except for `community-attestation`, optionally
+  tag `v*` allowed. `community-signing` and `community-publish` need required
+  reviewers with self-review disabled. `community-attestation` has no
+  reviewer and no wait timer: its job only signs the checksums of bytes an
+  approved signing job produced and the package job tested, and it runs only
+  after them. As nobody approves it, no tag may enter it. The action verifies the
   reviewer/branch API configuration and a real independent human approval for
   the current run before loading keys or publishing. It does not infer an
   approval from a job merely having started (for example through bypass).
@@ -85,28 +89,33 @@ with one maintainer can never meet it. Setting the repository variable
 `RELEASE_SINGLE_OPERATOR` to exactly `true` replaces it with this rule; any
 other value, or no variable, keeps the two-person rule.
 
-For each of `community-signing`, `community-attestation` and
-`community-publish` the action then requires:
+The action then requires (`GATES` in `scripts/check_release_environment.py`):
 
-- exactly one required-reviewers rule naming at least one reviewer
-  (self-review may be allowed);
-- administrator bypass disabled;
-- a wait timer of at least 30 minutes
-  (`SINGLE_OPERATOR_MIN_WAIT_MINUTES` in `scripts/check_release_environment.py`);
-- the same branch policies as above: `main`, optionally tag `v*`.
+- `community-signing`: exactly one required-reviewers rule naming at least
+  one reviewer (self-review may be allowed), and a wait timer of at least 30
+  minutes (`SINGLE_OPERATOR_MIN_WAIT_MINUTES`): the window in which the
+  maintainer can still abort a run;
+- `community-publish`: the same reviewer rule, and no wait timer;
+- `community-attestation`: no reviewer and no wait timer, as in the
+  two-person mode;
+- administrator bypass disabled and the branch policies above, everywhere.
 
-Each signing, attestation and publication job still requires a real
-`approved` review in its own environment by a GitHub `User` account, one for
-each time the job runs ([approvals](#re-runs-after-a-failure)). The maintainer may approve their own run, but the job having
-started is never taken as an approval. The release body ends with
-"Release approvals: single-operator mode (one maintainer, wait timer ≥ 30
-min).", and each environment check writes the same line as a run annotation.
+Each signing and publication job still requires a real `approved` review in
+its own environment by a GitHub `User` account, one for each time the job runs
+([approvals](#re-runs-after-a-failure)). The maintainer may approve their own
+run, but the job having started is never taken as an approval. The release
+body ends with "Release approvals: single-operator mode (one maintainer
+approves signing after a wait timer ≥ 30 min and approves publication; the
+attestation of the signed artifacts has no gate of its own).", and each
+environment check writes the same line as a run annotation.
 
 What it protects against: a stolen workflow-scoped or repository-write token
 cannot release on its own. It cannot approve a deployment, and the wait timer
-holds each protected job for at least 30 minutes, which gives the maintainer
-time to reject the run or cancel it. Bypass is off, so an administrator
-cannot start a waiting job past the review and the timer.
+holds signing for at least 30 minutes, which gives the maintainer time to
+reject the run or cancel it before any key is loaded. Nothing is attested
+that an approved signing job did not produce, and nothing is published
+without a second approval. Bypass is off, so an administrator cannot start a
+waiting job past the review and the timer.
 
 What it does not protect against: there is no second person. A compromised
 maintainer account or a token with the maintainer's approval rights can
@@ -119,9 +128,9 @@ deployment-review notifications while single-operator mode is on.
 
 To switch back, once a second maintainer exists, delete the variable
 (`gh variable delete RELEASE_SINGLE_OPERATOR`) or set it to `false`, then
-enable self-review prevention on all three environments and add the
-independent reviewer. The next run enforces the two-person rule again;
-the wait timers may stay.
+enable self-review prevention on `community-signing` and `community-publish`
+and add the independent reviewer. The next run enforces the two-person rule
+again; the signing wait timer may stay.
 
 ## What is verified
 
@@ -188,8 +197,8 @@ which job ran in which attempt and refuses anything else:
   is a phantom: it is ignored once the run has moved on to sign, which shows
   GitHub no longer waits for it, and always in an earlier attempt.
 
-**Approvals.** Every run of sign, seal or publish needs an approval of its
-own, given in the attempt that runs it; GitHub asks for it again whenever such
+**Approvals.** Every run of sign or publish needs an approval of its
+own, given in the attempt that runs it (seal has no gate); GitHub asks for it again whenever such
 a job runs again. GitHub's review history for a run covers all its attempts and
 says neither when nor in which attempt a review was given; a wait timer that
 elapsed is listed as an approval by `github-actions[bot]`. So
