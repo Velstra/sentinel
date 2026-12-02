@@ -14,9 +14,10 @@ do not). A maintainer reviews and merges every one of them.
 | `bot-nixpkgs.yml` | weekly | `main` and the newest `release/X.Y`: `nix flake update nixpkgs` and nothing else; the release gate refuses a nixpkgs pin older than 21 days |
 | `bot-forward-merge.yml` | daily | `release/X.Y` into `main` when the maintenance branch has commits that `main` lacks ([branches](branches.md)) |
 
-fabric, wren and cloud have their own `bot-release-pr.yml`. The private
-repositories have equivalent workflows: the Enterprise source lock follows
-new Sentinel release tags, and the website follows new releases.
+fabric, wren and cloud have their own `bot-release-pr.yml`. The App is
+installed on these four public repositories only. The private repositories
+cannot confine a key to `main` or protect a branch on their plan, so their
+equivalent chores stay manual, with local helper scripts.
 
 ## What it never does
 
@@ -50,9 +51,14 @@ Every workflow is dormant until the repository variable
 1. `prepare` runs the build tools (Nix, cargo-release) with a read-only
    `GITHUB_TOKEN` and no secret, and uploads a patch and the pull request
    text.
-2. `bot-propose.yml` applies that patch to the tip of the base branch,
-   refuses any changed path outside the calling workflow's allow-list, and
-   only then mints the token and opens or updates the pull request.
+2. `bot-propose.yml` refuses a patch whose text renames, copies, deletes,
+   changes a mode or carries binary data, applies it to the tip of the base
+   branch, and reads the result back from the index: every change must be an
+   added or modified regular file (mode 100644) at a path on the calling
+   workflow's allow-list. Only then does it mint the token and open or
+   update the pull request; any refusal resets the checkout and fails.
+   `tests/test_bot_propose.py` runs this step as written against crafted
+   patches (`bot-selftest.yml`).
 
 The private key is a secret of the `velstra-bot` environment. Its deployment
 branch policy allows only `main`, so a workflow edited on any other branch
@@ -60,20 +66,24 @@ cannot read it. Scheduled runs always use the workflow files on `main`.
 
 ## Branch and tag rules
 
-The bot's `contents: write` would let it push to any branch that no rule
-protects. Each public repository therefore needs a ruleset (Settings →
-Rules → Rulesets) that the bot cannot bypass:
+The bot's `contents: write` would let it push to any branch or tag that no
+rule protects. Each public repository therefore has two rulesets (Settings →
+Rules → Rulesets) that only the Repository admin role (the maintainer) may
+bypass; the App is never on a bypass list:
 
-- Branches `main` and each `release/X.Y` (name them exactly; `release/*`
-  would also match pull request branches): restrict deletions, block force
-  pushes, require a pull request before merging. Bypass: Repository admin.
-- Tags `v*` (and `sentinel-v*` in fabric and wren): restrict creations,
-  updates and deletions. Bypass: Repository admin. Push the signed tag
-  before the release workflow publishes; with the rule in place a release
-  cannot create its tag implicitly.
+- Branches: the default branch and `refs/heads/release/**`. No deletion, no
+  force push; changes only through a pull request with one approval and the
+  repository's CI checks passing (as reported by GitHub Actions). A bot or
+  Dependabot pull request therefore needs the maintainer's approval; the
+  maintainer's own pull requests and pushes go through the bypass.
+- Tags: all tags. No creation, update or deletion. The maintainer pushes
+  every signed tag (`vX.Y.Z`, `sentinel-vX.Y.Z`) through the bypass, before
+  the release workflow publishes; a workflow token cannot create one.
 
-Requiring signed commits is compatible: the bot's commits and merge commits
-made on GitHub are signed by GitHub, and maintainer commits are GPG-signed.
+Because `release/**` is protected, pull request branches use other prefixes
+([branches](branches.md#pull-request-branches)). Requiring signed commits is
+compatible: the bot's commits and merge commits made on GitHub are signed by
+GitHub, and maintainer commits are GPG-signed.
 
 ## Branch names
 

@@ -62,7 +62,7 @@ No release branches: one line, released from `main` as `vA.B.C`.
 
 ## Pull request branches
 
-Use a prefix that cannot be mistaken for a maintenance line, e.g.
-`fix/...`, `feat/...`, or `release/X.Y.Z-topic` for release work.
-velstra[bot] writes only `bot/*`. Rulesets name `main` and each
-`release/X.Y` exactly (see [bot.md](bot.md#branch-and-tag-rules)).
+Everything under `release/` is protected like `main` (see
+[bot.md](bot.md#branch-and-tag-rules)), so only `release/X.Y` itself lives
+there. Pull request branches use `fix/...`, `feat/...`, `chore/...`, or
+`prep/X.Y.Z-topic` for release work. velstra[bot] writes only `bot/*`.
