@@ -76,6 +76,10 @@ struct Cache {
     invalidated: bool,
     revision: u64,
     exhausted: bool,
+    // When the refresh that produced `value` began.
+    value_started: Option<Instant>,
+    // Job ids a lookup did not find, with when they were first missed.
+    misses: std::collections::VecDeque<(String, Instant)>,
 }
 
 #[derive(Default)]
@@ -90,6 +94,7 @@ pub(crate) struct Observer {
 struct Refresh {
     observer: Arc<Observer>,
     revision: u64,
+    started: Instant,
     completed: bool,
     // Never move this permit into the request/JoinHandle/deadline future.
     _permit: Permit,
@@ -119,6 +124,7 @@ impl Refresh {
             match result {
                 Ok(value) => {
                     cache.value = Some(value);
+                    cache.value_started = Some(self.started);
                     cache.observed_at = Some(Instant::now());
                     cache.error = None;
                     cache.invalidated = false;
@@ -199,11 +205,11 @@ impl Observer {
         let Some(permit) = self.observation_gate.enter() else {
             return;
         };
+        let now = Instant::now();
         let revision = {
             let Ok(mut cache) = self.cache.lock() else {
                 return;
             };
-            let now = Instant::now();
             if cache.exhausted
                 || cache
                     .started_at
@@ -218,6 +224,7 @@ impl Observer {
         let refresh = Refresh {
             observer: Arc::clone(self),
             revision,
+            started: now,
             completed: false,
             _permit: permit,
         };
@@ -316,15 +323,44 @@ impl Observer {
         if view.status.unavailable == Some(Code::UnsupportedRuntime) {
             return Err(Error(Code::UnsupportedRuntime));
         }
-        // A cold/stale cache cannot truthfully declare a newly accepted job
-        // missing. The caller keeps its request ID and retries observation.
-        Err(Error(
-            if view.observation.state == Freshness::Fresh && view.status.generation.is_some() {
-                Code::NotFound
-            } else {
-                Code::StateUnavailable
-            },
-        ))
+        // Only an observation that began after this id was first missed can
+        // truthfully declare it not retained: a fresh value may predate a job
+        // the CLI (or another request) has just created. Until then the
+        // caller keeps its request ID and retries (StateUnavailable).
+        let fresh = view.observation.state == Freshness::Fresh && view.status.generation.is_some();
+        Err(Error(if fresh && self.looked_for_since_missed(id) {
+            Code::NotFound
+        } else {
+            Code::StateUnavailable
+        }))
+    }
+
+    // Whether the cached value comes from an observation that began after
+    // `id` was first missed and still does not hold it. Records the first
+    // miss; the bound only costs an evicted id one more retry.
+    fn looked_for_since_missed(&self, id: &str) -> bool {
+        const MAX_MISSES: usize = 32;
+        let Ok(mut cache) = self.cache.lock() else {
+            return false;
+        };
+        if cache
+            .value
+            .as_ref()
+            .is_some_and(|status| status.jobs.iter().any(|job| job.id == id))
+        {
+            return false; // arrived since the view: the retry finds it
+        }
+        let first = match cache.misses.iter().find(|(missed, _)| missed == id) {
+            Some((_, at)) => *at,
+            None => {
+                if cache.misses.len() >= MAX_MISSES {
+                    cache.misses.pop_front();
+                }
+                cache.misses.push_back((id.to_string(), Instant::now()));
+                return false;
+            }
+        };
+        cache.value_started.is_some_and(|started| started > first)
     }
 }
 
@@ -647,5 +683,64 @@ mod tests {
                 .state,
             Freshness::Unavailable
         );
+    }
+
+    fn job_view(id: &str) -> JobView {
+        JobView {
+            id: id.into(),
+            request_id: "e".repeat(32),
+            action: crate::update_jobs::Action::Check,
+            phase: crate::update_jobs::Phase::Accepted,
+            started_utc: 1,
+            boot_id: "12345678-1234-1234-1234-123456789abc".into(),
+            error: None,
+            message: None,
+            staged: None,
+            offer: None,
+        }
+    }
+
+    fn lookup(observer: &Arc<Observer>, id: &str) -> Result<String, Code> {
+        observer
+            .job(PathBuf::from("/fixture"), true, id)
+            .map(|reply| reply.job.id)
+            .map_err(|error| error.0)
+    }
+
+    #[tokio::test]
+    async fn observer_never_reports_a_job_missing_that_no_later_observation_has_looked_for() {
+        // The CLI creates a job in the store and prints its id; an API client
+        // asks for it at once. The cached observation predates the job but is
+        // still "fresh" for FRESH_FOR, and answering 404 "not retained" there
+        // made clients abandon a real job (VM: 404 at 0.01 s, 200 at 0.53 s).
+        let created = "1".repeat(64);
+        let absent = "2".repeat(64);
+        let store = Arc::new(Mutex::new(sample("before")));
+        let observer = Arc::new(Observer::default());
+        let source = Arc::clone(&store);
+        observer.set_fixture_collector(Arc::new(move || Ok(source.lock().unwrap().clone())));
+        assert_eq!(lookup(&observer, &absent), Err(Code::StateUnavailable)); // cold cache
+        idle(&observer, true).await;
+        assert_eq!(
+            observer.view(false, Instant::now()).observation.state,
+            Freshness::Fresh
+        );
+
+        // The job appears in the store after the last observation.
+        {
+            let mut status = store.lock().unwrap();
+            status.generation = Some("after".into());
+            status.jobs.push(job_view(&created));
+        }
+        assert_eq!(lookup(&observer, &created), Err(Code::StateUnavailable));
+        assert_eq!(lookup(&observer, &absent), Err(Code::StateUnavailable));
+
+        // An observation that began after the first miss decides: the new job
+        // is found, an id it does not hold is truthfully not retained.
+        tokio::time::sleep(REFRESH_INTERVAL + Duration::from_millis(100)).await;
+        let _ = lookup(&observer, &created); // starts that observation
+        idle(&observer, true).await;
+        assert_eq!(lookup(&observer, &created), Ok(created.clone()));
+        assert_eq!(lookup(&observer, &absent), Err(Code::NotFound));
     }
 }

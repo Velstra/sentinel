@@ -6,7 +6,8 @@ on:
       - 'scripts/check_book.py'
       - '.github/workflows/docs.yml'
   push:
-    branches: [main]
+    # Pages deploy from main only (see deploy); release branches build and check.
+    branches: [main, 'release/**']
     paths:
       - 'docs/**'
       - 'scripts/check_book.py'

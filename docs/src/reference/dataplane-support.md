@@ -39,7 +39,7 @@ flowchart LR
 | XDP redirects | Fabric has explicit IPv4 FIB, load-balancer and overlay redirect paths. Those do **not** establish an established-flow fast path for the Sentinel router/NAT configuration. |
 | Generic/SKB XDP | Driver fallback, not native-XDP performance. Native mode and each NIC driver require separate qualification. |
 | HA | Experimental. The `ha-*`, `conntracksync` and `vrrp` checks cover witness and two-node election, failover with state, masquerade and SYN proxy failover; that is not clearance for every partition or witness-loss case. Rolling upgrades across a policy-digest change are not hitless (see the [1.0.0 release notes](../release-notes-1.0.0.md)). |
-| Kernel compatibility | The appliance kernel is 6.18 (6.18.65 in 1.0.1; 1.0.0 shipped 6.12). The 6.18 check loads the object on the image's own kernel, the 6.12 check on nixpkgs' 6.12 for hosts that still run it. 6.6 is no longer a supported kernel (since 1.0.1). |
+| Kernel compatibility | The appliance kernel is 6.18 (6.18.66 in 1.0.2, 6.18.65 in 1.0.1; 1.0.0 shipped 6.12). The 6.18 check loads the object on the image's own kernel, the 6.12 check on nixpkgs' 6.12 for hosts that still run it. 6.6 is no longer a supported kernel (since 1.0.1). |
 
 An unsupported case is an open bug, not a silent success: the differential gate has no `xfail` list. No Mpps-per-core figures exist for a Sentinel established-flow redirect path.
 

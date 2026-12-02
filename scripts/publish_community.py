@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Create a draft, verify uploaded bytes, then expose the release atomically."""
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
 import subprocess
+import ssl
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -20,7 +22,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from check_release_environment import approvals_statement  # noqa: E402
 from community_release import (BUILD_STAGES, HOSTED_LABEL, STALL_SECONDS, build_stalls, digest,  # noqa: E402
-                               regression_runner, rerun_attempts, source, verify_bundle, version)
+                               dispatch_branch, regression_runner, require_series, rerun_attempts, source,
+                               verify_bundle, version)
 import release_attempts  # noqa: E402
 
 
@@ -29,9 +32,14 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError("GitHub API redirects are forbidden")
 
 
+# A request that got no complete answer: the connection broke, was reset or
+# timed out, or the TLS session failed, before or while the body was read.
+TRANSPORT_ERRORS = (URLError, TimeoutError, ConnectionError, http.client.HTTPException, ssl.SSLError)
+
+
 def api(path, payload=None, method="GET", missing=False, sleep=time.sleep):
     """One GitHub API call. A read (GET) is retried after a server error
-    (HTTP 5xx) or a network failure, like release_attempts' reads; a write
+    (HTTP 5xx) or a transport failure, like release_attempts' reads; a write
     is never repeated."""
     request = Request("https://api.github.com/" + path,
                       data=json.dumps(payload).encode() if payload is not None else None,
@@ -50,7 +58,7 @@ def api(path, payload=None, method="GET", missing=False, sleep=time.sleep):
             if error.code < 500 or not delays:
                 raise
             last = error
-        except (URLError, TimeoutError) as error:
+        except TRANSPORT_ERRORS as error:
             if not delays:
                 raise
             last = error
@@ -104,7 +112,9 @@ def runner_statement(directory):
     if (not isinstance(record, dict) or record.get("class") != "self-hosted-ephemeral"
             or regression_runner(record.get("label"))["record"] != record):
         raise ValueError("the bundle does not say which runners ran the regression checks")
-    return f"Regression checks ran on self-hosted ephemeral runners (runner label {record['label']})."
+    return (f"Regression checks ran on self-hosted ephemeral runners (runner label {record['label']}), "
+            f"except these timing-sensitive ones, which ran on GitHub-hosted runners ({HOSTED_LABEL}): "
+            + ", ".join(record["github_hosted_checks"]) + ".")
 
 
 def attempts_text(attempts):
@@ -152,35 +162,61 @@ def rerun_statement(directory):
     return "\n\n".join(lines)
 
 
+def read_back(release, repository, scratch, run=None, sleep=time.sleep):
+    """Download the draft's assets, a read: retried like release_attempts'
+    reads, each attempt into an empty directory of its own. Returns the files."""
+    run = run or subprocess.run
+    tries = iter(range(1, len(release_attempts.API_RETRY_DELAYS) + 2))
+
+    def once():
+        target = scratch / f"attempt-{next(tries)}"
+        target.mkdir()
+        once.target = target
+        return run(["gh", "release", "download", release, "--repo", repository, "--dir", str(target)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=3600)
+
+    release_attempts.retrying(["release", "download", release], once, sleep)
+    return sorted(once.target.iterdir())
+
+
 def publish(directory):
     if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-            or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("RELEASE_PUBLISH_REQUESTED") != "true"
             or os.environ.get("GITHUB_RUN_ATTEMPT") not in
             {str(n) for n in range(1, release_attempts.MAX_ATTEMPT + 1)}):
-        raise ValueError("publication requires an explicitly requested main dispatch, "
+        raise ValueError("publication requires an explicitly requested dispatch, "
                          f"in its first attempt or one of its re-runs (attempts 1 to {release_attempts.MAX_ATTEMPT})")
+    # main, or the release/MAJOR.MINOR branch of the release's own series.
+    branch = dispatch_branch(os.environ.get("GITHUB_REF"))
     verify_bundle(directory)
     release = version(os.environ["RELEASE_VERSION"])
+    require_series(branch, release)
     sha = source()
     repository = os.environ["GITHUB_REPOSITORY"]
     if repository != "Velstra/sentinel":
         raise ValueError("publication is restricted to Velstra/sentinel")
     root = f"repos/{repository}"
-    comparison = api(root + f"/compare/{sha}...main")
+    comparison = api(root + f"/compare/{sha}...{quote(branch, safe='/')}")
     if comparison.get("status") not in ("identical", "ahead"):
-        raise ValueError("qualified source is no longer on main")
+        raise ValueError(f"qualified source is no longer on {branch}")
     if api(root + "/releases/tags/" + quote(release, safe=""), missing=True) is not None:
         raise ValueError("release already exists; never overwrite or clobber its assets")
+    # The maintainer pushes the signed tag; the release never creates one.
+    # Without it, publishing the draft would make GitHub create a lightweight
+    # tag with the job's token, which the tag ruleset refuses only after the
+    # whole upload, leaving a draft no re-run can see.
     tag = api(root + "/git/ref/tags/" + quote(release, safe=""), missing=True)
-    if tag is not None:
-        target = tag["object"]
-        for _ in range(8):
-            if target["type"] == "commit": break
-            if target["type"] != "tag": raise ValueError("invalid tag target")
-            target = api(root + "/git/tags/" + target["sha"])["object"]
-        if target.get("type") != "commit" or target.get("sha") != sha:
-            raise ValueError("existing tag does not identify the qualified source")
+    if tag is None:
+        raise ValueError(f"push the signed tag {release} before publishing")
+    target = tag.get("object") or {}
+    if target.get("type") != "tag":
+        raise ValueError(f"{release} must be an annotated, signed tag, not a lightweight one")
+    for _ in range(8):
+        if target.get("type") == "commit": break
+        if target.get("type") != "tag": raise ValueError("invalid tag target")
+        target = api(root + "/git/tags/" + target["sha"])["object"]
+    if target.get("type") != "commit" or target.get("sha") != sha:
+        raise ValueError("existing tag does not identify the qualified source")
     body = ("ISO installer, QCOW2 appliance and compressed RAW disk. Verify SHA256SUMS.gpg "
             "using the independently published release fingerprint before installing.\n\n"
             "The live ISO currently requires Secure Boot disabled; the installed disk uses "
@@ -196,7 +232,7 @@ def publish(directory):
         if line:
             body += "\n\n" + line
     created = api(root + "/releases", {
-        "tag_name": release, "target_commitish": sha, "name": f"Sentinel {release}",
+        "tag_name": release, "name": f"Sentinel {release}",
         "draft": True, "prerelease": "-rc." in release, "body": body}, method="POST")
     if created.get("draft") is not True or created.get("tag_name") != release:
         raise ValueError("server did not create the expected draft")
@@ -205,9 +241,7 @@ def publish(directory):
                     *[str(p) for p in paths]], check=True, timeout=3600)
     # A successful upload API call alone is not a byte-for-byte publication check.
     with tempfile.TemporaryDirectory(prefix="sentinel-release-readback-", dir=os.environ.get("RUNNER_TEMP")) as temp:
-        subprocess.run(["gh", "release", "download", release, "--repo", repository,
-                        "--dir", temp], check=True, timeout=3600)
-        downloaded = sorted(Path(temp).iterdir())
+        downloaded = read_back(release, repository, Path(temp))
         if {p.name: digest(p) for p in downloaded} != {p.name: digest(p) for p in paths}:
             raise ValueError("uploaded artifact inventory or bytes differ; draft retained")
     verify_bundle(directory)
