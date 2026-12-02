@@ -10,7 +10,7 @@ WORKFLOW = ROOT / ".github/workflows/release-community.yml"
 USERNS = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
 # The only label a job that builds, signs, packages or publishes may run on.
 HOSTED = "ubuntu-24.04"
-SELECTED_RUNNER = "${{ fromJSON(needs.plan.outputs.regression_runs_on) }}"
+SELECTED_RUNNER = "${{ matrix.runs_on }}"
 RETRY_IF = "if: steps.checkout.outcome == 'failure'"
 # wizard-encrypted in release run 45345375933, the longest healthy regression
 # job; runners are slower still under night-time load.
@@ -71,8 +71,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 runs_on = re.findall(r"(?m)^    runs-on: (.*)$", block)
                 self.assertEqual(runs_on, [SELECTED_RUNNER if name == "regressions" else HOSTED])
                 if name not in ("plan", "regressions"):
-                    self.assertNotIn("regression_runs_on", block)
+                    self.assertNotIn("regression_matrix", block)
+                    self.assertNotIn("matrix.runs_on", block)
                     self.assertNotIn("inputs.regression_runner", block)
+        regressions = self.jobs["regressions"]
+        self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.regression_matrix) }}", regressions)
+        # The re-run policy knows a regression job by this name only.
+        self.assertRegex(regressions, r"(?m)^    name: regressions \(\$\{\{ matrix\.check \}\}\)$")
+        self.assertTrue(release.release_attempts.REGRESSION.fullmatch("regressions (ha-pair)"))
 
     def test_a_self_hosted_regression_job_holds_no_secret_and_may_write_nothing(self):
         block = self.jobs["regressions"]
@@ -87,9 +93,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertRegex(dispatch, r"(?m)^      regression_runner:\n(?:        .*\n)*        type: string\n")
         plan = self.jobs["plan"]
         self.assertIn("REGRESSION_RUNNER: ${{ inputs.regression_runner || 'github' }}", plan)
-        self.assertRegex(plan, r'\n            python3 scripts/community_release.py runner --runner "\$REGRESSION_RUNNER"\n'
-                               r'          \} >> "\$GITHUB_OUTPUT"\n')
-        for output in ("regression_runner", "regression_runs_on", "regression_max_parallel"):
+        self.assertRegex(plan, r'\n            python3 scripts/community_release.py runner --runner "\$REGRESSION_RUNNER"'
+                               r' --catalog "\$catalog"\n          \} >> "\$GITHUB_OUTPUT"\n')
+        self.assertIn('\n          catalog=$(python3 scripts/community_release.py checks)\n', plan)
+        self.assertIn('\n            echo "matrix=$catalog"\n', plan)
+        for output in ("regression_runner", "regression_matrix", "regression_max_parallel"):
             self.assertIn(f"{output}: ${{{{ steps.plan.outputs.{output} }}}}", plan)
 
     def test_the_release_record_learns_which_runners_ran_the_regressions(self):

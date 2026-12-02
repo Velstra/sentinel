@@ -246,6 +246,14 @@ GitHub-hosted `ubuntu-24.04`, at most 19 at a time. A label matching
 self-hosted ephemeral runners registered for that run, at most 40 at a time.
 The plan job validates the value and fails closed on anything else.
 
+Some checks hold timing bounds (HA failover and rejoin, connection rates,
+browser and API latencies, install and boot deadlines) that the slower cores
+of the self-hosted runners miss although nothing is wrong. These are listed
+by name in `TIMING_SENSITIVE_CHECKS` in `scripts/community_release.py`, a
+reviewed list, and run on GitHub-hosted `ubuntu-24.04` whatever
+`regression_runner` says: the plan gives every matrix entry its own runner,
+and fails if a listed check is missing from the catalog.
+
 Plan, build, sign, package, seal and publish always run on GitHub-hosted
 `ubuntu-24.04` (a workflow test enforces it), and every one of their release
 commands refuses to run unless `RUNNER_ENVIRONMENT` is `github-hosted`. No
@@ -261,7 +269,9 @@ reachable only through the run's own label, so no earlier job or other
 workflow can have left anything on it. `source-checks.json` records the runner
 class and label, seal and publish check that record against the plan's own
 outputs, and the release notes say it: "Regression checks ran on self-hosted
-ephemeral runners (runner label velstra-rel-...)".
+ephemeral runners (runner label velstra-rel-...), except these
+timing-sensitive ones, which ran on GitHub-hosted runners (ubuntu-24.04):
+...".
 
 A self-hosted runner must provide: Ubuntu 24.04 x86-64 with systemd and udev;
 labels `self-hosted`, `linux`, `x64` and the run's label; `/dev/kvm` usable by

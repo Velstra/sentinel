@@ -46,7 +46,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       matrix: ${{ steps.plan.outputs.matrix }}
       regression_runner: ${{ steps.plan.outputs.regression_runner }}
-      regression_runs_on: ${{ steps.plan.outputs.regression_runs_on }}
+      regression_matrix: ${{ steps.plan.outputs.regression_matrix }}
       regression_max_parallel: ${{ steps.plan.outputs.regression_max_parallel }}
     steps:
       # Retried once after a pause: github.com unreachable for minutes
@@ -87,21 +87,28 @@ jobs:
           python3 scripts/check_input_freshness.py --max-age-days 21
           python3 -B -m unittest discover -s tests -p 'test_community_release.py' -v
           python3 -c 'import os,sys; sys.path.insert(0,"scripts"); from community_release import version; print("version="+version(os.environ["REQUESTED_VERSION"]))' >> "$GITHUB_OUTPUT"
-          # The runner choice fails closed for anything but github or a velstra-rel-* label.
+          # The runner choice fails closed for anything but github or a
+          # velstra-rel-* label; the timing-sensitive checks stay on GitHub's
+          # runners either way (TIMING_SENSITIVE_CHECKS).
+          catalog=$(python3 scripts/community_release.py checks)
           {
-            echo "matrix=$(python3 scripts/community_release.py checks)"
-            python3 scripts/community_release.py runner --runner "$REGRESSION_RUNNER"
+            echo "matrix=$catalog"
+            python3 scripts/community_release.py runner --runner "$REGRESSION_RUNNER" --catalog "$catalog"
           } >> "$GITHUB_OUTPUT"
           python3 scripts/check_release_environment.py community-signing
           python3 scripts/check_release_environment.py community-attestation
           python3 scripts/check_release_environment.py community-publish
 
   regressions:
+    # The name the re-run policy reads (scripts/release_attempts.py).
+    name: regressions (${{ matrix.check }})
     needs: plan
     # The only job that may run on self-hosted ephemeral runners (input
     # regression_runner): it holds no secret and writes nothing but its
     # receipt. Every job that builds, signs or publishes stays on GitHub's.
-    runs-on: ${{ fromJSON(needs.plan.outputs.regression_runs_on) }}
+    # Each matrix entry names its runner: the plan keeps the timing-sensitive
+    # checks on GitHub's runners whatever regression_runner says.
+    runs-on: ${{ matrix.runs_on }}
     permissions:
       contents: read
     # Room for the slowest healthy job (80 min) to stall at its end, sit out
@@ -113,7 +120,7 @@ jobs:
       # 19 on GitHub (Free runs 20 jobs at once; build runs alongside), 40 on
       # self-hosted runners, whose pool sees only jobs that are queued.
       max-parallel: ${{ fromJSON(needs.plan.outputs.regression_max_parallel) }}
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.regression_matrix) }}
     steps:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.

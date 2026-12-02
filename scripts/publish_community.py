@@ -112,7 +112,9 @@ def runner_statement(directory):
     if (not isinstance(record, dict) or record.get("class") != "self-hosted-ephemeral"
             or regression_runner(record.get("label"))["record"] != record):
         raise ValueError("the bundle does not say which runners ran the regression checks")
-    return f"Regression checks ran on self-hosted ephemeral runners (runner label {record['label']})."
+    return (f"Regression checks ran on self-hosted ephemeral runners (runner label {record['label']}), "
+            f"except these timing-sensitive ones, which ran on GitHub-hosted runners ({HOSTED_LABEL}): "
+            + ", ".join(record["github_hosted_checks"]) + ".")
 
 
 def attempts_text(attempts):

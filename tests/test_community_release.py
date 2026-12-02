@@ -1097,7 +1097,8 @@ class ReRunPolicyTests(unittest.TestCase):
             summary = json.loads(args.output.read_text())
             self.assertEqual((summary["run"], summary["reruns"]), ("42-3", {"rip": rerun}))
             self.assertEqual(summary["regression_runner"],
-                             {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"})
+                             {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4",
+                              "github_hosted_checks": list(release.TIMING_SENSITIVE_CHECKS)})
             args.output.unlink()
             nat = next(iter(sorted(release.REQUIRED_SAFETY_CHECKS)))
             (directory / f"{nat}.json").write_text(json.dumps(base | {"check": nat, "run": "42-3"}))
@@ -1285,23 +1286,62 @@ class RunnerTests(unittest.TestCase):
     """Only the regression jobs may run on self-hosted ephemeral runners;
     every job that builds, signs or publishes stays on GitHub's."""
 
+    CATALOG = sorted(release.REQUIRED_SAFETY_CHECKS | set(release.TIMING_SENSITIVE_CHECKS) | {"zz-other"})
+    SELF_HOSTED = ["self-hosted", "linux", "x64", "velstra-rel-a1b2c3d4"]
+
+    def outputs(self, value):
+        lines = release.runner_outputs(value, json.dumps({"check": self.CATALOG})).splitlines()
+        return dict(line.split("=", 1) for line in lines), lines
+
     def test_github_hosted_regressions_by_default(self):
         runner = release.regression_runner("github")
         self.assertEqual((runner["runs_on"], runner["max_parallel"], runner["record"]),
                          ("ubuntu-24.04", 19, {"class": "github-hosted", "label": "ubuntu-24.04"}))
-        self.assertEqual(release.runner_outputs("github"),
-                         'regression_runner=github\nregression_runs_on="ubuntu-24.04"\nregression_max_parallel=19\n')
+        outputs, lines = self.outputs("github")
+        self.assertEqual([line.split("=", 1)[0] for line in lines],
+                         ["regression_runner", "regression_max_parallel", "regression_matrix"])
+        self.assertEqual((outputs["regression_runner"], outputs["regression_max_parallel"]), ("github", "19"))
+        matrix = json.loads(outputs["regression_matrix"])["include"]
+        self.assertEqual(sorted(e["check"] for e in matrix), self.CATALOG)
+        self.assertEqual({e["runs_on"] for e in matrix}, {"ubuntu-24.04"})
 
     def test_a_self_hosted_label_selects_the_ephemeral_runners(self):
         runner = release.regression_runner("velstra-rel-a1b2c3d4")
         self.assertEqual((runner["runs_on"], runner["max_parallel"], runner["record"]),
-                         (["self-hosted", "linux", "x64", "velstra-rel-a1b2c3d4"], 40,
-                          {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"}))
-        self.assertEqual(release.runner_outputs("velstra-rel-a1b2c3d4"),
-                         "regression_runner=velstra-rel-a1b2c3d4\n"
-                         'regression_runs_on=["self-hosted","linux","x64","velstra-rel-a1b2c3d4"]\n'
-                         "regression_max_parallel=40\n")
+                         (self.SELF_HOSTED, 40,
+                          {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4",
+                           "github_hosted_checks": list(release.TIMING_SENSITIVE_CHECKS)}))
+        outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
+        self.assertEqual((outputs["regression_runner"], outputs["regression_max_parallel"]),
+                         ("velstra-rel-a1b2c3d4", "40"))
         release.regression_runner("velstra-rel-" + "a" * 32)
+
+    def test_timing_sensitive_checks_stay_on_github_hosted_runners(self):
+        # They failed spuriously on the slower self-hosted cores (1.0.1).
+        for name in ("ha-pair", "ha-rejoin", "ha-mixed-lease", "ha-witness-failover", "ha-witness-synproxy-failover",
+                     "ha-synproxy-failover", "ha-masquerade-failover", "ha-wireguard-failover", "ha-two-node",
+                     "nat-cps", "console-react", "api", "tcp-reset-validation", "ssh-persistence", "console",
+                     "install-boot-luks", "install-boot-raid1", "agent-reconfigure-stall", "ipsec-failclosed",
+                     "observe-readonly"):
+            self.assertIn(name, release.TIMING_SENSITIVE_CHECKS)
+        self.assertEqual(list(release.TIMING_SENSITIVE_CHECKS), sorted(set(release.TIMING_SENSITIVE_CHECKS)))
+        outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
+        matrix = json.loads(outputs["regression_matrix"])["include"]
+        self.assertEqual(sorted(e["check"] for e in matrix), self.CATALOG)
+        hosted = [e["check"] for e in matrix if e["runs_on"] == "ubuntu-24.04"]
+        self.assertEqual(sorted(hosted), sorted(release.TIMING_SENSITIVE_CHECKS))
+        # First, so that they start before the self-hosted ones fill max-parallel.
+        self.assertEqual([e["check"] for e in matrix[:len(hosted)]], hosted)
+        self.assertTrue(all(e["runs_on"] == self.SELF_HOSTED for e in matrix[len(hosted):]))
+
+    def test_a_timing_sensitive_check_missing_from_the_catalog_fails_the_plan(self):
+        catalog = [n for n in self.CATALOG if n != "nat-cps"]
+        for value in ("github", "velstra-rel-a1b2c3d4"):
+            with self.subTest(runner=value), self.assertRaisesRegex(ValueError, "nat-cps"):
+                release.runner_outputs(value, json.dumps({"check": catalog}))
+        for catalog in (None, "", "[]", json.dumps({"check": "nat-cps"}), json.dumps({"check": self.CATALOG * 2})):
+            with self.subTest(catalog=catalog), self.assertRaises((ValueError, TypeError, KeyError)):
+                release.runner_outputs("github", catalog)
 
     def test_any_other_runner_fails_closed(self):
         for value in ("", "GitHub", "ubuntu-24.04", "self-hosted", "velstra-rel-abc1234",
@@ -1338,10 +1378,11 @@ class RunnerTests(unittest.TestCase):
                     patch.object(release, handler) as called:
                 release.main()
             called.assert_called_once()
-        with patch.object(sys, "argv", ["community_release.py", "runner", "--runner", "github"]), \
+        catalog = json.dumps({"check": self.CATALOG})
+        with patch.object(sys, "argv", ["community_release.py", "runner", "--runner", "github", "--catalog", catalog]), \
                 patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
             release.main()
-        self.assertEqual(out.getvalue(), release.runner_outputs("github"))
+        self.assertEqual(out.getvalue(), release.runner_outputs("github", catalog))
 
 
 class RealSignatureTests(unittest.TestCase):
@@ -1526,9 +1567,17 @@ class PublicationContracts(unittest.TestCase):
         self.assertEqual(single, default + "\n\n" + SINGLE_OPERATOR_STATEMENT)
 
     def test_release_body_names_the_runners_of_the_regression_checks(self):
-        body = self.draft_body({}, {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"})
-        self.assertIn("\n\nRegression checks ran on self-hosted ephemeral runners (runner label velstra-rel-a1b2c3d4).",
-                      body)
+        body = self.draft_body({}, release.regression_runner("velstra-rel-a1b2c3d4")["record"])
+        self.assertIn("\n\nRegression checks ran on self-hosted ephemeral runners (runner label velstra-rel-a1b2c3d4), "
+                      "except these timing-sensitive ones, which ran on GitHub-hosted runners (ubuntu-24.04): "
+                      + ", ".join(release.TIMING_SENSITIVE_CHECKS) + ".", body)
+        # A record without the hosted list (or with another one) names no runners.
+        for record in ({"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"},
+                       release.regression_runner("velstra-rel-a1b2c3d4")["record"] | {"github_hosted_checks": []}):
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as temp, \
+                    self.assertRaisesRegex(ValueError, "which runners"):
+                (Path(temp) / "source-checks.json").write_text(json.dumps({"regression_runner": record}))
+                publisher.runner_statement(Path(temp))
         directory = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, directory)
         with self.assertRaises(ValueError):
