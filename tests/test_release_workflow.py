@@ -15,6 +15,7 @@ RETRY_IF = "if: steps.checkout.outcome == 'failure'"
 # wizard-encrypted in release run 45345375933, the longest healthy regression
 # job; runners are slower still under night-time load.
 SLOWEST_HEALTHY_REGRESSION_MINUTES = 80
+WORKFLOWS = ("release-community.yml", "ci-public.yml")
 
 # The scripts import each other, as they do when the workflow runs them.
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -35,6 +36,12 @@ def steps(block):
     text = block.split("\n    steps:\n", 1)[1]
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     return [step.rstrip("\n") + "\n" for step in re.split(r"(?m)^      - ", text)[1:]]
+
+
+def step_id(step):
+    """A step's `id:`, or None."""
+    found = re.search(r"(?m)^\s*id: (\S+)$", step)
+    return found.group(1) if found else None
 
 
 def inputs(step):
@@ -243,6 +250,66 @@ class ReleaseWorkflowTests(unittest.TestCase):
                       flake)
         self.assertNotIn("lib.cleanSourceFilter path type\n", flake.split("sourceFilter = ", 1)[1])
         self.assertNotIn("${./tests/console}", flake)
+
+    def test_one_github_hosted_job_writes_the_ci_cache_and_only_from_main_or_release_branches(self):
+        for name in WORKFLOWS:
+            with self.subTest(workflow=name):
+                all_jobs = jobs((ROOT / ".github/workflows" / name).read_text())
+                writers = [job for job, block in all_jobs.items() if "actions/cache/save@" in block]
+                self.assertEqual(writers, ["cache"])
+                block = all_jobs["cache"]
+                self.assertRegex(block, r"(?m)^    runs-on: ubuntu-24\.04$")
+                self.assertRegex(block, r"(?m)^    permissions:\n      contents: read\n    [^ ]")
+                # The signing key: in no other job, and in this one only for the export.
+                for job, other in all_jobs.items():
+                    if job != "cache":
+                        self.assertNotIn("NIX_CI_CACHE_SIGNING_KEY", other, job)
+                by_id = {step_id(s): s for s in steps(block)}
+                self.assertEqual([s for s in steps(block) if "secrets." in s], [by_id["export"]])
+                self.assertIn("if: steps.build.outcome == 'success'", by_id["export"])
+                build = by_id["build"]
+                self.assertIn("github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || "
+                              "startsWith(github.ref, 'refs/heads/release/'))", build)
+                self.assertIn("steps.lookup.outputs.cache-hit != 'true'", build)
+                # A build that fails or runs out of time leaves the others to build.
+                self.assertIn("continue-on-error: true", build)
+                self.assertLess(int(re.search(r"timeout-minutes: (\d+)", build).group(1)),
+                                int(re.search(r"(?m)^    timeout-minutes: (\d+)$", block).group(1)))
+                for step in (by_id["export"], [s for s in steps(block) if "actions/cache/save@" in s][0]):
+                    self.assertIn("continue-on-error: true", step)
+                self.assertIn("lookup-only: true", by_id["lookup"])
+
+    def test_the_ci_cache_is_read_by_exact_key_before_any_nix_evaluation(self):
+        consumers = {"release-community.yml": {"regressions": "community_release.py checks",
+                                               "build": "community_release.py build",
+                                               "package": "release_transfer.py"},
+                     "ci-public.yml": {"kernel-verifier": "nix build"}}
+        for name, expected in consumers.items():
+            all_jobs = jobs((ROOT / ".github/workflows" / name).read_text())
+            readers = sorted(job for job, block in all_jobs.items()
+                             if "actions/cache/restore@" in block and job != "cache")
+            self.assertEqual(readers, sorted(expected), name)
+            for job, first_use in expected.items():
+                with self.subTest(workflow=name, job=job):
+                    block = all_jobs[job]
+                    self.assertRegex(block, r"(?m)^    needs: (cache|\[.*\bcache\b.*\])$")
+                    restore = next(s for s in steps(block) if "actions/cache/restore@" in s)
+                    self.assertIn("key: ${{ needs.cache.outputs.key }}", restore)
+                    self.assertIn("path: /tmp/sentinel-ci-nix-cache", restore)
+                    self.assertNotIn("restore-keys", restore)
+                    self.assertIn("if: needs.cache.outputs.key != ''", restore)
+                    use = next(s for s in steps(block) if "ci_cache.py use" in s)
+                    self.assertIn("if: steps.ci-cache.outputs.cache-hit == 'true'", use)
+                    self.assertIn('--public-key "$PUBLIC_KEY" >> "$GITHUB_ENV"', use)
+                    self.assertIn("PUBLIC_KEY: ${{ needs.cache.outputs.public_key }}", use)
+                    self.assertLess(block.index("ci_cache.py use"), block.index(first_use))
+                    self.assertNotIn("actions/cache/save@", block)
+
+    def test_new_actions_are_pinned_by_full_commit(self):
+        for name in WORKFLOWS:
+            for action in re.findall(r"uses: (actions/cache/[a-z]+@\S+)", (ROOT / ".github/workflows" / name).read_text()):
+                with self.subTest(workflow=name, action=action):
+                    self.assertRegex(action, r"@[0-9a-f]{40}$")
 
     def test_the_re_run_policy_may_read_failure_annotations(self):
         text = WORKFLOW.read_text()

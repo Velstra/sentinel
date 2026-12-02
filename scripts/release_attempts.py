@@ -20,6 +20,10 @@ FIRST_ATTEMPT_ONLY = ("plan",)
 DOWNSTREAM = ("sign", "package", "seal", "publish")
 # Jobs that must be green before any downstream job may act on their output.
 UPSTREAM = ("plan", "build")
+# The CI cache job (1.0.2): green too, in every run that has it. It does not
+# fail for a build that failed (its consumers then build themselves), only
+# when its runner does, and may then run again like the build.
+CACHE = "cache"
 REGRESSION = re.compile(r"regressions \(([a-zA-Z0-9_-]+)\)")
 # What may run again. A timeout is a failure of the job; a cancelled job was
 # stopped on purpose and is a reason to start a new run, except when GitHub
@@ -145,7 +149,8 @@ def listing_of(jobs, number):
 
 
 def known(name):
-    return name in FIRST_ATTEMPT_ONLY or name in UPSTREAM or name in DOWNSTREAM or REGRESSION.fullmatch(name)
+    return (name in FIRST_ATTEMPT_ONLY or name in UPSTREAM or name == CACHE or name in DOWNSTREAM
+            or REGRESSION.fullmatch(name))
 
 
 def rerunnable(before, timed_out):
@@ -239,7 +244,8 @@ def require_green(history):
     """The plan, the build and every regression check are green in their
     latest attempt: a check that failed in its last allowed attempt blocks,
     and so does any entry that is still running."""
-    failing = [name for name in UPSTREAM if history["latest"][name]["conclusion"] != "success"]
+    upstream = UPSTREAM + ((CACHE,) if CACHE in history["latest"] else ())
+    failing = [name for name in upstream if history["latest"][name]["conclusion"] != "success"]
     failing += sorted(REGRESSION.fullmatch(name).group(1) for name, state in history["latest"].items()
                       if REGRESSION.fullmatch(name) and state["conclusion"] != "success")
     if failing:

@@ -749,6 +749,16 @@ class ReRunPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "GitHub API read"):
                 attempts.current(fetch=fetch_with(unreadable))
 
+    def test_the_cache_job_must_be_green_when_the_run_has_it(self):
+        first = first_attempt(failed=()) + [job("cache", "success")]
+        attempts.require_green(attempts.review([first]))
+        failed = first_attempt(failed=()) + [job("cache", "failure")]
+        with self.assertRaisesRegex(ValueError, "cache"):
+            attempts.require_green(attempts.review([failed]))
+        history = attempts.review([failed, again(failed, 2, [("cache", "success")])])
+        attempts.require_green(history)
+        self.assertEqual(history["reruns"]["cache"]["attempts"], [2])
+
     def test_a_failed_build_may_be_built_again(self):
         first = first_attempt(failed=(), overrides={"build": {"conclusion": "failure"}})
         history = attempts.review([first, again(first, 2, [("build", "success")])])

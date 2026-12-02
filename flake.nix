@@ -669,6 +669,28 @@
         # install`).  nix build .#sentinel-iso
         sentinel-iso = self.nixosConfigurations.sentinel-iso.config.system.build.isoImage;
         qemu-firmware = pkgs.OVMF.fd;
+        # What cache.nixos.org does not carry and the CI jobs need, built once
+        # by the CI cache job (scripts/ci_cache.py, .github/workflows) and
+        # substituted by the jobs after it: the appliance kernel above all
+        # (2-2.75 h on a hosted runner), then the builds of the pinned
+        # siblings and of the overridden packages. None of it is built from
+        # this repository's own sources, so it changes only with the pins
+        # and recipes, and its cache entry with it.
+        ci-cache =
+          let
+            kernel = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages.kernel;
+          in
+          pkgs.linkFarm "sentinel-ci-cache" (
+            map (output: { name = "kernel-${output}"; path = kernel.${output}; }) kernel.outputs
+            ++ lib.mapAttrsToList (name: path: { inherit name path; }) {
+              kernel-config = kernel.configfile;
+              inherit velstra velstra-ebpf;
+              wren = wrenPkg;
+              haproxy = haproxyFor pkgs;
+              rsyslog = pkgs.rsyslog.override rsyslogFlags;
+              password-crypt = passwordCrypt;
+              password-hasher = passwordHasher;
+            });
       };
 
       # `nix run .#vm` — boot the appliance in a throwaway QEMU VM. The easy
