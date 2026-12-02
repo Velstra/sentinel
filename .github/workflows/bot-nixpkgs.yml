@@ -108,6 +108,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.bases) }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/bot-propose.yml
     with:
       base: ${{ matrix.base }}

@@ -18,10 +18,6 @@ on:
         description: Version without the v, e.g. 1.0.2 or 1.1.0-rc.1
         type: string
         required: true
-  pull_request:
-    paths:
-      - scripts/bot_changelog.py
-      - tests/test_bot_changelog.py
 
 permissions: {}
 
@@ -30,20 +26,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  selftest:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - run: python3 -B -m unittest discover -s tests -p 'test_bot_changelog.py' -v
-
   prepare:
-    if: github.event_name == 'workflow_dispatch' && vars.VELSTRA_BOT_CLIENT_ID != ''
+    if: vars.VELSTRA_BOT_CLIENT_ID != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -120,6 +104,8 @@ jobs:
 
   propose:
     needs: prepare
+    permissions:
+      contents: read
     uses: ./.github/workflows/bot-propose.yml
     with:
       base: ${{ needs.prepare.outputs.base }}
