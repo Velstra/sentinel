@@ -4,8 +4,8 @@
  "floors": [
   {
    "package": "linux",
-   "minimum": "6.18.65",
-   "fixes": "linux-6.18.y stable fixes after 6.18.63 (nix/kernel.nix)"
+   "minimum": "6.18.66",
+   "fixes": "linux-6.18.y stable fixes through 6.18.66 (the nixpkgs pin, nix/kernel.nix)"
   },
   {
    "package": "haproxy",

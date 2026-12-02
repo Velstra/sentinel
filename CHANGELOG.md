@@ -1,5 +1,66 @@
 # Changelog
 
+## [1.0.2]
+
+See the [1.0.2 release notes](docs/src/release-notes-1.0.2.md). Nothing in the
+configuration, the compiled policy or the HA protocol changes; a 1.0.1
+configuration loads unchanged.
+
+### Security
+
+- **NixOS 26.05 as of 2026-12-01.** nixpkgs moves from `f684076`
+  (2026-11-16) to `8c5f4a7`, the current nixos-26.05 head, so the release's
+  21-day input-freshness check passes again. The 18 security backports of
+  1.0.1 still apply to this package set and still ship.
+  In the system closure only BIND moves besides the kernel (9.20.30 →
+  9.20.31). NixOS 26.11, planned for 1.0.2, follows in the next release, after its
+  stable release and before 26.05 support ends.
+- **Linux 6.18.66**, the newest 6.18 longterm release (was 6.18.65). The
+  package set carries it, so the kernel is built from its own source again; the
+  trimmed configuration is unchanged. The security floor requires 6.18.66.
+- The release CVE gate's kernel baseline is the per-CVE CNA triage of 6.18.66.
+
+### Fixed
+
+- **Update jobs: a job just created is no longer answered 404.** The API
+  answered a job lookup from an observation cached for up to 5 s, so a job the
+  CLI or another request had just created read as "not retained on this
+  appliance" for about half a second. A lookup now answers 503 with
+  `Retry-After` until an observation that began after the first miss has been
+  collected; an id that never existed still ends in 404.
+  `checks.update-job-observation` covers it on the signed image.
+- **`sentinel system status` with an uncomparable running release.** A
+  missing or malformed `IMAGE_VERSION` (for example `latest`) made `status`
+  and the API's update observation fail; it now reports
+  `unavailable = "unsupported-runtime"` with no check or stage offered.
+- The console's `ui/package.json` and the `sentinel-ui` build named version
+  1.0.0; they now follow the release version.
+
+### Release pipeline
+
+- GitHub API reads are retried after transport failures (HTTP/2 stream
+  errors, connection resets, EOF, TLS/I-O timeouts, 502/503/504) as well as
+  after a 5xx; any other answer still fails closed and writes are never
+  repeated (run 46481769253 died on one such error).
+- Releases are dispatched, signed and published from `main` or from a
+  maintenance branch `release/MAJOR.MINOR`, which releases only its own series
+  (`release/1.0` publishes 1.0.z). Public CI and the documentation build also
+  run on `release/**` pushes.
+- Publication requires the maintainer's annotated, signed release tag on the
+  qualified commit; the workflow never creates a tag.
+- Approvals: signing keeps a reviewer and the 30-minute wait timer;
+  attestation has no reviewer and no timer, and every branch that may enter it
+  must be protected (no deletion, no force push, reviewed pull requests);
+  publication needs a reviewer and no timer.
+- `__pycache__` and `*.pyc` are filtered out of the flake sources and CI sets
+  `PYTHONDONTWRITEBYTECODE`, so a checkout no longer changes the derivations.
+- CI builds the appliance kernel (and the fabric/wren, haproxy, rsyslog and
+  libxcrypt builds) once per branch and shares it through a signed GitHub
+  Actions cache; correctness never depends on it. The cache stays off until
+  its public key `nix/ci-cache.pub` is committed.
+- 23 timing-sensitive regression checks always run on GitHub-hosted runners,
+  even when the other regressions run on self-hosted runners.
+
 ## [1.0.1]
 
 See the [1.0.1 release notes](docs/src/release-notes-1.0.1.md) for what to do before upgrading.

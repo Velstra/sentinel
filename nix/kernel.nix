@@ -1,24 +1,23 @@
-# The appliance kernel: nixpkgs' own linux_6_18 recipe (configuration,
-# patches, toolchain) at a newer 6.18.y stable release than the pin carries,
-# with the subsystems the appliance never uses left out.
+# The appliance kernel: nixpkgs' own linux_6_18 (configuration, patches,
+# toolchain, source) with the subsystems the appliance never uses left out.
 #
-# Only the source moves. Advancing the whole nixpkgs pin for a kernel release
-# would also move the userspace package set (meson, LLVM, ... between the pin
-# and the nixos-26.05 head), and the kernel recipe itself is unchanged there:
-# that branch differs only in kernels-org.json. Every check that boots "the
-# 6.18 kernel" (ebpf-verifier-6-18, the agent restart tests) runs this one,
-# through the overlay in flake.nix and the appliance module's
-# boot.kernelPackages. 6.18 is a longterm series (kernel.org EOL Dec 2028,
-# like 6.12) with about half of 6.12's open CNA CVEs at 6.18.65.
+# Every check that boots "the 6.18 kernel" (ebpf-verifier-6-18, the agent
+# restart tests) runs this one, through the overlay in flake.nix and the
+# appliance module's boot.kernelPackages. 6.18 is a longterm series
+# (kernel.org EOL Dec 2028, like 6.12).
 #
-# When the pin reaches the version below, drop the source override but keep
-# the configuration. The assertion names the pin's version, so a pin bump
-# fails evaluation here instead of silently keeping or dropping the override.
+# 1.0.1 built this recipe from a newer 6.18.y source than its pin carried
+# (6.18.65 over 6.18.63). The pin now carries 6.18.66, kernel.org's newest
+# 6.18 release, so only the configuration is ours. To ship a 6.18.y the pin
+# does not have yet, override `version`, `modDirVersion` and `src` in
+# argsOverride below (hash checked against kernel.org's sha256sums.asc).
+# The assertion names the pin's version, so a pin bump fails evaluation here
+# instead of silently changing the shipped kernel.
 pkgs:
 let
   inherit (pkgs) lib;
   inherit (lib.kernel) no unset;
-  version = "6.18.65";
+  version = "6.18.66";
   base = pkgs.linux_6_18;
   # Dropped after the 1.0.0 CVE triage: no Sentinel feature or check uses
   # them, and their code carried open High/Critical CVEs (nix/kernel-config.json
@@ -71,24 +70,13 @@ let
     DRM_XE = no;
   };
   kernel = base.override {
-    argsOverride = {
-      structuredExtraConfig = trimmed;
-    } // lib.optionalAttrs (base.version != version) {
-      inherit version;
-      modDirVersion = version;
-      # kernel.org, 2026-11-23 (linux-6.18.65.tar.xz, sha256 checked against
-      # kernel.org's sha256sums.asc).
-      src = pkgs.fetchurl {
-        url = "mirror://kernel/linux/kernel/v6.x/linux-${version}.tar.xz";
-        hash = "sha256:07c0jpy8rb6iz2bxwiqnv9xf5z33czlgjahfb85wb7ghavwhc9n9";
-      };
-    };
+    argsOverride.structuredExtraConfig = trimmed;
   } // { velstraApplianceKernel = true; };
 in
-assert lib.elem base.version [ "6.18.63" version ];
+assert base.version == version;
 # Called with the flake's package set (the overlay has already put this kernel
 # in place of linux_6_18), return it as it is. Overriding it again would
-# replace argsOverride and silently fall back to the pin's 6.18.63 source,
+# replace argsOverride (in 1.0.1 it silently fell back to the pin's source),
 # so nixosTest nodes would boot a sibling build instead of the image kernel
 # (checks.image-security-floor compares the two).
 pkgs.linuxPackagesFor (if base.velstraApplianceKernel or false then base else kernel)
