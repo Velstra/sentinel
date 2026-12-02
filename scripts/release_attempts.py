@@ -20,9 +20,11 @@ FIRST_ATTEMPT_ONLY = ("plan",)
 DOWNSTREAM = ("sign", "package", "seal", "publish")
 # Jobs that must be green before any downstream job may act on their output.
 UPSTREAM = ("plan", "build")
-# The CI cache job (1.0.2): green too, in every run that has it. It does not
-# fail for a build that failed (its consumers then build themselves), only
-# when its runner does, and may then run again like the build.
+# The CI cache job (1.0.2): green too, in every run that has it. Every step of
+# it continues on error, so it does not fail for a build that failed (the jobs
+# after it then build themselves). Only a lost runner or a refused ci-cache
+# environment fails it; the jobs that need it were then skipped, and a skipped
+# job may not run again (judge): that takes a new run.
 CACHE = "cache"
 REGRESSION = re.compile(r"regressions \(([a-zA-Z0-9_-]+)\)")
 # What may run again. A timeout is a failure of the job; a cancelled job was

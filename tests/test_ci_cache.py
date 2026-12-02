@@ -24,21 +24,25 @@ def narinfo(directory, path, nar):
     (directory / "nar" / f"{nar}.nar.zst").write_bytes(b"nar")
 
 
+WRITER = {"GITHUB_REF": "refs/heads/release/1.0", "GITHUB_EVENT_NAME": "push"}
+
+
 class KeyTests(unittest.TestCase):
-    def test_the_cache_is_off_without_a_trusted_key(self):
-        for value in (None, ""):
-            self.assertEqual(cache.key_outputs({"NIX_CI_CACHE_PUBLIC_KEY": value} if value is not None else {},
-                                               lambda: self.fail("no evaluation when off")), "key=\npublic_key=\n")
+    def test_the_cache_is_off_without_a_committed_public_key(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertIsNone(cache.trusted_key(Path(temp) / "ci-cache.pub"))
+            (Path(temp) / "ci-cache.pub").write_text(PUBLIC + "\n")
+            self.assertEqual(cache.trusted_key(Path(temp) / "ci-cache.pub"), PUBLIC)
+        self.assertEqual(cache.key_outputs(None, lambda: self.fail("no evaluation when off")), "key=\n")
+        self.assertEqual(cache.PUBLIC_KEY_FILE, ROOT / "nix/ci-cache.pub")
 
     def test_the_key_names_the_derivation_and_the_signing_key(self):
-        out = cache.key_outputs({"NIX_CI_CACHE_PUBLIC_KEY": PUBLIC}, lambda: DRV + "\n")
-        lines = dict(line.split("=", 1) for line in out.splitlines())
-        self.assertRegex(lines["key"], r"^sentinel-ci-nix-lzdhx5h7dskb1sb380y0m8z33lmxiihw-[0-9a-f]{12}$")
-        self.assertEqual(lines["public_key"], PUBLIC)
+        out = cache.key_outputs(PUBLIC, lambda: DRV + "\n")
+        self.assertRegex(out, r"^key=sentinel-ci-nix-lzdhx5h7dskb1sb380y0m8z33lmxiihw-[0-9a-f]{12}\n$")
         # Another signing key never meets the entries of this one.
         other = "sentinel-ci-2:" + PUBLIC.split(":", 1)[1]
-        self.assertNotEqual(cache.cache_key(DRV, other), lines["key"])
-        self.assertNotEqual(cache.cache_key(DRV.replace("lzdh", "lzdi"), PUBLIC), lines["key"])
+        self.assertNotEqual(cache.cache_key(DRV, other), out[4:-1])
+        self.assertNotEqual(cache.cache_key(DRV.replace("lzdh", "lzdi"), PUBLIC), out[4:-1])
 
     def test_anything_but_a_public_key_and_a_derivation_fails(self):
         for value in ("sentinel-ci-1", "sentinel-ci-1:short=", PUBLIC + "\nfallback = false", "a b:" + PUBLIC[14:],
@@ -69,9 +73,33 @@ class UseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not a Nix binary cache"):
                 cache.use_lines(temp, PUBLIC)
             (Path(temp) / "nix-cache-info").write_text("StoreDir: /nix/store\n")
-            for key in ("", None, "not-a-key"):
-                with self.subTest(key=key), self.assertRaises(ValueError):
-                    cache.use_lines(temp, key)
+            with self.assertRaises(ValueError):
+                cache.use_lines(temp, None)
+
+
+class VerifyTests(unittest.TestCase):
+    def test_a_restored_entry_must_verify_with_the_ci_key_only(self):
+        from types import SimpleNamespace
+        commands = []
+
+        def run(command, **kw):
+            commands.append(command)
+            return SimpleNamespace(returncode=status, stderr="path is untrusted")
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(cache.subprocess, "run", side_effect=run):
+            directory = Path(temp)
+            with self.assertRaisesRegex(ValueError, "no CI cache"):
+                cache.verify(directory, PUBLIC)
+            narinfo(directory, KERNEL, "1zzq")
+            status = 0
+            cache.verify(directory, PUBLIC)
+            self.assertEqual(commands[-1], ["nix", "store", "verify", "--all", "--store", f"file://{directory}",
+                                            "--option", "trusted-public-keys", PUBLIC, "--sigs-needed", "1"])
+            status = 2
+            with self.assertRaisesRegex(ValueError, "does not verify"):
+                cache.verify(directory, PUBLIC)
+            with self.assertRaisesRegex(ValueError, "no CI cache"):
+                cache.verify(directory, None)
 
 
 class ExportTests(unittest.TestCase):
@@ -111,14 +139,22 @@ class ExportTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp, patch.object(cache, "nix", side_effect=nix):
             target = str(Path(temp) / "cache")
-            for environ in ({"NIX_CI_CACHE_PUBLIC_KEY": PUBLIC}, {"NIX_CI_CACHE_SIGNING_KEY": "sentinel-ci-1:x"},
-                            {"NIX_CI_CACHE_PUBLIC_KEY": PUBLIC, "NIX_CI_CACHE_SIGNING_KEY": " "}):
+            key_file = Path(temp) / "ci-cache.pub"
+            key_file.write_text(PUBLIC + "\n")
+            secret = {"NIX_CI_CACHE_SIGNING_KEY": "sentinel-ci-1:x"}
+            for environ in (WRITER, WRITER | {"NIX_CI_CACHE_SIGNING_KEY": " "},
+                            secret | {"GITHUB_REF": "refs/heads/feature"},
+                            secret | {"GITHUB_REF": "refs/heads/release/1.0/x"},
+                            secret | {"GITHUB_REF": "refs/heads/release/*"},
+                            secret | {"GITHUB_REF": "refs/tags/v1.0.2"}, secret | {"GITHUB_REF": "refs/pull/7/merge"},
+                            secret | WRITER | {"GITHUB_EVENT_NAME": "pull_request"}, secret):
                 with self.subTest(environ=environ), self.assertRaisesRegex(ValueError, "no signing key"):
-                    cache.export(target, environ, check=lambda p: False)
+                    cache.export(target, environ, check=lambda p: False, key_file=key_file)
+            with self.assertRaisesRegex(ValueError, "no signing key"):
+                cache.export(target, WRITER | secret, check=lambda p: False, key_file=Path(temp) / "absent")
             self.assertEqual(calls, [])
             with self.assertRaisesRegex(ValueError, "does not belong"):
-                cache.export(target, {"NIX_CI_CACHE_PUBLIC_KEY": PUBLIC, "NIX_CI_CACHE_SIGNING_KEY": "sentinel-ci-1:x"},
-                             check=lambda p: False)
+                cache.export(target, WRITER | secret, check=lambda p: False, key_file=key_file)
             # Refused before anything was signed or copied.
             self.assertNotIn(("store", "sign"), calls)
             self.assertNotIn(("copy", "--to"), calls)
@@ -150,9 +186,9 @@ class ExportTests(unittest.TestCase):
 
         secret = "sentinel-ci-1:SECRETSECRET"
         with tempfile.TemporaryDirectory() as temp, patch.object(cache, "nix", side_effect=nix):
-            kept = cache.export(str(Path(temp) / "cache"),
-                                {"NIX_CI_CACHE_PUBLIC_KEY": PUBLIC, "NIX_CI_CACHE_SIGNING_KEY": secret},
-                                check=lambda p: p == GLIBC)
+            (Path(temp) / "ci-cache.pub").write_text(PUBLIC)
+            kept = cache.export(str(Path(temp) / "cache"), WRITER | {"NIX_CI_CACHE_SIGNING_KEY": secret},
+                                check=lambda p: p == GLIBC, key_file=Path(temp) / "ci-cache.pub")
         self.assertEqual(kept, [KERNEL])
         self.assertTrue(all(secret not in " ".join(args) for args, _ in seen))
         self.assertEqual([stdin for args, stdin in seen if args[0] == "key"], [secret + "\n"])

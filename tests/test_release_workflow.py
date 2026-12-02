@@ -252,6 +252,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("${./tests/console}", flake)
 
     def test_one_github_hosted_job_writes_the_ci_cache_and_only_from_main_or_release_branches(self):
+        writer = ("github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || "
+                  "startsWith(github.ref, 'refs/heads/release/'))")
         for name in WORKFLOWS:
             with self.subTest(workflow=name):
                 all_jobs = jobs((ROOT / ".github/workflows" / name).read_text())
@@ -260,24 +262,35 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 block = all_jobs["cache"]
                 self.assertRegex(block, r"(?m)^    runs-on: ubuntu-24\.04$")
                 self.assertRegex(block, r"(?m)^    permissions:\n      contents: read\n    [^ ]")
-                # The signing key: in no other job, and in this one only for the export.
+                # The signing key is a secret of the ci-cache environment,
+                # which only main and release/* runs enter.
+                self.assertIn(f"    environment: ${{{{ {writer} && 'ci-cache' || '' }}}}\n", block)
                 for job, other in all_jobs.items():
                     if job != "cache":
                         self.assertNotIn("NIX_CI_CACHE_SIGNING_KEY", other, job)
+                        self.assertNotIn("ci-cache'", other, job)
                 by_id = {step_id(s): s for s in steps(block)}
                 self.assertEqual([s for s in steps(block) if "secrets." in s], [by_id["export"]])
                 self.assertIn("if: steps.build.outcome == 'success'", by_id["export"])
                 build = by_id["build"]
-                self.assertIn("github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || "
-                              "startsWith(github.ref, 'refs/heads/release/'))", build)
-                self.assertIn("steps.lookup.outputs.cache-hit != 'true'", build)
-                # A build that fails or runs out of time leaves the others to build.
-                self.assertIn("continue-on-error: true", build)
-                self.assertLess(int(re.search(r"timeout-minutes: (\d+)", build).group(1)),
+                self.assertIn(writer, build)
+                # A restored entry is used only when every path verifies.
+                self.assertIn("steps.verify.outcome != 'success'", build)
+                self.assertIn("if: steps.restore.outputs.cache-hit == 'true'", by_id["verify"])
+                self.assertIn("ci_cache.py verify", by_id["verify"])
+                # ... and a bad one is never replaced under its key, nor reused.
+                self.assertIn('save_key=$KEY-run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT', build)
+                self.assertIn("key: ${{ steps.build.outputs.save_key }}", by_id["save"])
+                result = by_id["result"]
+                self.assertIn("if: always()", result)
+                self.assertIn('elif [ "$VERIFIED" = success ]; then key=$KEY', result)
+                self.assertIn("key: ${{ steps.result.outputs.key }}", block.split("\n    steps:\n", 1)[0])
+                # The job does not fail the run: every step continues on error,
+                # and a build that runs out of time is a failed step.
+                for step in steps(block):
+                    self.assertIn("continue-on-error: true", step, step.splitlines()[0])
+                self.assertLess(int(re.search(r"timeout-minutes: (\d+)", build).group(1)) + 30,
                                 int(re.search(r"(?m)^    timeout-minutes: (\d+)$", block).group(1)))
-                for step in (by_id["export"], [s for s in steps(block) if "actions/cache/save@" in s][0]):
-                    self.assertIn("continue-on-error: true", step)
-                self.assertIn("lookup-only: true", by_id["lookup"])
 
     def test_the_ci_cache_is_read_by_exact_key_before_any_nix_evaluation(self):
         consumers = {"release-community.yml": {"regressions": "community_release.py checks",
@@ -300,8 +313,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     self.assertIn("if: needs.cache.outputs.key != ''", restore)
                     use = next(s for s in steps(block) if "ci_cache.py use" in s)
                     self.assertIn("if: steps.ci-cache.outputs.cache-hit == 'true'", use)
-                    self.assertIn('--public-key "$PUBLIC_KEY" >> "$GITHUB_ENV"', use)
-                    self.assertIn("PUBLIC_KEY: ${{ needs.cache.outputs.public_key }}", use)
+                    # The trusted key comes from the checkout (nix/ci-cache.pub).
+                    self.assertIn('run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"', use)
                     self.assertLess(block.index("ci_cache.py use"), block.index(first_use))
                     self.assertNotIn("actions/cache/save@", block)
 

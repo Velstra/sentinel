@@ -3,24 +3,26 @@
 
 The flake output `ci-cache` names the heavy derivations no public cache has
 (the appliance kernel above all). One GitHub-hosted job per run (`cache` in
-the workflows) looks the set up in the GitHub Actions cache under a key made
-of its derivation and of the signing key; on a miss it builds the set, signs
-every path of it that cache.nixos.org lacks with the CI signing key, and saves
-them as a Nix binary cache directory. Later jobs restore that directory and
-add it as a substituter that Nix trusts only for paths carrying that
-signature.
+the workflows) restores the GitHub Actions cache entry keyed by the set's
+derivation and the CI signing key, and checks that every path in it carries a
+valid CI signature. On a miss (or a bad entry) a run of main or
+release/MAJOR.MINOR builds the set, signs every path of it that
+cache.nixos.org lacks and saves them as a Nix binary cache directory. Later
+jobs restore that directory and add it as a substituter that Nix trusts only
+for paths with that signature.
 
 Correctness never depends on it. A path missing from it, an entry that is
 gone, a signature from another key or none at all: Nix builds the path as it
-would have without the cache. Only jobs of main and release/* that may sign
-(never a pull request, never a self-hosted runner) hold the signing key, so a
-cache entry anyone else could have written (another branch's scope, a pull
-request, a self-hosted job using its runtime token) is refused path by path.
+would have without the cache. The signing key is a secret of the `ci-cache`
+environment, which only main and the release branches may enter: never a
+pull request, never a self-hosted runner. A cache entry anyone else could
+have written is refused path by path. The public key is the file
+nix/ci-cache.pub; without it the cache is off.
 
 Commands:
-  key     the cache key and the trusted public key, as GITHUB_OUTPUT lines;
-          no key (cache off) when NIX_CI_CACHE_PUBLIC_KEY is not set
-  export  sign the built set's uncached paths and copy them to --dir
+  key     the cache key, as a GITHUB_OUTPUT line; empty when the cache is off
+  verify  every path of the restored --dir carries a valid CI signature
+  export  sign the built set's uncached paths and leave them in --dir
   use     the GITHUB_ENV lines that make Nix substitute from --dir
 """
 from __future__ import annotations
@@ -44,6 +46,10 @@ ATTR = ".#ci-cache"
 # by its path too, and hosted and self-hosted runners have different temps.
 DIRECTORY = "/tmp/sentinel-ci-nix-cache"
 PUBLIC_CACHE = "https://cache.nixos.org"
+# The CI signing key's public half, committed by the owner; absent: cache off.
+PUBLIC_KEY_FILE = ROOT / "nix" / "ci-cache.pub"
+# The only refs whose runs may write the cache.
+WRITER_REF = re.compile(r"refs/heads/(main|release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))")
 # A Nix signing key: name:base64 of 32 (public) or 64 (secret) bytes.
 PUBLIC_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}:[A-Za-z0-9+/]{43}=")
 STORE_PATH = re.compile(r"/nix/store/([0-9a-df-np-sv-z]{32})-[A-Za-z0-9+._?=-]+")
@@ -64,8 +70,14 @@ def public_key(value):
     if value in (None, ""):
         return None
     if not isinstance(value, str) or not PUBLIC_KEY.fullmatch(value.strip()):
-        raise ValueError("NIX_CI_CACHE_PUBLIC_KEY must be a Nix public key (name:base64)")
+        raise ValueError("the CI cache public key (nix/ci-cache.pub) must be a Nix public key (name:base64)")
     return value.strip()
+
+
+def trusted_key(path=None):
+    """The committed public key, or None when the cache is off."""
+    path = Path(path or PUBLIC_KEY_FILE)
+    return public_key(path.read_text()) if path.exists() else None
 
 
 def cache_key(drv_path, key):
@@ -77,12 +89,9 @@ def cache_key(drv_path, key):
     return f"sentinel-ci-nix-{match.group(1)}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
 
 
-def key_outputs(environ, evaluate):
-    """GITHUB_OUTPUT lines: key= and public_key=, both empty when off."""
-    key = public_key(environ.get("NIX_CI_CACHE_PUBLIC_KEY"))
-    if key is None:
-        return "key=\npublic_key=\n"
-    return f"key={cache_key(evaluate(), key)}\npublic_key={key}\n"
+def key_outputs(key, evaluate):
+    """The GITHUB_OUTPUT line key=, empty when the cache is off."""
+    return "key=\n" if key is None else f"key={cache_key(evaluate(), key)}\n"
 
 
 def closure(*outputs):
@@ -141,13 +150,27 @@ def prune(directory, keep):
     return sorted(keep)
 
 
-def export(directory, environ, check=publicly_cached, attr=ATTR):
+def verify(directory, key):
+    """Every path in the binary cache `directory` carries a valid signature
+    of `key` and matches its NAR hash; an empty or foreign cache fails."""
+    if key is None or not narinfos(directory):
+        raise ValueError("no CI cache to verify")
+    result = subprocess.run(["nix", "store", "verify", "--all", "--store", f"file://{directory}",
+                             "--option", "trusted-public-keys", key, "--sigs-needed", "1"],
+                            cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise ValueError(f"the restored CI cache does not verify: {result.stderr.strip()[-2000:]}")
+
+
+def export(directory, environ, check=publicly_cached, attr=ATTR, key_file=None):
     """Sign the set's paths cache.nixos.org lacks and leave them, and only
-    them, in `directory`, a Nix binary cache. The signing key must match
-    the trusted public key; a mismatch exports nothing."""
-    expected = public_key(environ.get("NIX_CI_CACHE_PUBLIC_KEY"))
+    them, in `directory`, a Nix binary cache. Only a run of main or
+    release/MAJOR.MINOR that is not a pull request writes; the signing key
+    must match the committed public key; anything else exports nothing."""
+    expected = trusted_key(key_file)
     secret = environ.get("NIX_CI_CACHE_SIGNING_KEY", "").strip()
-    if expected is None or not secret:
+    if (environ.get("GITHUB_EVENT_NAME") == "pull_request" or not WRITER_REF.fullmatch(environ.get("GITHUB_REF", ""))
+            or expected is None or not secret):
         raise ValueError("no signing key in this job: the CI cache is only written from main or release/*")
     if Path(directory).exists():
         raise ValueError(f"{directory} exists; export into a new directory")
@@ -156,7 +179,7 @@ def export(directory, environ, check=publicly_cached, attr=ATTR):
         raise ValueError("the CI cache set has no output")
     paths = uncached(closure(*built), check)
     if nix("key", "convert-secret-to-public", stdin=secret + "\n").strip() != expected:
-        raise ValueError("the signing key does not belong to NIX_CI_CACHE_PUBLIC_KEY")
+        raise ValueError("the signing key does not belong to nix/ci-cache.pub")
     with tempfile.TemporaryDirectory(prefix="sentinel-ci-key-") as private:
         key_file = Path(private) / "key"
         key_file.touch(mode=0o600)
@@ -171,7 +194,6 @@ def export(directory, environ, check=publicly_cached, attr=ATTR):
 def use_lines(directory, key):
     """GITHUB_ENV lines: Nix substitutes from `directory`, trusting only
     `key`'s signatures there, and builds whatever it cannot substitute."""
-    key = public_key(key)
     if key is None:
         raise ValueError("no trusted public key for the CI cache")
     if not (Path(directory) / "nix-cache-info").is_file():
@@ -185,17 +207,20 @@ def use_lines(directory, key):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["key", "export", "use"])
+    parser.add_argument("command", choices=["key", "verify", "export", "use"])
     parser.add_argument("--dir", default=DIRECTORY)
-    parser.add_argument("--public-key")
     parser.add_argument("--attr", default=ATTR, help="the flake output to cache (tests only)")
+    parser.add_argument("--key-file", help="the public key file (tests only)")
     args = parser.parse_args()
     if args.command == "key":
-        sys.stdout.write(key_outputs(os.environ, lambda: nix("eval", "--raw", f"{args.attr}.drvPath")))
+        sys.stdout.write(key_outputs(trusted_key(args.key_file),
+                                     lambda: nix("eval", "--raw", f"{args.attr}.drvPath")))
+    elif args.command == "verify":
+        verify(args.dir, trusted_key(args.key_file))
     elif args.command == "export":
-        export(args.dir, os.environ, attr=args.attr)
+        export(args.dir, os.environ, attr=args.attr, key_file=args.key_file)
     else:
-        sys.stdout.write(use_lines(args.dir, args.public_key))
+        sys.stdout.write(use_lines(args.dir, trusted_key(args.key_file)))
 
 
 if __name__ == "__main__":

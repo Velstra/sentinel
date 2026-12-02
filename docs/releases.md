@@ -304,39 +304,52 @@ keep no store, so every job that needs it used to compile it, 2 to 2.75 hours
 each. The flake output `ci-cache` names these derivations. In the release
 workflow and in public CI one GitHub-hosted job, `cache`, runs first:
 
-- It looks up the GitHub Actions cache entry
-  `sentinel-ci-nix-<hash of the ci-cache derivation>-<hash of the signing key>`.
-- On a miss, and only in a run of `main` or `release/*` that is not a pull
-  request, it builds the set, signs every path of it that cache.nixos.org
-  lacks with the CI signing key (`scripts/ci_cache.py export`) and saves those
-  paths as a Nix binary cache directory under that key. Elsewhere it builds
-  nothing: the jobs after it would only build the same again.
+- It restores the GitHub Actions cache entry
+  `sentinel-ci-nix-<hash of the ci-cache derivation>-<hash of the signing key>`
+  and requires every path in it to carry a valid signature of the CI key and
+  to match its NAR hash (`scripts/ci_cache.py verify`).
+- Without a good entry, and only in a run of `main` or `release/MAJOR.MINOR`
+  that is not a pull request, it builds the set, signs every path of it that
+  cache.nixos.org lacks (`scripts/ci_cache.py export`) and saves those paths as
+  a Nix binary cache directory. An entry that did not verify cannot be
+  replaced under its key (cache keys are immutable): the run saves its own
+  under that key plus `-run-<run id>-<attempt>`. Other runs build nothing
+  here: the jobs after the cache job would only build the same again.
 - The jobs that need the set (the regressions, build and package; in public
-  CI the kernel verifier) restore that exact key, no prefix, and add the
-  directory as a substituter whose paths Nix accepts only with the CI
-  signature (`extra-trusted-public-keys`), with `fallback = true`.
+  CI the kernel verifier) restore the exact key the cache job names, no
+  prefix, and add the directory as a substituter whose paths Nix accepts only
+  with the CI signature (`extra-trusted-public-keys`), with `fallback = true`.
 
-The cache is never needed for a result. An entry that is missing, evicted or
-written by someone else, or a path without the CI signature, is built from
-source as before; a failed or timed-out build in the cache job leaves the jobs
-after it to build themselves. GitHub scopes cache entries by branch: a run on
-`release/1.0` reads only entries saved on `release/1.0` or `main`, never one
-saved by a pull request. Beyond that, the signature check refuses, path by
-path, anything not signed with the CI key, which only the `cache` job of a
-`main` or `release/*` run is given: never a pull request, never a self-hosted
-runner (which could otherwise create an entry with its job token).
+The cache is never needed for a result. An entry that is missing, evicted,
+broken or written by someone else, or a path without the CI signature, is
+built from source as before. Every step of the cache job continues on error,
+so a failed or timed-out build there only leaves the jobs after it to build
+themselves; only a lost runner fails the job, and then the jobs after it never
+ran: start a new run.
+
+Trust. GitHub scopes cache entries by branch: a run on `release/1.0` reads only
+entries saved on `release/1.0` or `main`, never one saved by a pull request.
+Beyond that, the signature check refuses, path by path, anything not signed
+with the CI key. The key is a secret of the `ci-cache` environment, whose
+deployment branch policy names exactly `main` and the maintenance branches in
+use; the cache job enters it only in runs of those branches that are not pull
+requests, and `scripts/ci_cache.py export` refuses any other ref. No pull
+request and no self-hosted runner (which could otherwise create an entry with
+its job token) ever holds it. The public key is the committed file
+`nix/ci-cache.pub`, which every job reads from its own checkout.
 
 Owner setup (once): generate the key with
-`nix key generate-secret --key-name sentinel-ci-1`, store it as the repository
-secret `NIX_CI_CACHE_SIGNING_KEY`, and its public half
-(`nix key convert-secret-to-public`) as the repository variable
-`NIX_CI_CACHE_PUBLIC_KEY`. Without the variable the cache is off and every job
-builds as before; a key that does not match the variable saves nothing. A new
-key starts new entries. Entries not read for 7 days, or the oldest beyond the
-repository's 10 GB, are evicted by GitHub; the next run of `main` or
-`release/*` saves the set again. A self-hosted runner whose job user is not a
-trusted Nix user ignores the substituter and builds. An entry is about half a
-gigabyte (the kernel's `out`, `dev` and `modules`).
+`nix key generate-secret --key-name sentinel-ci-1`, store it as the secret
+`NIX_CI_CACHE_SIGNING_KEY` of the `ci-cache` environment, and commit its public
+half (`nix key convert-secret-to-public`) as `nix/ci-cache.pub`. Without that
+file the cache is off and every job builds as before; a key that does not
+match the file saves nothing. A new key starts new entries. A new maintenance
+branch must be added to the `ci-cache` environment's branch policy before it
+is pushed, or its cache job is refused. Entries not read for 7 days, or the
+oldest beyond the repository's 10 GB, are evicted by GitHub; the next run of
+`main` or `release/*` saves the set again. A self-hosted runner whose job user
+is not a trusted Nix user ignores the substituter and builds. An entry is
+about half a gigabyte (the kernel's `out`, `dev` and `modules`).
 
 Dispatch a release once public CI of its branch has saved the entry (its
 `cache` job is green); otherwise the release's own `cache` job builds the set

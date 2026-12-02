@@ -104,18 +104,23 @@ jobs:
     # 2-2.75 h to compile on a hosted runner; flake output ci-cache), built
     # once and kept, signed, in the GitHub Actions cache
     # (scripts/ci_cache.py). The jobs after it substitute only paths that
-    # carry the CI signature and build anything else themselves: a missing
-    # or foreign entry costs time, never correctness. Only runs of main and
-    # release/* build, sign and save (never a pull request, never a
-    # self-hosted runner); the others only look the entry up.
+    # carry the CI signature and build anything else themselves: a missing,
+    # foreign or broken entry costs time, never correctness. Every step
+    # continues on error, so this job does not fail the run; only a lost
+    # runner (or a branch the ci-cache environment refuses) fails it, and
+    # then the jobs after it never ran: start a new run.
+    # Only runs of main and release/MAJOR.MINOR enter the ci-cache
+    # environment, whose secret is the signing key (its deployment branch
+    # policy names exactly those branches): never a pull request, never a
+    # self-hosted runner. The others only restore and verify.
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 345
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && 'ci-cache' || '' }}
     permissions:
       contents: read
     outputs:
-      key: ${{ steps.key.outputs.key }}
-      public_key: ${{ steps.key.outputs.public_key }}
+      key: ${{ steps.result.outputs.key }}
     steps:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
@@ -126,49 +131,83 @@ jobs:
           persist-credentials: false
       - name: Pause before retrying a failed checkout
         if: steps.checkout.outcome == 'failure'
+        continue-on-error: true
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        continue-on-error: true
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+        continue-on-error: true
       - name: Name the cache entry by the derivation it holds and the signing key
         id: key
-        env:
-          NIX_CI_CACHE_PUBLIC_KEY: ${{ vars.NIX_CI_CACHE_PUBLIC_KEY }}
+        continue-on-error: true
         run: python3 -B scripts/ci_cache.py key >> "$GITHUB_OUTPUT"
-      - name: Look the entry up
-        id: lookup
+      - name: Restore the entry
+        id: restore
         if: steps.key.outputs.key != ''
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/sentinel-ci-nix-cache
           key: ${{ steps.key.outputs.key }}
-          lookup-only: true
+      - name: Require a valid CI signature on every path of it
+        id: verify
+        if: steps.restore.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: python3 -B scripts/ci_cache.py verify
       - name: Build what no cache has (a failure only leaves the jobs after it to build)
         id: build
-        if: steps.key.outputs.key != '' && steps.lookup.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+        if: steps.key.outputs.key != '' && steps.verify.outcome != 'success' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
         continue-on-error: true
         # Below the job's limit: a build that runs out of time is a failed
         # build (the jobs after it build themselves), not a failed job.
-        timeout-minutes: 300
-        run: nix build --no-link --cores 0 -L .#ci-cache
+        timeout-minutes: 280
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          # An entry that does not verify cannot be replaced under its key:
+          # this run saves its own build under a key of its own.
+          if [ "$HIT" = true ]; then
+            echo "save_key=$KEY-run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          else
+            echo "save_key=$KEY" >> "$GITHUB_OUTPUT"
+          fi
+          rm -rf /tmp/sentinel-ci-nix-cache
+          nix build --no-link --cores 0 -L .#ci-cache
       - name: Sign what the public cache lacks
         id: export
         if: steps.build.outcome == 'success'
         continue-on-error: true
         env:
-          NIX_CI_CACHE_PUBLIC_KEY: ${{ vars.NIX_CI_CACHE_PUBLIC_KEY }}
           NIX_CI_CACHE_SIGNING_KEY: ${{ secrets.NIX_CI_CACHE_SIGNING_KEY }}
         run: python3 -B scripts/ci_cache.py export
       - name: Save it
+        id: save
         if: steps.export.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/sentinel-ci-nix-cache
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ steps.build.outputs.save_key }}
+      - name: Name the entry the jobs after it restore (none when there is no good one)
+        id: result
+        if: always()
+        continue-on-error: true
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+          SAVED: ${{ steps.save.outcome }}
+          SAVE_KEY: ${{ steps.build.outputs.save_key }}
+          VERIFIED: ${{ steps.verify.outcome }}
+        run: |
+          if [ "$SAVED" = success ]; then key=$SAVE_KEY
+          elif [ "$VERIFIED" = success ]; then key=$KEY
+          else key=
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
 
   regressions:
     # The name the re-run policy reads (scripts/release_attempts.py).
@@ -231,9 +270,7 @@ jobs:
           key: ${{ needs.cache.outputs.key }}
       - name: Substitute from it, only paths with the CI signature (the rest builds)
         if: steps.ci-cache.outputs.cache-hit == 'true'
-        env:
-          PUBLIC_KEY: ${{ needs.cache.outputs.public_key }}
-        run: python3 -B scripts/ci_cache.py use --public-key "$PUBLIC_KEY" >> "$GITHUB_ENV"
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
       - name: Execute every exported check, without cache-only certification
         env:
           CHECK: ${{ matrix.check }}
@@ -288,9 +325,7 @@ jobs:
           key: ${{ needs.cache.outputs.key }}
       - name: Substitute from it, only paths with the CI signature (the rest builds)
         if: steps.ci-cache.outputs.cache-hit == 'true'
-        env:
-          PUBLIC_KEY: ${{ needs.cache.outputs.public_key }}
-        run: python3 -B scripts/ci_cache.py use --public-key "$PUBLIC_KEY" >> "$GITHUB_ENV"
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
       - name: Build the versioned factory intermediate (not a distributable release)
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -465,9 +500,7 @@ jobs:
           key: ${{ needs.cache.outputs.key }}
       - name: Substitute from it, only paths with the CI signature (the rest builds)
         if: steps.ci-cache.outputs.cache-hit == 'true'
-        env:
-          PUBLIC_KEY: ${{ needs.cache.outputs.public_key }}
-        run: python3 -B scripts/ci_cache.py use --public-key "$PUBLIC_KEY" >> "$GITHUB_ENV"
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
       - name: Fetch the exact signed disk; no private keys enter this job
         env:
           GH_TOKEN: ${{ github.token }}
