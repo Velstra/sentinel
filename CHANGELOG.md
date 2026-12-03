@@ -35,6 +35,12 @@ configuration loads unchanged.
   `unavailable = "unsupported-runtime"` with no check or stage offered.
 - The console's `ui/package.json` and the `sentinel-ui` build named version
   1.0.0; they now follow the release version.
+- **Five quick commits no longer leave IDS blocking or the broadcast relay
+  off.** Every commit restarted `sentinel-ids-watch` and
+  `sentinel-broadcast-relay`, so five commits within ten seconds tripped
+  systemd's start limit and left them failed until the next commit. The alert
+  watcher now restarts only when its own settings or the detector changed, and
+  neither unit has a start limit.
 
 ### Release pipeline
 

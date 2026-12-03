@@ -1,7 +1,7 @@
 # Sentinel 1.0.2 release notes
 
 Sentinel 1.0.2 is a maintenance release of 1.0. It fixes two update-status
-defects, moves the image to a current NixOS 26.05 package set with Linux
+defects and a commit-rate defect in two services, moves the image to a current NixOS 26.05 package set with Linux
 6.18.66, and changes how releases are built and published. Nothing in the
 configuration language, the compiled policy or the HA protocol changes, so a
 1.0.1 configuration loads unchanged and an HA pair upgrades warm, one member
@@ -34,6 +34,17 @@ usual.
 - `checks.update-job-observation` boots the signed image, creates jobs with
   the CLI and polls the API from the moment each job exists: only 200 or a 503
   retry is accepted, and an unknown id must still end in 404.
+
+## Services
+
+- **Five quick commits no longer leave IDS blocking or the broadcast relay
+  off.** Every `commit` restarted the alert watcher (`block-on-alert`) and the
+  broadcast relay. Five commits within ten seconds, from a script, the API or
+  a quick hand, tripped systemd's start limit: the unit stayed failed until
+  the next commit, with no blocking on alerts or no relaying in between (the
+  failure alert did fire). The watcher now restarts only when its own settings
+  or the detector changed, and neither unit has a start limit; a crashing
+  daemon is still paced by its restart delay.
 
 ## Image and kernel
 
