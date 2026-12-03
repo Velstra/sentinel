@@ -296,6 +296,43 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertLess(int(re.search(r"timeout-minutes: (\d+)", build_steps["build"]).group(1)) + 30,
                                 int(re.search(r"(?m)^    timeout-minutes: (\d+)$", build).group(1)))
 
+    def test_a_skipped_cache_build_skips_nothing_downstream(self):
+        """cache-build is skipped whenever the kernel is already cached. A job
+        without a status function in its `if:` runs only when every ancestor
+        succeeded, so a skipped cache-build would skip it (1.0.2's first run:
+        sign, package, seal and publish all skipped on a green run)."""
+        tolerated = {"cache", "cache-build"}
+        for name in ("release-community.yml", "ci-public.yml"):
+            all_jobs = jobs((ROOT / ".github/workflows" / name).read_text())
+
+            def direct(job):
+                found = re.search(r"(?m)^    needs: (\[[^\]]*\]|\S+)$", all_jobs[job])
+                return [] if not found else [n.strip() for n in found.group(1).strip("[]").split(",")]
+
+            def ancestors(job):
+                seen = set()
+                todo = direct(job)
+                while todo:
+                    need = todo.pop()
+                    if need not in seen:
+                        seen.add(need)
+                        todo.extend(direct(need))
+                return seen
+
+            for job in all_jobs:
+                if "cache-build" not in ancestors(job) or job == "cache-build":
+                    continue
+                with self.subTest(workflow=name, job=job):
+                    found = re.search(r"(?m)^    if: (.*)$", all_jobs[job])
+                    self.assertIsNotNone(found, "no if: means the implicit success() of every ancestor")
+                    condition = found.group(1)
+                    self.assertTrue(condition.startswith("${{ !cancelled()"), condition)
+                    checked = set(re.findall(r"needs\.([a-z-]+)\.result == 'success'", condition))
+                    covered = checked | {a for c in checked for a in ancestors(c)}
+                    for need in direct(job):
+                        if need not in tolerated:
+                            self.assertIn(need, covered, f"{job} runs without {need} succeeding")
+
     def test_the_ci_cache_is_read_by_exact_key_before_any_nix_evaluation(self):
         consumers = {"release-community.yml": {"regressions": "community_release.py checks",
                                                "build": "community_release.py build",
