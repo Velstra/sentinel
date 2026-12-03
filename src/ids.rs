@@ -303,13 +303,16 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
                          (applies on next start): {e}"
                 );
             }
-            // Restarted on every apply, not only when the rendered files changed:
-            // the watcher reads the saved appliance config on start, and the
-            // settings that matter to it — `never-block` above all — do not appear
-            // in the rendered ones at all. Gating it on `changed` would leave a
-            // tightened guard not taking effect until something unrelated
-            // happened to restart it, which is the worst possible moment to find
-            // out.
+            // The watcher reads only its own file on start, and everything that
+            // matters to it — `never-block` and the configured peers above all —
+            // is rendered into that file, so its change is what restarts it. Not
+            // every apply: each `commit` is one, and five restarts in ten seconds
+            // trip systemd's start limit and leave the watcher failed until the
+            // next commit, with blocking off in the meantime.
+            let watch_changed = match &watch_conf {
+                Some(body) => crate::net::file_changed(Path::new(WATCH_CONF), body),
+                None => Path::new(WATCH_CONF).exists(),
+            };
             match watch_conf {
                 Some(body) => system::install_file(Path::new(WATCH_CONF), &body)?,
                 None => {
@@ -319,7 +322,9 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
                 }
             }
             if ids.blocks_on_alert() {
-                if let Err(e) = system::service_restart(WATCH_UNIT) {
+                if watch_needs_restart(watch_changed, changed, system::unit_active(WATCH_UNIT))
+                    && let Err(e) = system::service_restart(WATCH_UNIT)
+                {
                     eprintln!("warning: (re)starting {WATCH_UNIT} failed: {e}");
                 }
             } else if system::unit_active(WATCH_UNIT)
@@ -347,6 +352,13 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether an apply restarts the alert watcher: when its file changed, when the
+/// detector was restarted under it, or when it is not running (first enable, or
+/// it died). Anything else leaves a running watcher alone.
+fn watch_needs_restart(watch_changed: bool, detector_changed: bool, running: bool) -> bool {
+    watch_changed || detector_changed || !running
 }
 
 /// What the watcher needs, split out of the appliance config so it can be
@@ -929,6 +941,22 @@ mod tests {
 
     const RULE: &str =
         r#"alert icmp any any -> any any (msg:"test ping"; itype:8; sid:1000001; rev:1;)"#;
+
+    /// A commit that touches nothing the watcher reads leaves it running: five
+    /// restarts in ten seconds trip systemd's start limit and leave it failed.
+    #[test]
+    fn an_unrelated_commit_does_not_restart_a_running_watcher() {
+        assert!(!watch_needs_restart(false, false, true));
+        assert!(watch_needs_restart(true, false, true), "its file changed");
+        assert!(
+            watch_needs_restart(false, true, true),
+            "the detector restarted"
+        );
+        assert!(
+            watch_needs_restart(false, false, false),
+            "it is not running"
+        );
+    }
 
     /// Nothing is rendered until an interface is watched: a config file for a
     /// detector with nothing to look at would start a unit that reads no packets.

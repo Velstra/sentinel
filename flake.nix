@@ -1376,6 +1376,9 @@
               "sentinel-ids.service"
               "velstra.service"
             ];
+            # No start limit: commits that change the rules restart it, and a run
+            # of them must not leave blocking off. RestartSec still paces a crash.
+            startLimitIntervalSec = 0;
             # Follows the journal, asks the agent's socket to block.
             serviceConfig = sandboxStrict [ ] // {
               Type = "exec";
@@ -1435,6 +1438,10 @@
               "network.target"
               "sentinel-boot.service"
             ];
+            # Every commit restarts it (its sockets are bound to the interfaces),
+            # so no start limit: five commits in ten seconds must not leave it
+            # failed. RestartSec still paces a crash.
+            startLimitIntervalSec = 0;
             # CAP_NET_RAW for AF_PACKET and SO_BINDTODEVICE; the relayed
             # ports (9, 137, 138, ...) are privileged ones.
             serviceConfig = sandboxStrict [ "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" ] // {
