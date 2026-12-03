@@ -420,7 +420,9 @@ jobs:
   sign:
     # Tags build/test only. Signing/publication is an explicit dispatch from
     # main or a release/MAJOR.MINOR branch (the plan holds the series to it).
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    # !cancelled(): a skipped cache-build (the kernel was already cached) must
+    # not skip signing through the implicit success() of every ancestor.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.regressions.result == 'success' && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
     needs: [plan, build, regressions]
     environment: community-signing
     runs-on: ubuntu-24.04
@@ -586,6 +588,7 @@ jobs:
 
   seal:
     needs: [plan, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: community-attestation
     timeout-minutes: 60
@@ -651,7 +654,7 @@ jobs:
           python3 -c 'import os,pathlib,shutil; p=os.environ.get("RELEASE_IDENTITY"); shutil.rmtree(p) if p and pathlib.Path(p).parent==pathlib.Path(os.environ["RUNNER_TEMP"]) and pathlib.Path(p).name.startswith("sentinel-identity-") else None'
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    if: ${{ !cancelled() && needs.seal.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
     needs: [plan, seal]
     runs-on: ubuntu-24.04
     environment: community-publish
