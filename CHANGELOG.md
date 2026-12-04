@@ -26,6 +26,11 @@
   one byte. The checks now hold the source ESP mounted from before the
   install until every partition is compared, and still compare each one byte
   for byte.
+- `checks.tcp-reset-validation` and `checks.ota-mutation` no longer fail on a
+  loaded host where a driver-side wait or a probe's hang guard was tighter than
+  the work it waits for (7 s for an endpoint report, 10 s for a CLI commit that
+  reloads the agent). The bounds the checks prove are unchanged: the
+  endpoint's own 2 s echo timeout, and the explicit 5 s and 1.5 s assertions.
 
 ### Release pipeline
 
