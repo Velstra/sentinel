@@ -88,7 +88,7 @@ TIMING_SENSITIVE_CHECKS = (
     "ha-masquerade-failover", "ha-mixed-lease", "ha-pair", "ha-rejoin", "ha-synproxy-failover",
     "ha-two-node", "ha-wireguard-failover", "ha-witness-failover", "ha-witness-synproxy-failover",
     "install-boot", "install-boot-luks", "install-boot-luks-retry", "install-boot-raid1",
-    "install-boot-raid1-luks", "ipsec-failclosed", "nat-cps", "observe-readonly", "ssh-persistence",
+    "install-boot-raid1-luks", "ipsec-failclosed", "nat-cps", "observe-readonly",
     "tcp-reset-validation",
 )
 

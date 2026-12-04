@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Create a draft, verify uploaded bytes, then expose the release atomically."""
 import argparse
+import base64
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import ssl
@@ -179,6 +181,34 @@ def read_back(release, repository, scratch, run=None, sleep=time.sleep):
     return sorted(once.target.iterdir())
 
 
+PROVENANCE_HEADING = "## Release artifacts and provenance"
+
+
+def notes_body(markdown, release):
+    """The operator-facing release notes as a release body: the page title is
+    the release's own name, and links between documentation pages point at the
+    tagged sources, where a release reader can follow them."""
+    lines = markdown.splitlines()
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    text = "\n".join(lines).strip()
+    return re.sub(r"\]\(([a-z][^):]*\.md)(#[^)]*)?\)",
+                  lambda m: f"](https://github.com/Velstra/sentinel/blob/{release}/docs/src/"
+                            f"{m.group(1)}{m.group(2) or ''})", text)
+
+
+def release_notes(root, release, sha):
+    """docs/src/release-notes-X.Y.Z.md at the qualified source, or "" when the
+    release has none (release candidates usually do not)."""
+    path = f"docs/src/release-notes-{release[1:]}.md"
+    found = api(root + f"/contents/{path}?ref={sha}", missing=True)
+    if found is None:
+        return ""
+    if found.get("encoding") != "base64" or found.get("type") != "file":
+        raise ValueError(f"{path} is not a plain file at {sha}")
+    return notes_body(base64.b64decode(found["content"]).decode("utf-8"), release)
+
+
 def publish(directory):
     if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or os.environ.get("RELEASE_PUBLISH_REQUESTED") != "true"
@@ -231,6 +261,9 @@ def publish(directory):
     for line in (stall_statement(directory), build_stall_statement(directory), rerun_statement(directory)):
         if line:
             body += "\n\n" + line
+    notes = release_notes(root, release, sha)
+    if notes:
+        body = notes + "\n\n---\n\n" + PROVENANCE_HEADING + "\n\n" + body
     created = api(root + "/releases", {
         "tag_name": release, "name": f"Sentinel {release}",
         "draft": True, "prerelease": "-rc." in release, "body": body}, method="POST")

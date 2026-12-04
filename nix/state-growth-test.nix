@@ -147,6 +147,11 @@ pkgs.testers.runNixOSTest {
     ''
     + lib.optionalString withInstallTarget ''
       with subtest("a grown source still installs onto a smaller disk that fits the factory layout"):
+          # Hold the source ESP (the idle-expiring /boot automount) mounted until the
+          # comparison is done, so its FAT dirty flag cannot change between the
+          # installer's copy and cmp; see install-storage-boot-test.nix.
+          machine.succeed("systemd-run --unit=qa-esp-hold -p WorkingDirectory=/boot sleep infinity")
+          machine.wait_until_succeeds("findmnt -no SOURCE /boot | grep -x /dev/vda1", timeout=30)
           size = int(machine.succeed("blockdev --getsize64 /dev/vdb"))
           minimum = (original["partitions"][5]["start"] + original["partitions"][5]["size"] + 33) * 512
           assert minimum < size < second["after"]["layout"]["disk_bytes"], (minimum, size)
@@ -192,5 +197,7 @@ pkgs.testers.runNixOSTest {
           assert machine.succeed("ssh-keygen -lf /var/lib/sentinel/ssh/ssh_host_ed25519_key.pub").split()[1] == key
           for number in (1, 2, 3):
               machine.succeed(f"cmp /dev/vda{number} /dev/vdb{number}")
+          machine.succeed("findmnt -no SOURCE /boot | grep -x /dev/vda1")
+          machine.succeed("systemctl stop qa-esp-hold.service")
     '';
 }
