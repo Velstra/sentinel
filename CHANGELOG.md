@@ -4,6 +4,15 @@
 
 ### Security
 
+- **Kernel modules nothing uses are left out** (1.0.2 kernel triage). SCTP
+  sockets, MPLS forwarding, OCFS2, JFS and AFS, amdgpu, the AMD NPU, CXL, the
+  Microchip ZL3073x DPLL, PMBus, Intel uncore perf, Meta's fbnic, USB gadget
+  FunctionFS, ACPI error injection and Intel SST/SOF audio are no longer
+  built. SCTP is still forwarded, tracked and masqueraded. This removes the
+  code of 20 kernel CVEs, among them CVE-2026-74752 (Critical, SCTP) and nine
+  High. ext4, erofs, XFS, Btrfs, NVMe, VLAN, bonding, stmmac, the Wangxun NICs,
+  wireless, the QLogic FC driver and 9p stay. `nix/kernel-config.json` names
+  every removed option and `checks.image-security-floor` keeps them out.
 - **`ws` 8.23.1 in the console's test toolchain** (was 8.22.0;
   GHSA-37g9-w4hg-h9qr, memory exhaustion through unbounded automatic pong
   replies, fixed in 8.23.0). A development dependency of jsdom that only the
