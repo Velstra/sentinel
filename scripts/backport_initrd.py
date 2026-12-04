@@ -5,8 +5,9 @@ system.replaceDependencies rewrites the system closure but not the initrd
 (nixpkgs lists the initrd in cutoffPackages). make-initrd-ng copies single
 files out of store paths, so a store-path rewrite cannot reach them, and the
 1.0.0 UKI and installer initrds still carried glibc 2.42-103 under a
-2.42-113 system. This runs inside the make-initrd-ng build, on its staging
-tree (`root/`), with the same replacement list (`old` and `new` store paths):
+backported system (2.42-113 then, 2.42-118 now). This runs inside the
+make-initrd-ng build, on its staging tree (`root/`), with the same
+replacement list (`old` and `new` store paths):
 
 1. Each replaced path in the tree keeps exactly the files make-initrd-ng
    picked, but takes them from the backport. A file the backport lacks is an
