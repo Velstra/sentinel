@@ -2,6 +2,42 @@
 
 ## [Unreleased]
 
+### Security
+
+- **`ws` 8.23.1 in the console's test toolchain** (was 8.22.0;
+  GHSA-37g9-w4hg-h9qr, memory exhaustion through unbounded automatic pong
+  replies, fixed in 8.23.0). A development dependency of jsdom that only the
+  console's unit tests load; the image and the shipped console assets never
+  contained it, and the assets are byte-identical.
+
+### Tested
+
+- **`checks.ssh-persistence` no longer fails about every second run.** Its
+  delayed data mount waited for a test service ordered after `basic.target`,
+  while `sentinel-apply-recovery.path` (since 1.0.1) requires that mount
+  before `paths.target`: an ordering cycle, which systemd breaks by dropping
+  an arbitrary job. When it dropped the delay, the mount and sshd never came
+  up. The delay now runs before `basic.target`, and the check refuses any
+  ordering cycle on every boot. The appliance itself has no such cycle.
+- **`checks.install-boot-*` and `checks.state-growth-install` no longer race
+  the ESP automount.** The installer clones the mounted source ESP, whose FAT
+  dirty flag Linux clears when the idle `/boot` automount expires; on a slow
+  host that happened mid-install, and the partition comparison failed on that
+  one byte. The checks now hold the source ESP mounted from before the
+  install until every partition is compared, and still compare each one byte
+  for byte.
+- `checks.tcp-reset-validation` and `checks.ota-mutation` no longer fail on a
+  loaded host where a driver-side wait or a probe's hang guard was tighter than
+  the work it waits for (7 s for an endpoint report, 10 s for a CLI commit that
+  reloads the agent). The bounds the checks prove are unchanged: the
+  endpoint's own 2 s echo timeout, and the explicit 5 s and 1.5 s assertions.
+
+### Release pipeline
+
+- `ssh-persistence` is no longer one of the timing-sensitive checks that run
+  on GitHub-hosted runners (now 22). Its failures on the self-hosted runners
+  were the ordering cycle above, not a timing bound.
+
 ### Changed
 
 - **GitHub releases carry the release notes.** The published release text now

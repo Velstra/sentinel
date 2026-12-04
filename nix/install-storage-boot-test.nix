@@ -80,6 +80,15 @@ in pkgs.testers.runNixOSTest {
     with subtest("actual installer writes a complete smaller independent disk without touching the source GPT"):
         for target in targets:
             assert int(installer.succeed("blockdev --getsize64 " + target)) == 8000*1024**2
+        # The source ESP is an idle-expiring automount (/boot). Linux sets the
+        # FAT dirty flag (boot sector byte 0x41) while it is mounted and clears
+        # it on unmount, so a copy taken mounted differs from the source by
+        # that byte once the automount expires mid-install (a slow host); and
+        # a remount after the clones exist may pick a target ESP, which shares
+        # the source PARTUUID. Hold the source ESP mounted from before the
+        # install until every partition is compared: one state throughout.
+        installer.succeed("systemd-run --unit=qa-esp-hold -p WorkingDirectory=/boot sleep infinity")
+        installer.wait_until_succeeds("findmnt -no SOURCE /boot | grep -x /dev/vda1", timeout=30)
         command = "sentinel install " + " ".join(targets) + " --commit"
         if mirror:
             command += " --raid mirror"
@@ -93,6 +102,8 @@ in pkgs.testers.runNixOSTest {
                 old = installer.succeed(f"blkid -s PARTUUID -o value /dev/vda{number}").strip()
                 assert installer.succeed(f"blkid -s PARTUUID -o value {target}{number}").strip() == old
         assert [installer.succeed(cmd) for cmd in gpt_reads] == source_gpt
+        installer.succeed("findmnt -no SOURCE /boot | grep -x /dev/vda1")
+        installer.succeed("systemctl stop qa-esp-hold.service")
         # The box the install ran on keeps its own state and services: a target
         # volume opened during the install must not take the LABEL=data alias
         # this box mounts /var/lib/sentinel by.

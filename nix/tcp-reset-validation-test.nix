@@ -215,7 +215,9 @@ in pkgs.testers.runNixOSTest {
         after_injection = states(port) if lane == "dut" else reference_state(port)
         counters_after = stats() if lane == "dut" else nft_counters()
         endpoints.succeed("printf 'observe\\n' > " + directory + "/release")
-        endpoints.wait_until_succeeds("test -f " + directory + "/report.json", timeout=7)
+        # The endpoint bounds its own post-reset echo (2 s socket timeout) and
+        # records the outcome in the report; this only waits for the file.
+        endpoints.wait_until_succeeds("test -f " + directory + "/report.json", timeout=30)
         endpoints.wait_until_fails("systemctl is-active --quiet " + unit, timeout=5)
         status = int(endpoints.succeed("systemctl show -p ExecMainStatus --value " + unit))
         endpoint = json.loads(endpoints.succeed("cat " + directory + "/report.json"))

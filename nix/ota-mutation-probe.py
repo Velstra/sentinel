@@ -38,8 +38,11 @@ def until(callback, seconds=20):
 
 
 def run(arguments, **kwargs):
+    # A hang guard only. The bounds this probe proves are asserted explicitly
+    # (a CLI commit during a Check under 5 s, a refusal under 1.5 s); a commit
+    # that reloads the agent on a loaded host took longer than 10 s.
     value = subprocess.run(arguments, text=True, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=10, **kwargs)
+                           stderr=subprocess.STDOUT, timeout=60, **kwargs)
     assert value.returncode == 0, value.stdout
     return value.stdout
 

@@ -1410,10 +1410,13 @@ class RunnerTests(unittest.TestCase):
         # They failed spuriously on the slower self-hosted cores (1.0.1).
         for name in ("ha-pair", "ha-rejoin", "ha-mixed-lease", "ha-witness-failover", "ha-witness-synproxy-failover",
                      "ha-synproxy-failover", "ha-masquerade-failover", "ha-wireguard-failover", "ha-two-node",
-                     "nat-cps", "console-react", "api", "tcp-reset-validation", "ssh-persistence", "console",
+                     "nat-cps", "console-react", "api", "tcp-reset-validation", "console",
                      "install-boot-luks", "install-boot-raid1", "agent-reconfigure-stall", "ipsec-failclosed",
                      "observe-readonly"):
             self.assertIn(name, release.TIMING_SENSITIVE_CHECKS)
+        # Its 1.0.1 failures were a systemd ordering cycle in the check, which
+        # fails on any core, not a timing bound; the check itself is fixed.
+        self.assertNotIn("ssh-persistence", release.TIMING_SENSITIVE_CHECKS)
         self.assertEqual(list(release.TIMING_SENSITIVE_CHECKS), sorted(set(release.TIMING_SENSITIVE_CHECKS)))
         outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
         matrix = json.loads(outputs["regression_matrix"])["include"]
