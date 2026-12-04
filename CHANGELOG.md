@@ -26,6 +26,12 @@
   the source ESP mounted from before the install until every partition is
   compared, and still compares all five byte for byte.
 
+### Release pipeline
+
+- `ssh-persistence` is no longer one of the timing-sensitive checks that run
+  on GitHub-hosted runners (now 22). Its failures on the self-hosted runners
+  were the ordering cycle above, not a timing bound.
+
 ### Changed
 
 - **GitHub releases carry the release notes.** The published release text now
