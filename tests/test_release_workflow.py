@@ -10,11 +10,12 @@ WORKFLOW = ROOT / ".github/workflows/release-community.yml"
 USERNS = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
 # The only label a job that builds, signs, packages or publishes may run on.
 HOSTED = "ubuntu-24.04"
-SELECTED_RUNNER = "${{ fromJSON(needs.plan.outputs.regression_runs_on) }}"
+SELECTED_RUNNER = "${{ matrix.runs_on }}"
 RETRY_IF = "if: steps.checkout.outcome == 'failure'"
 # wizard-encrypted in release run 45345375933, the longest healthy regression
 # job; runners are slower still under night-time load.
 SLOWEST_HEALTHY_REGRESSION_MINUTES = 80
+WORKFLOWS = ("release-community.yml", "ci-public.yml")
 
 # The scripts import each other, as they do when the workflow runs them.
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -35,6 +36,12 @@ def steps(block):
     text = block.split("\n    steps:\n", 1)[1]
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     return [step.rstrip("\n") + "\n" for step in re.split(r"(?m)^      - ", text)[1:]]
+
+
+def step_id(step):
+    """A step's `id:`, or None."""
+    found = re.search(r"(?m)^\s*id: (\S+)$", step)
+    return found.group(1) if found else None
 
 
 def inputs(step):
@@ -71,8 +78,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 runs_on = re.findall(r"(?m)^    runs-on: (.*)$", block)
                 self.assertEqual(runs_on, [SELECTED_RUNNER if name == "regressions" else HOSTED])
                 if name not in ("plan", "regressions"):
-                    self.assertNotIn("regression_runs_on", block)
+                    self.assertNotIn("regression_matrix", block)
+                    self.assertNotIn("matrix.runs_on", block)
                     self.assertNotIn("inputs.regression_runner", block)
+        regressions = self.jobs["regressions"]
+        self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.regression_matrix) }}", regressions)
+        # The re-run policy knows a regression job by this name only.
+        self.assertRegex(regressions, r"(?m)^    name: regressions \(\$\{\{ matrix\.check \}\}\)$")
+        self.assertTrue(release.release_attempts.REGRESSION.fullmatch("regressions (ha-pair)"))
 
     def test_a_self_hosted_regression_job_holds_no_secret_and_may_write_nothing(self):
         block = self.jobs["regressions"]
@@ -87,9 +100,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertRegex(dispatch, r"(?m)^      regression_runner:\n(?:        .*\n)*        type: string\n")
         plan = self.jobs["plan"]
         self.assertIn("REGRESSION_RUNNER: ${{ inputs.regression_runner || 'github' }}", plan)
-        self.assertRegex(plan, r'\n            python3 scripts/community_release.py runner --runner "\$REGRESSION_RUNNER"\n'
-                               r'          \} >> "\$GITHUB_OUTPUT"\n')
-        for output in ("regression_runner", "regression_runs_on", "regression_max_parallel"):
+        self.assertRegex(plan, r'\n            python3 scripts/community_release.py runner --runner "\$REGRESSION_RUNNER"'
+                               r' --catalog "\$catalog"\n          \} >> "\$GITHUB_OUTPUT"\n')
+        self.assertIn('\n          catalog=$(python3 scripts/community_release.py checks)\n', plan)
+        self.assertIn('\n            echo "matrix=$catalog"\n', plan)
+        for output in ("regression_runner", "regression_matrix", "regression_max_parallel"):
             self.assertIn(f"{output}: ${{{{ steps.plan.outputs.{output} }}}}", plan)
 
     def test_the_release_record_learns_which_runners_ran_the_regressions(self):
@@ -200,6 +215,158 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     with self.subTest(job=name, step=step.splitlines()[0]):
                         self.assertTrue("GH_TOKEN: ${{ github.token }}" in step
                                         or "GH_TOKEN: ${{ github.token }}" in job_env)
+
+    def test_a_release_is_dispatched_from_main_or_a_maintenance_branch(self):
+        plan = self.jobs["plan"]
+        self.assertNotIn("origin/main", plan)
+        self.assertIn('python3 scripts/community_release.py branch --ref "$GITHUB_REF" --version "$REQUESTED_VERSION"',
+                      plan)
+        # Before anything the run produces is trusted.
+        self.assertLess(plan.index("community_release.py branch"), plan.index("community_release.py checks"))
+        dispatched = ("github.event_name == 'workflow_dispatch'",
+                      "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))")
+        for name in ("sign", "publish"):
+            with self.subTest(job=name):
+                condition = re.search(r"(?m)^    if: (.*)$", self.jobs[name]).group(1)
+                for part in dispatched:
+                    self.assertIn(part, condition)
+
+    def test_public_ci_runs_on_the_maintenance_branches(self):
+        for name in ("ci-public.yml", "docs.yml"):
+            with self.subTest(workflow=name):
+                push = (ROOT / ".github/workflows" / name).read_text().split("\n  push:\n", 1)[1]
+                self.assertRegex(push, r"^(?:    #.*\n)*    branches: \[main, 'release/\*\*'\]\n")
+
+    def test_no_workflow_writes_python_bytecode_into_the_checkout(self):
+        # A .pyc in the checkout used to change the flake source of every job.
+        for name in ("release-community.yml", "ci-public.yml"):
+            with self.subTest(workflow=name):
+                top = (ROOT / ".github/workflows" / name).read_text().split("\njobs:\n", 1)[0]
+                self.assertRegex(top, r"(?m)^env:\n(?:  .*\n)*  PYTHONDONTWRITEBYTECODE: '1'$")
+
+    def test_the_flake_source_leaves_python_bytecode_out(self):
+        flake = (ROOT / "flake.nix").read_text()
+        self.assertIn('notBytecode = path: _: baseNameOf path != "__pycache__" && !(lib.hasSuffix ".pyc" path);',
+                      flake)
+        self.assertNotIn("lib.cleanSourceFilter path type\n", flake.split("sourceFilter = ", 1)[1])
+        self.assertNotIn("${./tests/console}", flake)
+
+    def test_one_github_hosted_job_writes_the_ci_cache_and_only_from_main_or_release_branches(self):
+        for name in WORKFLOWS:
+            with self.subTest(workflow=name):
+                all_jobs = jobs((ROOT / ".github/workflows" / name).read_text())
+                self.assertEqual([j for j, b in all_jobs.items() if "actions/cache/save@" in b], ["cache-build"])
+                # Only cache-build names an environment besides the release
+                # gates, and it always does: no environment expression.
+                environments = {j: re.findall(r"(?m)^    environment: (.*)$", b) for j, b in all_jobs.items()}
+                self.assertEqual(environments["cache-build"], ["ci-cache"])
+                self.assertEqual(environments["cache"], [])
+                for job, block in all_jobs.items():
+                    with self.subTest(job=job):
+                        if job != "cache-build":
+                            self.assertNotIn("NIX_CI_CACHE_SIGNING_KEY", block)
+                        self.assertFalse(any("${{" in e for e in environments[job]))
+                for job in ("cache", "cache-build"):
+                    block = all_jobs[job]
+                    self.assertRegex(block, r"(?m)^    runs-on: ubuntu-24\.04$")
+                    self.assertRegex(block, r"(?m)^    permissions:\n      contents: read\n    [^ ]")
+                    # Neither fails the run: every step continues on error.
+                    for step in steps(block):
+                        self.assertIn("continue-on-error: true", step, f"{job}: {step.splitlines()[0]}")
+                cache, build = all_jobs["cache"], all_jobs["cache-build"]
+                by_id = {step_id(s): s for s in steps(cache)}
+                self.assertIn("ci_cache.py key", by_id["key"])
+                self.assertIn("if: steps.restore.outputs.cache-hit == 'true'", by_id["verify"])
+                self.assertIn("ci_cache.py verify", by_id["verify"])
+                result = by_id["result"]
+                self.assertIn("if: always()", result)
+                # A restored entry is named only when it verified; a build is
+                # asked for only from a run that may write (ci_cache.py writer),
+                # and a bad entry is never replaced under its key.
+                self.assertIn('if [ "$VERIFIED" = success ]; then\n            key=$KEY', result)
+                self.assertIn('elif [ -n "$KEY" ] && [ "$WRITER" = true ]; then\n            build=true', result)
+                self.assertIn("save_key=$KEY-run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT", result)
+                self.assertIn("WRITER: ${{ steps.key.outputs.writer }}", result)
+                self.assertRegex(build, r"(?m)^    needs: cache\n    if: needs\.cache\.outputs\.build == 'true'\n")
+                build_steps = {step_id(s): s for s in steps(build)}
+                self.assertEqual([s for s in steps(build) if "secrets." in s], [build_steps["export"]])
+                self.assertIn("if: steps.build.outcome == 'success'", build_steps["export"])
+                self.assertIn("key: ${{ needs.cache.outputs.save_key }}", build_steps["save"])
+                self.assertIn('if [ "$SAVED" = success ]; then key=$SAVE_KEY; else key=; fi', build_steps["result"])
+                self.assertLess(int(re.search(r"timeout-minutes: (\d+)", build_steps["build"]).group(1)) + 30,
+                                int(re.search(r"(?m)^    timeout-minutes: (\d+)$", build).group(1)))
+
+    def test_a_skipped_cache_build_skips_nothing_downstream(self):
+        """cache-build is skipped whenever the kernel is already cached. A job
+        without a status function in its `if:` runs only when every ancestor
+        succeeded, so a skipped cache-build would skip it (1.0.2's first run:
+        sign, package, seal and publish all skipped on a green run)."""
+        tolerated = {"cache", "cache-build"}
+        for name in ("release-community.yml", "ci-public.yml"):
+            all_jobs = jobs((ROOT / ".github/workflows" / name).read_text())
+
+            def direct(job):
+                found = re.search(r"(?m)^    needs: (\[[^\]]*\]|\S+)$", all_jobs[job])
+                return [] if not found else [n.strip() for n in found.group(1).strip("[]").split(",")]
+
+            def ancestors(job):
+                seen = set()
+                todo = direct(job)
+                while todo:
+                    need = todo.pop()
+                    if need not in seen:
+                        seen.add(need)
+                        todo.extend(direct(need))
+                return seen
+
+            for job in all_jobs:
+                if "cache-build" not in ancestors(job) or job == "cache-build":
+                    continue
+                with self.subTest(workflow=name, job=job):
+                    found = re.search(r"(?m)^    if: (.*)$", all_jobs[job])
+                    self.assertIsNotNone(found, "no if: means the implicit success() of every ancestor")
+                    condition = found.group(1)
+                    self.assertTrue(condition.startswith("${{ !cancelled()"), condition)
+                    checked = set(re.findall(r"needs\.([a-z-]+)\.result == 'success'", condition))
+                    covered = checked | {a for c in checked for a in ancestors(c)}
+                    for need in direct(job):
+                        if need not in tolerated:
+                            self.assertIn(need, covered, f"{job} runs without {need} succeeding")
+
+    def test_the_ci_cache_is_read_by_exact_key_before_any_nix_evaluation(self):
+        consumers = {"release-community.yml": {"regressions": "community_release.py checks",
+                                               "build": "community_release.py build",
+                                               "package": "release_transfer.py"},
+                     "ci-public.yml": {"kernel-verifier": "nix build"}}
+        for name, expected in consumers.items():
+            all_jobs = jobs((ROOT / ".github/workflows" / name).read_text())
+            readers = sorted(job for job, block in all_jobs.items()
+                             if "actions/cache/restore@" in block and job not in ("cache", "cache-build"))
+            self.assertEqual(readers, sorted(expected), name)
+            for job, first_use in expected.items():
+                with self.subTest(workflow=name, job=job):
+                    block = all_jobs[job]
+                    self.assertRegex(block, r"(?m)^    needs: \[(.*, )?cache, cache-build\]$")
+                    # It runs whatever became of the cache jobs.
+                    self.assertRegex(block, r"(?m)^    if: \$\{\{ !cancelled\(\)( && needs\.(plan|sign)\.result == "
+                                            r"'success')? \}\}$")
+                    restore = next(s for s in steps(block) if "actions/cache/restore@" in s)
+                    self.assertIn("key: ${{ needs.cache-build.outputs.key || needs.cache.outputs.key }}", restore)
+                    self.assertIn("path: /tmp/sentinel-ci-nix-cache", restore)
+                    self.assertNotIn("restore-keys", restore)
+                    self.assertIn("if: needs.cache-build.outputs.key != '' || needs.cache.outputs.key != ''", restore)
+                    use = next(s for s in steps(block) if "ci_cache.py use" in s)
+                    self.assertIn("if: steps.ci-cache.outputs.cache-hit == 'true'", use)
+                    # The trusted key comes from the checkout (nix/ci-cache.pub).
+                    self.assertIn('run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"', use)
+                    self.assertLess(block.index("ci_cache.py use"), block.index(first_use))
+                    self.assertNotIn("actions/cache/save@", block)
+
+    def test_new_actions_are_pinned_by_full_commit(self):
+        for name in WORKFLOWS:
+            for action in re.findall(r"uses: (actions/cache/[a-z]+@\S+)", (ROOT / ".github/workflows" / name).read_text()):
+                with self.subTest(workflow=name, action=action):
+                    self.assertRegex(action, r"@[0-9a-f]{40}$")
 
     def test_the_re_run_policy_may_read_failure_annotations(self):
         text = WORKFLOW.read_text()

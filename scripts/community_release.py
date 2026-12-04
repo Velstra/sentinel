@@ -78,26 +78,64 @@ SELF_HOSTED_LABEL = re.compile(r"velstra-rel-[a-z0-9]{8,32}")
 # the pool size, not lower.
 HOSTED_PARALLEL = 19
 SELF_HOSTED_PARALLEL = 40
+# Checks with timing bounds that the slow cores of the self-hosted runners
+# miss although nothing is wrong (1.0.1: HA failover and rejoin bounds,
+# connection rates, browser and API latencies, boot and install deadlines).
+# Reviewed list: these run on GitHub's runners even when the regression
+# runner is a self-hosted label. Every name must be in the check catalog.
+TIMING_SENSITIVE_CHECKS = (
+    "agent-reconfigure-stall", "api", "console", "console-react",
+    "ha-masquerade-failover", "ha-mixed-lease", "ha-pair", "ha-rejoin", "ha-synproxy-failover",
+    "ha-two-node", "ha-wireguard-failover", "ha-witness-failover", "ha-witness-synproxy-failover",
+    "install-boot", "install-boot-luks", "install-boot-luks-retry", "install-boot-raid1",
+    "install-boot-raid1-luks", "ipsec-failclosed", "nat-cps", "observe-readonly", "ssh-persistence",
+    "tcp-reset-validation",
+)
 
 
 def regression_runner(value):
-    """What runs the regression checks: the runs-on value, the parallelism and
-    the record the release keeps of it. Anything unexpected fails closed."""
+    """What runs the regression checks: the runs-on value of all but the
+    timing-sensitive checks, the parallelism and the record the release keeps
+    of it. Anything unexpected fails closed."""
     if value == GITHUB_RUNNER:
         return {"runner": value, "runs_on": HOSTED_LABEL, "max_parallel": HOSTED_PARALLEL,
                 "record": {"class": "github-hosted", "label": HOSTED_LABEL}}
     if not isinstance(value, str) or not SELF_HOSTED_LABEL.fullmatch(value):
         raise ValueError(f"regression runner must be {GITHUB_RUNNER!r} or match {SELF_HOSTED_LABEL.pattern}")
     return {"runner": value, "runs_on": ["self-hosted", "linux", "x64", value],
-            "max_parallel": SELF_HOSTED_PARALLEL, "record": {"class": "self-hosted-ephemeral", "label": value}}
+            "max_parallel": SELF_HOSTED_PARALLEL,
+            "record": {"class": "self-hosted-ephemeral", "label": value,
+                       "github_hosted_checks": list(TIMING_SENSITIVE_CHECKS)}}
 
 
-def runner_outputs(value):
-    """The plan job's outputs for the runner choice, one validated line each."""
+def regression_matrix(value, names):
+    """The regression matrix: one entry per check of the catalog `names` with
+    the runner it runs on. The timing-sensitive checks come first and always
+    run on GitHub's runners."""
+    validate_catalog(names)
+    missing = sorted(set(TIMING_SENSITIVE_CHECKS) - set(names))
+    if missing:
+        raise ValueError("timing-sensitive checks missing from the catalog: " + ", ".join(missing))
     runner = regression_runner(value)
+    hosted = [name for name in names if name in TIMING_SENSITIVE_CHECKS]
+    return {"include": [{"check": name, "runs_on": HOSTED_LABEL if name in TIMING_SENSITIVE_CHECKS
+                         else runner["runs_on"]} for name in hosted + [n for n in names if n not in hosted]]}
+
+
+def runner_outputs(value, catalog):
+    """The plan job's outputs for the runner choice, one validated line each.
+    `catalog` is the check catalog as the `checks` command prints it."""
+    runner = regression_runner(value)
+    names = json.loads(catalog)["check"] if isinstance(catalog, str) else None
+    matrix = regression_matrix(value, names)
+    # max-parallel bounds the whole matrix: with any entry on GitHub's runners
+    # it is the hosted bound, or the hosted entries would take every slot
+    # the build and the cache job need.
+    parallel = HOSTED_PARALLEL if any(e["runs_on"] == HOSTED_LABEL for e in matrix["include"]) \
+        else runner["max_parallel"]
     return (f"regression_runner={runner['runner']}\n"
-            f"regression_runs_on={json.dumps(runner['runs_on'], separators=(',', ':'))}\n"
-            f"regression_max_parallel={runner['max_parallel']}\n")
+            f"regression_max_parallel={parallel}\n"
+            f"regression_matrix={json.dumps(matrix, separators=(',', ':'))}\n")
 
 
 class Stalled(RuntimeError):
@@ -128,6 +166,62 @@ def version(value):
     if value[1:].split("-rc.")[0] != cargo:
         raise ValueError("release version must match Cargo.toml")
     return value
+
+
+# The branches a release may be dispatched, signed and published from: main,
+# and the maintenance branch of the release's own MAJOR.MINOR series
+# (release/1.0 publishes 1.0.z and nothing else).
+MAIN_BRANCH = "main"
+MAINTENANCE_BRANCH = re.compile(r"release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+def series(release):
+    """(MAJOR, MINOR) of a vMAJOR.MINOR.PATCH[-rc.N] version."""
+    match = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?",
+                         release if isinstance(release, str) else "")
+    if not match:
+        raise ValueError("expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N")
+    return match.groups()
+
+
+def dispatch_branch(ref):
+    """The branch of a dispatch (GITHUB_REF) that may release: main or a
+    release/MAJOR.MINOR maintenance branch. Anything else fails closed."""
+    branch = ref.removeprefix("refs/heads/") if isinstance(ref, str) and ref.startswith("refs/heads/") else None
+    if branch != MAIN_BRANCH and not MAINTENANCE_BRANCH.fullmatch(branch or ""):
+        raise ValueError(f"a release is dispatched from {MAIN_BRANCH} or a release/MAJOR.MINOR branch, "
+                         f"not {ref!r}")
+    return branch
+
+
+def require_series(branch, release):
+    """A maintenance branch releases only its own series; main any."""
+    match = MAINTENANCE_BRANCH.fullmatch(branch)
+    if match and match.groups() != series(release):
+        raise ValueError(f"{branch} releases {branch.removeprefix('release/')}.z only, not {release}")
+    return branch
+
+
+def source_branches(ref, release):
+    """The branches one of which must contain a run's source: the dispatch
+    branch; for a tag push of the release itself, main or the release's
+    maintenance branch."""
+    if isinstance(ref, str) and ref.startswith("refs/tags/"):
+        if ref != f"refs/tags/{release}":
+            raise ValueError(f"tag {ref!r} does not name the release {release}")
+        return (MAIN_BRANCH, "release/{}.{}".format(*series(release)))
+    return (require_series(dispatch_branch(ref), release),)
+
+
+def on_branch(ref, release, sha):
+    """The branch of `source_branches` whose history contains `sha` (the
+    remote-tracking refs of a full-history checkout); none fails."""
+    for branch in source_branches(ref, release):
+        status = subprocess.run(["git", "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{branch}"],
+                                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        if status == 0:
+            return branch
+    raise ValueError(f"{sha} is not on " + " or ".join(source_branches(ref, release)))
 
 
 def source():
@@ -688,18 +782,21 @@ HOSTED_ONLY = ("build", "sign", "package", "aggregate", "validate", "seal", "ver
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["build", "sign", "package", "checks", "aggregate", "validate", "seal",
-                                            "verify", "budget", "runner"])
+                                            "verify", "budget", "runner", "branch"])
     parser.add_argument("--version")
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--check")
     parser.add_argument("--runner")
+    parser.add_argument("--ref")
+    parser.add_argument("--catalog")
     args = parser.parse_args()
     # Only the regression checks may run on self-hosted runners.
     if args.command in HOSTED_ONLY:
         release_attempts.require_github_hosted()
-    if args.command == "runner": sys.stdout.write(runner_outputs(args.runner))
+    if args.command == "runner": sys.stdout.write(runner_outputs(args.runner, args.catalog))
+    elif args.command == "branch": print(on_branch(args.ref, version(args.version), source()))
     elif args.command == "build": build_image(args)
     elif args.command == "sign": sign_image(args)
     elif args.command == "package": package(args)

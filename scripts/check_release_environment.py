@@ -16,15 +16,35 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import release_attempts  # noqa: E402
+from community_release import MAINTENANCE_BRANCH  # noqa: E402
 
-# Single-operator mode: the shortest wait_timer (minutes) an environment may
-# carry, so a run started with a stolen token cannot release before the owner
-# can reject it.
+# Single-operator mode: the shortest wait_timer (minutes) the signing
+# environment may carry, so a run started with a stolen token cannot sign
+# before the owner can reject it.
 SINGLE_OPERATOR_MIN_WAIT_MINUTES = 30
+# main, the v* tags and a few maintenance branches (release/MAJOR.MINOR).
+MAX_BRANCH_POLICIES = 8
 # A run of this workflow has at most a handful of runs per protected job.
 MAX_MATCHED_RUNS = 6
 # The one job each environment admits.
 ENVIRONMENT_JOBS = {"community-signing": "sign", "community-attestation": "seal", "community-publish": "publish"}
+# The gate each environment must have (owner decision, 1.0.2). Signing loads
+# the firmware key and takes the human approval; in single-operator mode its
+# wait timer is the abort window. Attestation only signs the checksums of bytes
+# that an approved signing job and the package job already produced: no
+# reviewer and no timer, only the branch restriction, and branches only (an
+# ungated environment must not be reachable by pushing a tag). Publication
+# takes a human approval again, without a timer: the abort window has passed.
+# `wait` is the shortest timer single-operator mode requires; None: no timer.
+GATED = {"reviewer": True, "wait": SINGLE_OPERATOR_MIN_WAIT_MINUTES}
+GATES = {"community-signing": GATED,
+         "community-attestation": {"reviewer": False, "wait": None},
+         "community-publish": {"reviewer": True, "wait": None}}
+
+
+def gate(environment):
+    """The gate an environment must have; an unknown one gets the strictest."""
+    return GATES.get(environment.get("name"), GATED)
 
 
 def single_operator_enabled():
@@ -36,12 +56,30 @@ def approvals_statement():
     """The line a release made in single-operator mode carries; None otherwise."""
     if not single_operator_enabled():
         return None
-    return ("Release approvals: single-operator mode "
-            f"(one maintainer, wait timer \u2265 {SINGLE_OPERATOR_MIN_WAIT_MINUTES} min).")
+    return ("Release approvals: single-operator mode (one maintainer approves signing after a wait timer "
+            f"\u2265 {SINGLE_OPERATOR_MIN_WAIT_MINUTES} min and approves publication; the attestation of "
+            "the signed artifacts has no gate of its own).")
 
 
 def rules_of(environment, kind):
     return [r for r in environment.get("protection_rules") or [] if r.get("type") == kind]
+
+
+def timer_minutes(environment):
+    """The environment's wait timer in minutes, 0 when it has none."""
+    timers = rules_of(environment, "wait_timer")
+    if len(timers) > 1 or any(type(r.get("wait_timer")) is not int or r["wait_timer"] < 0 for r in timers):
+        raise ValueError("malformed wait timer")
+    return timers[0]["wait_timer"] if timers else 0
+
+
+def validate_ungated(environment):
+    """No reviewer and no timer: the environment holds a key for a job that
+    only attests what gated jobs produced."""
+    if rules_of(environment, "required_reviewers") or timer_minutes(environment) != 0:
+        raise ValueError(f"{environment.get('name')} must have no required reviewers and no wait timer")
+    if environment.get("can_admins_bypass") is True:
+        raise ValueError("administrator bypass must be disabled")
 
 
 def validate_single_operator(environment):
@@ -49,16 +87,18 @@ def validate_single_operator(environment):
     if (len(reviewers) != 1 or not reviewers[0].get("reviewers")
             or environment.get("can_admins_bypass") is True):
         raise ValueError("single-operator mode requires one reviewer rule with a reviewer and no admin bypass")
-    timers = rules_of(environment, "wait_timer")
-    if (len(timers) != 1 or type(timers[0].get("wait_timer")) is not int
-            or timers[0]["wait_timer"] < SINGLE_OPERATOR_MIN_WAIT_MINUTES):
-        raise ValueError("single-operator mode requires a wait timer of at least "
-                         f"{SINGLE_OPERATOR_MIN_WAIT_MINUTES} minutes")
+    wait, minutes = gate(environment)["wait"], timer_minutes(environment)
+    if wait is None and minutes != 0:
+        raise ValueError(f"{environment.get('name')} must have no wait timer in single-operator mode")
+    if wait is not None and minutes < wait:
+        raise ValueError(f"single-operator mode requires a wait timer of at least {wait} minutes")
 
 
 def validate(environment, branches, single_operator=False):
     policy = environment.get("deployment_branch_policy") or {}
-    if single_operator:
+    if not gate(environment)["reviewer"]:
+        validate_ungated(environment)
+    elif single_operator:
         validate_single_operator(environment)
     else:
         rules = [r for r in environment.get("protection_rules", []) if r.get("type") == "required_reviewers"]
@@ -68,13 +108,47 @@ def validate(environment, branches, single_operator=False):
             raise ValueError("required reviewers and prevent-self-review must be enabled")
     entries = branches.get("branch_policies", [])
     if (type(branches.get("total_count")) is not int
-            or branches["total_count"] != len(entries) or not 1 <= len(entries) <= 2):
+            or branches["total_count"] != len(entries) or not 1 <= len(entries) <= MAX_BRANCH_POLICIES):
         raise ValueError("complete exact release branch policies required")
     names = {(b.get("type"), b.get("name")) for b in entries}
     if (policy != {"protected_branches": False, "custom_branch_policies": True}
-            or not names or not names <= {("branch", "main"), ("tag", "v*")}
-            or ("branch", "main") not in names):
-        raise ValueError("only main and optional v* tags may enter the release environment")
+            or len(names) != len(entries) or ("branch", "main") not in names
+            or any(not allowed_source(kind, name) for kind, name in names)):
+        raise ValueError("only main, exact release/MAJOR.MINOR branches and optional v* tags "
+                         "may enter the release environment")
+    if not gate(environment)["reviewer"] and any(kind != "branch" for kind, _ in names):
+        raise ValueError(f"{environment.get('name')} has no reviewer: only branches may enter it, no tags")
+
+
+def allowed_source(kind, name):
+    """A deployment branch policy entry a release environment may have: main,
+    one exact maintenance branch (no pattern), or the v* tags."""
+    return ((kind, name) in {("branch", "main"), ("tag", "v*")}
+            or (kind == "branch" and isinstance(name, str) and bool(MAINTENANCE_BRANCH.fullmatch(name))))
+
+
+def require_protected(branch, rules):
+    """`rules` (GitHub's active rules for `branch`) keep anyone from changing
+    the branch alone: no deletion, no force push, and changes only by pull
+    request with at least one approval. An environment nobody approves is
+    only as safe as the branches that may enter it."""
+    if not isinstance(rules, list) or any(not isinstance(r, dict) for r in rules):
+        raise ValueError(f"branch rules of {branch} unavailable")
+    kinds = {r.get("type") for r in rules}
+    reviews = [r.get("parameters") or {} for r in rules if r.get("type") == "pull_request"]
+    if (not {"deletion", "non_fast_forward"} <= kinds
+            or not any(type(p.get("required_approving_review_count")) is int
+                       and p["required_approving_review_count"] >= 1 for p in reviews)):
+        raise ValueError(f"{branch} may enter an environment without a reviewer, so it must be protected: "
+                         "no deletion, no force push, pull requests with at least one approval")
+
+
+def ungated_branches(environment, branches):
+    """The branches that may enter `environment` when nobody approves it;
+    none when it has a reviewer. validate() allowed branches only."""
+    if gate(environment)["reviewer"]:
+        return []
+    return sorted(b["name"] for b in branches.get("branch_policies", []) if b.get("type") == "branch")
 
 
 def matched(logins, runs):
@@ -122,6 +196,10 @@ def approved(environment, history, actors, single_operator=False, job=None):
     `actors` are this attempt's, as the job sees them. Returns the re-run record."""
     record = release_attempts.current()
     release_attempts.require_github_hosted()
+    if not gate(environment)["reviewer"]:
+        # Nobody approves this environment (validate made sure); its job ran
+        # only because the gated jobs before it did.
+        return record
     if record["attempt"] == 1:
         runs = [set(actors)]
     else:
@@ -143,25 +221,35 @@ def api(path):
     return response_document(release_attempts.gh_get(["--include", path]))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("environment")
-    parser.add_argument("--approved", action="store_true")
-    args = parser.parse_args()
-    root = f"repos/{os.environ['GITHUB_REPOSITORY']}/environments/{quote(args.environment, safe='')}"
-    environment = api(root)
-    if environment.get("name") != args.environment or type(environment.get("id")) is not int:
+def check(name, approved_run=False, read=None):
+    """Check the release environment `name` as the job sees it now, and with
+    `approved_run` the approvals of this run too."""
+    read = read or api
+    repository = os.environ["GITHUB_REPOSITORY"]
+    root = f"repos/{repository}/environments/{quote(name, safe='')}"
+    environment = read(root)
+    if environment.get("name") != name or type(environment.get("id")) is not int:
         raise ValueError("environment identity mismatch")
     single = single_operator_enabled()
-    validate(environment, api(root + f"/deployment-branch-policies?per_page={release_attempts.PAGE_SIZE}"), single)
-    if args.approved:
-        record = approved(environment, api(f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-                                           f"{os.environ['GITHUB_RUN_ID']}/approvals"),
+    policies = read(root + f"/deployment-branch-policies?per_page={release_attempts.PAGE_SIZE}")
+    validate(environment, policies, single)
+    for branch in ungated_branches(environment, policies):
+        require_protected(branch, read(f"repos/{repository}/rules/branches/{quote(branch, safe='')}?per_page=100"))
+    if approved_run:
+        record = approved(environment, read(f"repos/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}/approvals"),
                           {os.environ.get("GITHUB_ACTOR"), os.environ.get("GITHUB_TRIGGERING_ACTOR")}, single,
-                          ENVIRONMENT_JOBS[args.environment])
+                          ENVIRONMENT_JOBS[name])
         rerun = sorted(record["checks"]) + sorted(record["jobs"])
         if rerun:
             print(f"::notice title=Re-run attempt::attempt {record['attempt']} follows failed jobs re-run: "
                   + ", ".join(rerun))
     if single:
-        print(f"::notice title={args.environment}::{approvals_statement()}")
+        print(f"::notice title={name}::{approvals_statement()}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("environment")
+    parser.add_argument("--approved", action="store_true")
+    args = parser.parse_args()
+    check(args.environment, args.approved)

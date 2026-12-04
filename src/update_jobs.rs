@@ -1472,12 +1472,29 @@ pub(crate) fn unavailable_status(code: Code) -> Status {
     }
 }
 
+/// A running release the downgrade floor cannot compare (a missing or
+/// malformed IMAGE_VERSION, found only while taking the snapshot) is an
+/// unsupported runtime: status reports it like runtime()'s checks instead of
+/// failing the read. Every other snapshot failure still fails it.
+fn reported<T>(result: JobResult<T>) -> JobResult<Result<T, Status>> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(Error(Code::UnsupportedRuntime)) => {
+            Ok(Err(unavailable_status(Code::UnsupportedRuntime)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn status(config: &Path, apply: bool, write_access: bool) -> JobResult<Status> {
     let unsupported = runtime(config, apply).err().map(|e| e.0);
     if let Some(code) = unsupported {
         return Ok(unavailable_status(code));
     }
-    let (current, _) = snapshot(config)?;
+    let current = match reported(snapshot(config))? {
+        Ok((current, _)) => current,
+        Err(unavailable) => return Ok(unavailable),
+    };
     let registry = match Store::production(false)? {
         Some(store) => {
             recover(&store)?;
@@ -3467,5 +3484,26 @@ mod tests {
         let registry = store.read().unwrap().unwrap();
         assert_eq!(registry.jobs[0].phase, Phase::Failed);
         assert!(registry.jobs[0].staged.is_none());
+    }
+
+    #[test]
+    fn status_reports_an_uncomparable_running_release_instead_of_failing() {
+        // snapshot() finds a missing or malformed IMAGE_VERSION (e.g.
+        // "latest") only after runtime() passed; `sentinel system status` then
+        // failed outright instead of reporting what runtime() reports.
+        let status = match reported::<()>(Err(Error(Code::UnsupportedRuntime))) {
+            Ok(Err(status)) => status,
+            other => panic!("not reported as a status: {}", other.is_ok()),
+        };
+        assert_eq!(status.unavailable, Some(Code::UnsupportedRuntime));
+        assert!(!status.can_check && !status.can_stage);
+        assert!(
+            status.current.is_none() && status.mutation_context.is_none() && status.offer.is_none()
+        );
+        // Every other failure still fails the status read.
+        for code in [Code::StateUnavailable, Code::MetadataRefused] {
+            assert!(matches!(reported::<()>(Err(Error(code))), Err(Error(c)) if c == code));
+        }
+        assert!(matches!(reported(Ok(7)), Ok(Ok(7))));
     }
 }

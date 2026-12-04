@@ -1,0 +1,59 @@
+# Dependabot version updates (docs/bot.md). They target main only, the
+# default branch: the maintenance line release/X.Y takes fixes, not routine
+# version bumps, and a dependency fix it needs is ported by hand
+# (docs/branches.md). Security alerts cover main's lockfiles.
+# Nix flake inputs are not a Dependabot ecosystem: velstra[bot] moves them
+# (bot-nixpkgs.yml, bot-pins.yml).
+version: 2
+updates:
+  # Workflows pin actions by full commit SHA; Dependabot moves the SHA and
+  # its version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # The console's npm lock feeds buildNpmPackage in flake.nix: a changed
+  # ui/package-lock.json needs a new npmDepsHash in the same pull request,
+  # or the Nix build of the console fails.
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      npm:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope

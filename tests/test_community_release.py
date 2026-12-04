@@ -33,6 +33,18 @@ with patch.dict(sys.modules, {"community_release": release, "check_release_envir
     publisher = load("publish_community")
 
 
+SINGLE_OPERATOR_STATEMENT = ("Release approvals: single-operator mode (one maintainer approves signing after a "
+                             "wait timer \u2265 30 min and approves publication; the attestation of the signed "
+                             "artifacts has no gate of its own).")
+def SIGNED_TAG(commit):
+    """GitHub's answers for an annotated tag: the ref, then the tag object."""
+    return [{"object": {"type": "tag", "sha": "c" * 40}}, {"object": {"type": "commit", "sha": commit}}]
+
+
+# A gh command that succeeded.
+GH_OK = __import__("types").SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
 def process_is_dead(pid):
     """Gone, or a zombie: killed but not yet reaped. When PID 1 does not reap
     orphans (a container's init that is not an init), a killed grandchild stays
@@ -46,7 +58,7 @@ def process_is_dead(pid):
     return stat.rsplit(")", 1)[1].split()[0] in ("Z", "X")
 
 
-def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review=False):
+def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review=False, name="community-signing"):
     """GitHub's environment shape: one reviewer, a wait timer, custom branches."""
     rules = [{"id": 2, "node_id": "R", "type": "required_reviewers", "prevent_self_review": prevent_self_review,
               "reviewers": list(reviewers) if reviewers != () else
@@ -54,7 +66,14 @@ def single_operator_environment(wait_timer=30, reviewers=(), prevent_self_review
              {"id": 3, "node_id": "B", "type": "branch_policy"}]
     if wait_timer is not None:
         rules.insert(0, {"id": 1, "node_id": "W", "type": "wait_timer", "wait_timer": wait_timer})
-    return {"id": 7, "name": "community-signing", "protection_rules": rules, "can_admins_bypass": False,
+    return {"id": 7, "name": name, "protection_rules": rules, "can_admins_bypass": False,
+            "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+
+def ungated_environment(name="community-attestation"):
+    """GitHub's shape of an environment with only a branch restriction."""
+    return {"id": 8, "name": name, "protection_rules": [{"id": 3, "node_id": "B", "type": "branch_policy"}],
+            "can_admins_bypass": False,
             "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
 
 
@@ -125,6 +144,29 @@ class ReleaseTests(unittest.TestCase):
             protection.validate(environment, {"branch_policies": [{"type": "branch", "name": "*"}]})
         with self.assertRaises(ValueError):
             protection.validate(environment, branches | {"total_count": 101})
+
+    def test_maintenance_branches_may_enter_by_exact_name_only(self):
+        environment = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}],
+                                            "prevent_self_review": True}], "can_admins_bypass": False,
+                       "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+        def policies(*entries):
+            return {"total_count": len(entries), "branch_policies": [{"type": k, "name": n} for k, n in entries]}
+
+        for accepted in (policies(("branch", "main"), ("branch", "release/1.0")),
+                         policies(("branch", "main"), ("tag", "v*"), ("branch", "release/1.0"),
+                                  ("branch", "release/1.1"))):
+            with self.subTest(policies=accepted):
+                protection.validate(environment, accepted)
+        for refused in (policies(("branch", "release/1.0")), policies(("branch", "main"), ("branch", "release/*")),
+                        policies(("branch", "main"), ("branch", "release/**")),
+                        policies(("branch", "main"), ("branch", "release/1.0.2")),
+                        policies(("branch", "main"), ("tag", "release/1.0")),
+                        policies(("branch", "main"), ("branch", "release/1.0"), ("branch", "release/1.0")),
+                        policies(("branch", "main"), ("branch", "releases/1.0")),
+                        policies(("branch", "main"), *[("branch", f"release/1.{n}") for n in range(8)])):
+            with self.subTest(policies=refused), self.assertRaises(ValueError):
+                protection.validate(environment, refused)
 
     def test_protection_api_refuses_truncated_or_paginated_history(self):
         self.assertEqual(protection.response_document('HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n[]'), [])
@@ -210,6 +252,137 @@ class ReleaseTests(unittest.TestCase):
             protection.validate(single_operator_environment() | {"deployment_branch_policy": None},
                                 branches, single_operator=True)
 
+    def test_each_environment_has_the_gate_the_owner_chose(self):
+        self.assertEqual(sorted(protection.GATES), sorted(protection.ENVIRONMENT_JOBS))
+        self.assertEqual(protection.GATES["community-signing"], {"reviewer": True, "wait": 30})
+        self.assertEqual(protection.GATES["community-publish"], {"reviewer": True, "wait": None})
+        self.assertEqual(protection.GATES["community-attestation"], {"reviewer": False, "wait": None})
+
+    def test_publication_takes_an_approval_without_a_wait_timer(self):
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "main"},
+                                                          {"type": "branch", "name": "release/1.0"}]}
+        publish = lambda **kw: single_operator_environment(name="community-publish", **kw)
+        protection.validate(publish(wait_timer=None), branches, single_operator=True)
+        protection.validate(publish(wait_timer=0), branches, single_operator=True)
+        for environment in (publish(wait_timer=30), publish(wait_timer=1), publish(wait_timer=None, reviewers=[]),
+                            publish(wait_timer=None) | {"can_admins_bypass": True},
+                            publish(wait_timer=None) | {"protection_rules": []},
+                            publish(wait_timer=-1)):
+            with self.subTest(environment=environment), self.assertRaises(ValueError):
+                protection.validate(environment, branches, single_operator=True)
+        # The two-person rule still holds for publication.
+        with self.assertRaisesRegex(ValueError, "prevent-self-review"):
+            protection.validate(publish(wait_timer=None), branches)
+        protection.validate(publish(wait_timer=None, prevent_self_review=True), branches)
+
+    def test_signing_keeps_its_reviewer_and_abort_window(self):
+        branches = {"total_count": 1, "branch_policies": [{"type": "branch", "name": "main"}]}
+        for wait_timer in (None, 0, 29):
+            with self.subTest(wait_timer=wait_timer), self.assertRaisesRegex(ValueError, "at least 30 minutes"):
+                protection.validate(single_operator_environment(wait_timer=wait_timer), branches, single_operator=True)
+
+    def test_attestation_has_no_gate_but_its_branches(self):
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "main"},
+                                                          {"type": "branch", "name": "release/1.0"}]}
+        for single in (True, False):
+            with self.subTest(single_operator=single):
+                protection.validate(ungated_environment(), branches, single_operator=single)
+                for environment in (single_operator_environment(name="community-attestation"),
+                                    single_operator_environment(name="community-attestation", wait_timer=None),
+                                    ungated_environment() | {"protection_rules": [
+                                        {"type": "wait_timer", "wait_timer": 30}]},
+                                    ungated_environment() | {"can_admins_bypass": True},
+                                    ungated_environment() | {"deployment_branch_policy": None},
+                                    ungated_environment() | {"deployment_branch_policy": {
+                                        "protected_branches": True, "custom_branch_policies": False}}):
+                    with self.subTest(environment=environment), self.assertRaises(ValueError):
+                        protection.validate(environment, branches, single_operator=single)
+                # Without a reviewer, pushing a tag must not reach its key.
+                with self.assertRaisesRegex(ValueError, "no tags"):
+                    protection.validate(ungated_environment(), {"total_count": 2, "branch_policies": [
+                        {"type": "branch", "name": "main"}, {"type": "tag", "name": "v*"}]}, single_operator=single)
+        # The gated environments may still carry the tag policy.
+        protection.validate(single_operator_environment(), {"total_count": 2, "branch_policies": [
+            {"type": "branch", "name": "main"}, {"type": "tag", "name": "v*"}]}, single_operator=True)
+
+    def test_an_environment_nobody_approves_requires_protected_branches(self):
+        protected = [{"type": "deletion", "ruleset_id": 1}, {"type": "non_fast_forward", "ruleset_id": 1},
+                     {"type": "pull_request", "ruleset_id": 1, "parameters": {"required_approving_review_count": 1}},
+                     {"type": "required_status_checks", "ruleset_id": 1, "parameters": {}}]
+        protection.require_protected("release/1.0", protected)
+        protection.require_protected("main", [r for r in protected if r["type"] != "required_status_checks"])
+        weakened = {
+            "no rules": [], "no deletion rule": [r for r in protected if r["type"] != "deletion"],
+            "force push allowed": [r for r in protected if r["type"] != "non_fast_forward"],
+            "no pull request rule": [r for r in protected if r["type"] != "pull_request"],
+            "no approval": [r if r["type"] != "pull_request" else r | {"parameters": {
+                "required_approving_review_count": 0}} for r in protected],
+            "approval count not a number": [r if r["type"] != "pull_request" else r | {"parameters": {
+                "required_approving_review_count": "1"}} for r in protected],
+            "no parameters": [r if r["type"] != "pull_request" else {"type": "pull_request"} for r in protected],
+            "not a list": {"rules": protected}, "unavailable": None, "malformed": ["deletion"]}
+        for name, rules in weakened.items():
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                protection.require_protected("release/1.0", rules)
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "release/1.0"},
+                                                          {"type": "branch", "name": "main"}]}
+        self.assertEqual(protection.ungated_branches(ungated_environment(), branches), ["main", "release/1.0"])
+        self.assertEqual(protection.ungated_branches(single_operator_environment(), branches), [])
+
+    def test_the_environment_check_reads_the_rules_of_every_branch_that_may_enter_unapproved(self):
+        environment = ungated_environment()
+        branches = {"total_count": 2, "branch_policies": [{"type": "branch", "name": "main"},
+                                                          {"type": "branch", "name": "release/1.0"}]}
+        rules = [{"type": "deletion"}, {"type": "non_fast_forward"},
+                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1}}]
+        asked = []
+
+        def read(path):
+            asked.append(path)
+            if path.endswith("/community-attestation"):
+                return environment
+            if "/deployment-branch-policies" in path:
+                return branches
+            if "/rules/branches/" in path:
+                return [] if "release%2F1.0" in path and unprotected else rules
+            self.fail(path)
+
+        for unprotected in (False, True):
+            asked.clear()
+            with self.subTest(unprotected=unprotected), \
+                    patch.dict(os.environ, {"GITHUB_REPOSITORY": "Velstra/sentinel", "RELEASE_SINGLE_OPERATOR": "true"}), \
+                    patch("sys.stdout", new_callable=__import__("io").StringIO):
+                if unprotected:
+                    with self.assertRaisesRegex(ValueError, "release/1.0 may enter"):
+                        protection.check("community-attestation", read=read)
+                else:
+                    protection.check("community-attestation", read=read)
+                self.assertIn("repos/Velstra/sentinel/rules/branches/main?per_page=100", asked)
+                self.assertIn("repos/Velstra/sentinel/rules/branches/release%2F1.0?per_page=100", asked)
+        # A gated environment reads no branch rules.
+        asked.clear()
+        environment = single_operator_environment()
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "Velstra/sentinel", "RELEASE_SINGLE_OPERATOR": "true"}), \
+                patch("sys.stdout", new_callable=__import__("io").StringIO):
+            protection.check("community-signing", read=lambda path: read(path.replace("community-signing",
+                                                                                      "community-attestation")))
+        self.assertFalse([p for p in asked if "/rules/" in p])
+
+    def test_attestation_needs_no_approval_but_the_attempt_policy_still_applies(self):
+        with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "github-hosted"}), \
+                patch.object(attempts, "current", return_value=json.loads(json.dumps(attempts.FIRST))):
+            for single in (True, False):
+                protection.approved(ungated_environment(), [], {"owner"}, single_operator=single, job="seal")
+            with self.assertRaisesRegex(ValueError, "approval"):
+                protection.approved(single_operator_environment(), [], {"owner"}, single_operator=True, job="sign")
+        with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "self-hosted"}), \
+                patch.object(attempts, "current", return_value=json.loads(json.dumps(attempts.FIRST))), \
+                self.assertRaisesRegex(ValueError, "GitHub-hosted"):
+            protection.approved(ungated_environment(), [], {"owner"}, job="seal")
+        with patch.object(attempts, "current", side_effect=ValueError("only a failed job may run again")), \
+                self.assertRaisesRegex(ValueError, "only a failed job"):
+            protection.approved(ungated_environment(), [], {"owner"}, job="seal")
+
     def test_single_operator_approval_may_be_self_but_must_exist(self):
         environment = {"id": 7}
         mine = {"environments": [{"id": 7}], "state": "approved", "user": {"type": "User", "login": "owner"}}
@@ -228,8 +401,7 @@ class ReleaseTests(unittest.TestCase):
     def test_single_operator_releases_say_so(self):
         with patch.dict(os.environ, {"RELEASE_SINGLE_OPERATOR": "true"}):
             statement = protection.approvals_statement()
-        self.assertEqual(statement, "Release approvals: single-operator mode "
-                                    "(one maintainer, wait timer \u2265 30 min).")
+        self.assertEqual(statement, SINGLE_OPERATOR_STATEMENT)
         with patch.dict(os.environ, {"RELEASE_SINGLE_OPERATOR": "false"}):
             self.assertIsNone(protection.approvals_statement())
 
@@ -645,6 +817,21 @@ class ReRunPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "GitHub API read"):
                 attempts.current(fetch=fetch_with(unreadable))
 
+    def test_the_cache_job_must_be_green_when_the_run_has_it(self):
+        first = first_attempt(failed=()) + [job("cache", "success")]
+        attempts.require_green(attempts.review([first]))
+        failed = first_attempt(failed=()) + [job("cache", "failure")]
+        with self.assertRaisesRegex(ValueError, "cache"):
+            attempts.require_green(attempts.review([failed]))
+        history = attempts.review([failed, again(failed, 2, [("cache", "success")])])
+        attempts.require_green(history)
+        self.assertEqual(history["reruns"]["cache"]["attempts"], [2])
+        # cache-build is skipped whenever no build is needed or the run may not write.
+        for conclusion in ("success", "skipped"):
+            attempts.require_green(attempts.review([first + [job("cache-build", conclusion)]]))
+        with self.assertRaisesRegex(ValueError, "cache-build"):
+            attempts.require_green(attempts.review([first + [job("cache-build", "failure")]]))
+
     def test_a_failed_build_may_be_built_again(self):
         first = first_attempt(failed=(), overrides={"build": {"conclusion": "failure"}})
         history = attempts.review([first, again(first, 2, [("build", "success")])])
@@ -847,6 +1034,60 @@ class ReRunPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timed out"):
             attempts.gh_get(["jobs"], run=hang, sleep=waits.append)
 
+    def test_api_reads_retry_transport_failures(self):
+        # Run 46481769253: one broken HTTP/2 stream failed the publish job's
+        # validation closed, although the same read succeeded seconds later.
+        from types import SimpleNamespace
+        ok = SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        for stderr in ('Get "https://api.github.com/repos/Velstra/sentinel/environments/community-publish": '
+                       "stream error: stream ID 1; CANCEL; received from peer",
+                       "read tcp 10.1.0.4:41324->140.82.112.6:443: read: connection reset by peer",
+                       'Get "https://api.github.com/x": unexpected EOF', 'Post "https://api.github.com/graphql": EOF',
+                       'Get "https://api.github.com/x": net/http: TLS handshake timeout',
+                       "dial tcp 140.82.112.6:443: i/o timeout",
+                       'Get "https://api.github.com/x": context deadline exceeded (Client.Timeout exceeded '
+                       "while awaiting headers)", "http2: server sent GOAWAY and closed the connection",
+                       "dial tcp: lookup api.github.com: Temporary failure in name resolution",
+                       "gh: 502 Bad Gateway", "gh: 503 Service Unavailable", "gh: 504 Gateway Timeout",
+                       "HTTP 502: Bad Gateway (https://api.github.com/x)"):
+            with self.subTest(stderr=stderr):
+                bad = SimpleNamespace(returncode=1, stdout="", stderr=stderr + "\n")
+                replies, waits = iter([bad, ok]), []
+                out = attempts.gh_get(["x"], run=lambda command, **kw: next(replies), sleep=waits.append)
+                self.assertEqual((out, waits), ("{}", [5]))
+
+    def test_an_answer_github_gave_is_never_retried(self):
+        # A definite answer other than a server error is final, even when the
+        # output also has a word that looks like a transport failure.
+        from types import SimpleNamespace
+        for stderr in ("gh: Not Found (HTTP 404)", "gh: Resource not accessible by integration (HTTP 403)",
+                       "HTTP 401: Bad credentials (https://api.github.com/x)",
+                       "gh: Validation Failed (HTTP 422)\nunexpected EOF in body",
+                       "gh: API rate limit exceeded (HTTP 429)", "unknown flag: --paginatex",
+                       "invalid character 'x' looking for beginning of value", "", "cancelled by user"):
+            with self.subTest(stderr=stderr):
+                bad = SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+                waits = []
+                with self.assertRaisesRegex(ValueError, r"GitHub API read x failed: "):
+                    attempts.gh_get(["x"], run=lambda command, **kw: bad, sleep=waits.append)
+                self.assertEqual(waits, [])
+        self.assertTrue(attempts.transient("gh: Server Error (HTTP 500)\nconnection reset by peer"))
+        self.assertFalse(attempts.transient("gh: Not Found (HTTP 404)\nconnection reset by peer"))
+
+    def test_artifact_downloads_retry_transport_failures(self):
+        from types import SimpleNamespace
+        replies, waits = iter([b"stream error: stream ID 3; INTERNAL_ERROR; received from peer", None]), []
+
+        def run(command, stdout, **kw):
+            failure = next(replies)
+            stdout.write(b"partial " if failure else b"complete zip")
+            return SimpleNamespace(returncode=1 if failure else 0, stderr=failure or b"")
+
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "artifact.zip"
+            attempts.gh_download(["repos/Velstra/sentinel/actions/artifacts/1/zip"], target, run=run, sleep=waits.append)
+            self.assertEqual((target.read_bytes(), waits), (b"complete zip", [5]))
+
     def test_the_first_failure_names_the_real_error(self):
         failed = job("regressions (rip)", "failure")
         generic = {"annotation_level": "failure", "message": "Process completed with exit code 1."}
@@ -939,7 +1180,8 @@ class ReRunPolicyTests(unittest.TestCase):
             summary = json.loads(args.output.read_text())
             self.assertEqual((summary["run"], summary["reruns"]), ("42-3", {"rip": rerun}))
             self.assertEqual(summary["regression_runner"],
-                             {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"})
+                             {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4",
+                              "github_hosted_checks": list(release.TIMING_SENSITIVE_CHECKS)})
             args.output.unlink()
             nat = next(iter(sorted(release.REQUIRED_SAFETY_CHECKS)))
             (directory / f"{nat}.json").write_text(json.dumps(base | {"check": nat, "run": "42-3"}))
@@ -1069,27 +1311,127 @@ class ReRunPolicyTests(unittest.TestCase):
             protection.approval({"id": 1}, history, {"maintainer"}, single_operator=True, runs=1)
 
 
+class BranchTests(unittest.TestCase):
+    """A release comes from main or from the release/MAJOR.MINOR maintenance
+    branch of its own series; anything else fails closed."""
+
+    def test_main_and_maintenance_branches_may_dispatch(self):
+        self.assertEqual(release.dispatch_branch("refs/heads/main"), "main")
+        self.assertEqual(release.dispatch_branch("refs/heads/release/1.0"), "release/1.0")
+        self.assertEqual(release.dispatch_branch("refs/heads/release/12.34"), "release/12.34")
+        for ref in ("refs/heads/feature", "refs/heads/release/1", "refs/heads/release/1.0.2",
+                    "refs/heads/release/01.0", "refs/heads/release/1.0/x", "refs/heads/release/1.0\n",
+                    "refs/heads/release/*", "refs/heads/release/v1.0", "refs/tags/v1.0.2", "refs/heads/Main",
+                    "refs/pull/7/merge", "main", "release/1.0", "", None):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                release.dispatch_branch(ref)
+
+    def test_a_maintenance_branch_releases_its_own_series_only(self):
+        for version in ("v1.0.0", "v1.0.2", "v1.0.3-rc.1", "v1.0.10"):
+            with self.subTest(version=version):
+                self.assertEqual(release.require_series("release/1.0", version), "release/1.0")
+                self.assertEqual(release.require_series("main", version), "main")
+        for branch, version in (("release/1.0", "v1.1.0"), ("release/1.0", "v2.0.0"), ("release/1.1", "v1.0.2"),
+                                ("release/0.1", "v1.0.2"), ("release/1.0", "1.0.2"), ("release/1.0", "v1.0")):
+            with self.subTest(branch=branch, version=version), self.assertRaises(ValueError):
+                release.require_series(branch, version)
+
+    def test_the_source_must_be_on_the_dispatch_branch_or_for_a_tag_its_series(self):
+        self.assertEqual(release.source_branches("refs/heads/main", "v1.0.2"), ("main",))
+        self.assertEqual(release.source_branches("refs/heads/release/1.0", "v1.0.2"), ("release/1.0",))
+        self.assertEqual(release.source_branches("refs/tags/v1.0.2", "v1.0.2"), ("main", "release/1.0"))
+        for ref, version in (("refs/tags/v1.0.3", "v1.0.2"), ("refs/tags/x", "v1.0.2"),
+                             ("refs/heads/release/1.1", "v1.0.2"), ("refs/heads/feature", "v1.0.2")):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                release.source_branches(ref, version)
+
+    def test_ancestry_is_read_from_the_remote_tracking_branches(self):
+        from types import SimpleNamespace
+        asked = []
+
+        def merge_base(command, **kw):
+            asked.append(command[-1])
+            return SimpleNamespace(returncode=0 if command[-1] in on else 1)
+
+        with patch.object(release.subprocess, "run", side_effect=merge_base):
+            on = {"refs/remotes/origin/release/1.0"}
+            self.assertEqual(release.on_branch("refs/tags/v1.0.2", "v1.0.2", "a" * 40), "release/1.0")
+            self.assertEqual(asked, ["refs/remotes/origin/main", "refs/remotes/origin/release/1.0"])
+            on = {"refs/remotes/origin/main"}
+            with self.assertRaisesRegex(ValueError, "not on release/1.0"):
+                release.on_branch("refs/heads/release/1.0", "v1.0.2", "a" * 40)
+            on = set()
+            with self.assertRaisesRegex(ValueError, "not on main or release/1.0"):
+                release.on_branch("refs/tags/v1.0.2", "v1.0.2", "a" * 40)
+
+
 class RunnerTests(unittest.TestCase):
     """Only the regression jobs may run on self-hosted ephemeral runners;
     every job that builds, signs or publishes stays on GitHub's."""
+
+    CATALOG = sorted(release.REQUIRED_SAFETY_CHECKS | set(release.TIMING_SENSITIVE_CHECKS) | {"zz-other"})
+    SELF_HOSTED = ["self-hosted", "linux", "x64", "velstra-rel-a1b2c3d4"]
+
+    def outputs(self, value):
+        lines = release.runner_outputs(value, json.dumps({"check": self.CATALOG})).splitlines()
+        return dict(line.split("=", 1) for line in lines), lines
 
     def test_github_hosted_regressions_by_default(self):
         runner = release.regression_runner("github")
         self.assertEqual((runner["runs_on"], runner["max_parallel"], runner["record"]),
                          ("ubuntu-24.04", 19, {"class": "github-hosted", "label": "ubuntu-24.04"}))
-        self.assertEqual(release.runner_outputs("github"),
-                         'regression_runner=github\nregression_runs_on="ubuntu-24.04"\nregression_max_parallel=19\n')
+        outputs, lines = self.outputs("github")
+        self.assertEqual([line.split("=", 1)[0] for line in lines],
+                         ["regression_runner", "regression_max_parallel", "regression_matrix"])
+        self.assertEqual((outputs["regression_runner"], outputs["regression_max_parallel"]), ("github", "19"))
+        matrix = json.loads(outputs["regression_matrix"])["include"]
+        self.assertEqual(sorted(e["check"] for e in matrix), self.CATALOG)
+        self.assertEqual({e["runs_on"] for e in matrix}, {"ubuntu-24.04"})
 
     def test_a_self_hosted_label_selects_the_ephemeral_runners(self):
         runner = release.regression_runner("velstra-rel-a1b2c3d4")
         self.assertEqual((runner["runs_on"], runner["max_parallel"], runner["record"]),
-                         (["self-hosted", "linux", "x64", "velstra-rel-a1b2c3d4"], 40,
-                          {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"}))
-        self.assertEqual(release.runner_outputs("velstra-rel-a1b2c3d4"),
-                         "regression_runner=velstra-rel-a1b2c3d4\n"
-                         'regression_runs_on=["self-hosted","linux","x64","velstra-rel-a1b2c3d4"]\n'
-                         "regression_max_parallel=40\n")
+                         (self.SELF_HOSTED, 40,
+                          {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4",
+                           "github_hosted_checks": list(release.TIMING_SENSITIVE_CHECKS)}))
+        outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
+        # The timing-sensitive checks run on GitHub's runners in every
+        # catalog, so the whole matrix keeps the hosted bound.
+        self.assertEqual((outputs["regression_runner"], outputs["regression_max_parallel"]),
+                         ("velstra-rel-a1b2c3d4", "19"))
+        with patch.object(release, "TIMING_SENSITIVE_CHECKS", ()):
+            outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
+        self.assertEqual(outputs["regression_max_parallel"], "40")
+        self.assertTrue(all(e["runs_on"] == self.SELF_HOSTED
+                            for e in json.loads(outputs["regression_matrix"])["include"]))
         release.regression_runner("velstra-rel-" + "a" * 32)
+
+    def test_timing_sensitive_checks_stay_on_github_hosted_runners(self):
+        # They failed spuriously on the slower self-hosted cores (1.0.1).
+        for name in ("ha-pair", "ha-rejoin", "ha-mixed-lease", "ha-witness-failover", "ha-witness-synproxy-failover",
+                     "ha-synproxy-failover", "ha-masquerade-failover", "ha-wireguard-failover", "ha-two-node",
+                     "nat-cps", "console-react", "api", "tcp-reset-validation", "ssh-persistence", "console",
+                     "install-boot-luks", "install-boot-raid1", "agent-reconfigure-stall", "ipsec-failclosed",
+                     "observe-readonly"):
+            self.assertIn(name, release.TIMING_SENSITIVE_CHECKS)
+        self.assertEqual(list(release.TIMING_SENSITIVE_CHECKS), sorted(set(release.TIMING_SENSITIVE_CHECKS)))
+        outputs, _ = self.outputs("velstra-rel-a1b2c3d4")
+        matrix = json.loads(outputs["regression_matrix"])["include"]
+        self.assertEqual(sorted(e["check"] for e in matrix), self.CATALOG)
+        hosted = [e["check"] for e in matrix if e["runs_on"] == "ubuntu-24.04"]
+        self.assertEqual(sorted(hosted), sorted(release.TIMING_SENSITIVE_CHECKS))
+        # First, so that they start before the self-hosted ones fill max-parallel.
+        self.assertEqual([e["check"] for e in matrix[:len(hosted)]], hosted)
+        self.assertTrue(all(e["runs_on"] == self.SELF_HOSTED for e in matrix[len(hosted):]))
+
+    def test_a_timing_sensitive_check_missing_from_the_catalog_fails_the_plan(self):
+        catalog = [n for n in self.CATALOG if n != "nat-cps"]
+        for value in ("github", "velstra-rel-a1b2c3d4"):
+            with self.subTest(runner=value), self.assertRaisesRegex(ValueError, "nat-cps"):
+                release.runner_outputs(value, json.dumps({"check": catalog}))
+        for catalog in (None, "", "[]", json.dumps({"check": "nat-cps"}), json.dumps({"check": self.CATALOG * 2})):
+            with self.subTest(catalog=catalog), self.assertRaises((ValueError, TypeError, KeyError)):
+                release.runner_outputs("github", catalog)
 
     def test_any_other_runner_fails_closed(self):
         for value in ("", "GitHub", "ubuntu-24.04", "self-hosted", "velstra-rel-abc1234",
@@ -1126,10 +1468,11 @@ class RunnerTests(unittest.TestCase):
                     patch.object(release, handler) as called:
                 release.main()
             called.assert_called_once()
-        with patch.object(sys, "argv", ["community_release.py", "runner", "--runner", "github"]), \
+        catalog = json.dumps({"check": self.CATALOG})
+        with patch.object(sys, "argv", ["community_release.py", "runner", "--runner", "github", "--catalog", catalog]), \
                 patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
             release.main()
-        self.assertEqual(out.getvalue(), release.runner_outputs("github"))
+        self.assertEqual(out.getvalue(), release.runner_outputs("github", catalog))
 
 
 class RealSignatureTests(unittest.TestCase):
@@ -1218,6 +1561,10 @@ class PublicationContracts(unittest.TestCase):
 
     def test_direct_publisher_rejects_unrequested_or_retry_runs_before_api(self):
         for key, value in (("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/feature"),
+                           ("GITHUB_REF", "refs/heads/release/x"), ("GITHUB_REF", "refs/heads/release/1.0/x"),
+                           ("GITHUB_REF", "refs/heads/release/01.0"), ("GITHUB_REF", "refs/heads/release/1"),
+                           ("GITHUB_REF", "refs/tags/" + VERSION), ("GITHUB_REF", "refs/heads/mainline"),
+                           ("GITHUB_REF", "refs/pull/1/merge"), ("GITHUB_REF", ""),
                            ("RELEASE_PUBLISH_REQUESTED", "false"), ("GITHUB_RUN_ATTEMPT", "4"),
                            ("GITHUB_RUN_ATTEMPT", "0")):
             with patch.dict(os.environ, {key: value}), patch.object(publisher, "api") as api, \
@@ -1234,6 +1581,24 @@ class PublicationContracts(unittest.TestCase):
                 publisher.publish(Path(temp))
             self.assertEqual(api.call_count, 1)
 
+    def test_a_maintenance_branch_publishes_its_own_series_only(self):
+        major, minor = release.series(VERSION)
+        own, other = f"release/{major}.{minor}", f"release/{major}.{int(minor) + 1}"
+        with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
+                patch.object(publisher, "source", return_value="a" * 40), \
+                patch.object(publisher, "api", return_value={"status": "behind"}) as api, \
+                patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel",
+                                        "GITHUB_REF": "refs/heads/" + own}):
+            # The source must still be on the dispatch branch, not on main.
+            with self.assertRaisesRegex(ValueError, f"no longer on {own}"):
+                publisher.publish(Path(temp))
+            self.assertEqual(api.call_args.args[0], f"repos/Velstra/sentinel/compare/{'a' * 40}...{own}")
+            api.reset_mock()
+            with patch.dict(os.environ, {"GITHUB_REF": "refs/heads/" + other}), \
+                    self.assertRaisesRegex(ValueError, f"{other} releases"):
+                publisher.publish(Path(temp))
+            api.assert_not_called()
+
     def test_existing_release_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
@@ -1246,17 +1611,34 @@ class PublicationContracts(unittest.TestCase):
     def test_wrong_existing_tag_cannot_publish(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, {"object": {"type": "commit", "sha": "b" * 40}}]) as api, \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("b" * 40)]) as api, \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
             with self.assertRaisesRegex(ValueError, "qualified source"):
                 publisher.publish(Path(temp))
-            self.assertEqual(api.call_count, 3)
+            self.assertEqual(api.call_count, 4)
+
+    def test_a_missing_or_lightweight_tag_is_refused_before_any_write(self):
+        # Publishing a draft without its tag made GitHub create a lightweight
+        # tag with the job's token: the tag ruleset refuses that only after
+        # the whole upload, and leaves a draft no re-run can see.
+        for tag, message in ((None, f"push the signed tag {VERSION} before publishing"),
+                             ({"object": {"type": "commit", "sha": "a" * 40}}, "annotated, signed tag")):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as temp, \
+                    patch.object(publisher, "verify_bundle"), patch.object(publisher, "source", return_value="a" * 40), \
+                    patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, tag]) as api, \
+                    patch.object(publisher.subprocess, "run") as run, \
+                    patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
+                with self.assertRaisesRegex(ValueError, message):
+                    publisher.publish(Path(temp))
+                self.assertEqual(api.call_count, 3)
+                self.assertTrue(all(c.kwargs.get("method", "GET") == "GET" for c in api.call_args_list))
+                run.assert_not_called()
 
     def test_failed_readback_leaves_a_draft_without_publishing(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, None, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
-                patch.object(publisher.subprocess, "run"), \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
+                patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
             directory = Path(temp)
             (directory / "fixture.iso").write_bytes(b"not a real ISO")
@@ -1264,16 +1646,18 @@ class PublicationContracts(unittest.TestCase):
                 {"checks": [], "regression_runner": {"class": "github-hosted", "label": "ubuntu-24.04"}}))
             with self.assertRaisesRegex(ValueError, "draft retained"):
                 publisher.publish(directory)
-            self.assertEqual(api.call_count, 4)
+            self.assertEqual(api.call_count, 5)
             self.assertEqual(api.call_args.kwargs["method"], "POST")
             self.assertTrue(api.call_args.args[1]["draft"])
+            # The existing signed tag names the commit; the release never does.
+            self.assertNotIn("target_commitish", api.call_args.args[1])
 
     def draft_body(self, extra, runner=None):
         runner = runner or {"class": "github-hosted", "label": "ubuntu-24.04"}
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, None, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
-                patch.object(publisher.subprocess, "run"), \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
+                patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"} | extra):
             directory = Path(temp)
             (directory / "fixture.iso").write_bytes(b"not a real ISO")
@@ -1289,13 +1673,20 @@ class PublicationContracts(unittest.TestCase):
                                          "Regression checks and every release job ran on GitHub-hosted "
                                          "runners (ubuntu-24.04)."))
         single = self.draft_body({"RELEASE_SINGLE_OPERATOR": "true"})
-        self.assertEqual(single, default + "\n\nRelease approvals: single-operator mode "
-                                           "(one maintainer, wait timer \u2265 30 min).")
+        self.assertEqual(single, default + "\n\n" + SINGLE_OPERATOR_STATEMENT)
 
     def test_release_body_names_the_runners_of_the_regression_checks(self):
-        body = self.draft_body({}, {"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"})
-        self.assertIn("\n\nRegression checks ran on self-hosted ephemeral runners (runner label velstra-rel-a1b2c3d4).",
-                      body)
+        body = self.draft_body({}, release.regression_runner("velstra-rel-a1b2c3d4")["record"])
+        self.assertIn("\n\nRegression checks ran on self-hosted ephemeral runners (runner label velstra-rel-a1b2c3d4), "
+                      "except these timing-sensitive ones, which ran on GitHub-hosted runners (ubuntu-24.04): "
+                      + ", ".join(release.TIMING_SENSITIVE_CHECKS) + ".", body)
+        # A record without the hosted list (or with another one) names no runners.
+        for record in ({"class": "self-hosted-ephemeral", "label": "velstra-rel-a1b2c3d4"},
+                       release.regression_runner("velstra-rel-a1b2c3d4")["record"] | {"github_hosted_checks": []}):
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as temp, \
+                    self.assertRaisesRegex(ValueError, "which runners"):
+                (Path(temp) / "source-checks.json").write_text(json.dumps({"regression_runner": record}))
+                publisher.runner_statement(Path(temp))
         directory = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, directory)
         with self.assertRaises(ValueError):
@@ -1408,6 +1799,67 @@ class PublicationContracts(unittest.TestCase):
             with patch.object(publisher, "build_opener", return_value=fake), self.assertRaises(HTTPError):
                 publisher.api("repos/x/releases", {"draft": True}, method="POST", sleep=lambda s: None)
             self.assertEqual(calls, ["POST"], "a write is never repeated")
+            calls, fake = opener(iter([404]))
+            with patch.object(publisher, "build_opener", return_value=fake), self.assertRaises(HTTPError):
+                publisher.api("repos/x/compare/a...main", sleep=lambda s: None)
+            self.assertEqual(calls, ["GET"], "an answer other than a server error is final")
+
+    def test_publication_reads_retry_transport_failures_but_writes_never_repeat(self):
+        # The classes the publisher catches: the module loader above can leave
+        # this test process with second copies of http.client and ssl.
+        http, ssl = publisher.http, publisher.ssl
+
+        class Reply:
+            def __init__(self, failure): self.failure = failure
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+            def read(self, *args):
+                if self.failure: raise self.failure
+                return b'{"status": "identical"}'
+
+        failures = (ConnectionResetError(104, "Connection reset by peer"),
+                    http.client.RemoteDisconnected("Remote end closed connection without response"),
+                    http.client.IncompleteRead(b"{"), ssl.SSLError("record layer failure"), TimeoutError())
+        with patch.dict(os.environ, {"GH_TOKEN": "test-only"}):
+            for failure in failures:
+                with self.subTest(failure=type(failure).__name__):
+                    replies, calls, waits = iter([Reply(failure), Reply(None)]), [], []
+
+                    class Opener:
+                        def open(self, request, timeout):
+                            calls.append(request.get_method())
+                            return next(replies)
+
+                    with patch.object(publisher, "build_opener", return_value=Opener()):
+                        self.assertEqual(publisher.api("repos/x/compare/a...main", sleep=waits.append),
+                                         {"status": "identical"})
+                    self.assertEqual((calls, waits), (["GET", "GET"], [5]))
+                    calls.clear()
+                    replies = iter([Reply(failure), Reply(None)])
+                    with patch.object(publisher, "build_opener", return_value=Opener()), \
+                            self.assertRaises(type(failure)):
+                        publisher.api("repos/x/releases/1", {"draft": False}, method="PATCH", sleep=waits.append)
+                    self.assertEqual(calls, ["PATCH"], "a write is never repeated")
+
+    def test_the_read_back_download_is_retried_into_a_fresh_directory(self):
+        from types import SimpleNamespace
+        replies, targets, waits = iter(["stream error: stream ID 5; CANCEL; received from peer", None]), [], []
+
+        def run(command, **kw):
+            target = Path(command[command.index("--dir") + 1])
+            targets.append(target)
+            self.assertEqual(list(target.iterdir()), [], "every attempt starts empty")
+            failure = next(replies)
+            (target / ("partial" if failure else "fixture.iso")).write_bytes(b"x")
+            return SimpleNamespace(returncode=1 if failure else 0, stderr=failure or "")
+
+        with tempfile.TemporaryDirectory() as temp:
+            files = publisher.read_back(VERSION, "Velstra/sentinel", Path(temp), run=run, sleep=waits.append)
+            self.assertEqual(([p.name for p in files], waits, len(set(targets))), (["fixture.iso"], [5], 2))
+        refused = SimpleNamespace(returncode=1, stderr="release not found (HTTP 404)")
+        with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(ValueError, "HTTP 404"):
+            publisher.read_back(VERSION, "Velstra/sentinel", Path(temp), run=lambda c, **kw: refused,
+                                sleep=waits.append)
 
     def test_cross_run_artifact_is_refused_before_download(self):
         metadata = {"expired": False, "workflow_run": {"id": 1, "head_sha": "a" * 40},

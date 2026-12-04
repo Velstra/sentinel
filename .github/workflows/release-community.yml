@@ -29,6 +29,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # No scripts/__pycache__ in the checkout: the release builds from the
+  # checkout as it is (builtins.getFlake of the path), and the flake source
+  # filter drops bytecode too.
+  PYTHONDONTWRITEBYTECODE: '1'
   # Explicit per-transfer cap; leave unset to prevent large artifact storage.
   RELEASE_ARTIFACT_BYTE_BUDGET: ${{ vars.RELEASE_ARTIFACT_BYTE_BUDGET || '0' }}
   # Opt-in single-operator approvals (docs/releases.md); only exactly `true` enables it.
@@ -42,7 +46,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       matrix: ${{ steps.plan.outputs.matrix }}
       regression_runner: ${{ steps.plan.outputs.regression_runner }}
-      regression_runs_on: ${{ steps.plan.outputs.regression_runs_on }}
+      regression_matrix: ${{ steps.plan.outputs.regression_matrix }}
       regression_max_parallel: ${{ steps.plan.outputs.regression_max_parallel }}
     steps:
       # Retried once after a pause: github.com unreachable for minutes
@@ -76,26 +80,183 @@ jobs:
           # repeats it; "Re-run all jobs" fails here.
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$RELEASE_ARTIFACT_BYTE_BUDGET" -gt 0
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          # A dispatch from main, or from release/MAJOR.MINOR for that series
+          # only; a tag push from either. Anything else fails here.
+          python3 scripts/community_release.py branch --ref "$GITHUB_REF" --version "$REQUESTED_VERSION"
           python3 scripts/check_repository_hygiene.py --history
           python3 scripts/check_input_freshness.py --max-age-days 21
           python3 -B -m unittest discover -s tests -p 'test_community_release.py' -v
           python3 -c 'import os,sys; sys.path.insert(0,"scripts"); from community_release import version; print("version="+version(os.environ["REQUESTED_VERSION"]))' >> "$GITHUB_OUTPUT"
-          # The runner choice fails closed for anything but github or a velstra-rel-* label.
+          # The runner choice fails closed for anything but github or a
+          # velstra-rel-* label; the timing-sensitive checks stay on GitHub's
+          # runners either way (TIMING_SENSITIVE_CHECKS).
+          catalog=$(python3 scripts/community_release.py checks)
           {
-            echo "matrix=$(python3 scripts/community_release.py checks)"
-            python3 scripts/community_release.py runner --runner "$REGRESSION_RUNNER"
+            echo "matrix=$catalog"
+            python3 scripts/community_release.py runner --runner "$REGRESSION_RUNNER" --catalog "$catalog"
           } >> "$GITHUB_OUTPUT"
           python3 scripts/check_release_environment.py community-signing
           python3 scripts/check_release_environment.py community-attestation
           python3 scripts/check_release_environment.py community-publish
 
-  regressions:
+  cache:
+    # What cache.nixos.org does not carry (the appliance kernel above all,
+    # 2-2.75 h to compile on a hosted runner; flake output ci-cache) is kept,
+    # signed, in the GitHub Actions cache (scripts/ci_cache.py). This job
+    # restores the entry and requires the CI signature on every path of it;
+    # cache-build makes a missing or bad one. The jobs after them substitute
+    # only paths with that signature and build anything else themselves: a
+    # missing, foreign or broken entry costs time, never correctness. Every
+    # step of both jobs continues on error, and the jobs that use them run
+    # whatever became of them.
     needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.result.outputs.key }}
+      build: ${{ steps.result.outputs.build }}
+      save_key: ${{ steps.result.outputs.save_key }}
+    steps:
+      # Retried once after a pause: github.com unreachable for minutes
+      # (the action's own three attempts) used to end the whole run.
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Pause before retrying a failed checkout
+        if: steps.checkout.outcome == 'failure'
+        continue-on-error: true
+        run: sleep 120
+      - name: Retry the checkout once
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+        continue-on-error: true
+      - name: Name the entry by the derivation it holds and the signing key
+        id: key
+        continue-on-error: true
+        run: python3 -B scripts/ci_cache.py key >> "$GITHUB_OUTPUT"
+      - name: Restore the entry
+        id: restore
+        if: steps.key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Require a valid CI signature on every path of it
+        id: verify
+        if: steps.restore.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: python3 -B scripts/ci_cache.py verify
+      - name: Name the entry the jobs after it restore, or what cache-build is to make
+        id: result
+        if: always()
+        continue-on-error: true
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+          WRITER: ${{ steps.key.outputs.writer }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+          VERIFIED: ${{ steps.verify.outcome }}
+        run: |
+          key='' build=false save_key=''
+          if [ "$VERIFIED" = success ]; then
+            key=$KEY
+          elif [ -n "$KEY" ] && [ "$WRITER" = true ]; then
+            build=true
+            # An entry that does not verify cannot be replaced under its
+            # immutable key: this run saves its own under a key of its own.
+            if [ "$HIT" = true ]; then save_key=$KEY-run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT; else save_key=$KEY; fi
+          fi
+          printf 'key=%s\nbuild=%s\nsave_key=%s\n' "$key" "$build" "$save_key" >> "$GITHUB_OUTPUT"
+
+  cache-build:
+    # Builds, signs and saves the CI cache set when the cache job found no
+    # good entry. Only pushes, schedules and dispatches of main and
+    # release/MAJOR.MINOR (scripts/ci_cache.py writer) run it, never a pull
+    # request or a self-hosted runner: the signing key is a secret of the
+    # ci-cache environment, whose deployment branch policy names exactly
+    # main and the maintenance branches.
+    needs: cache
+    if: needs.cache.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    environment: ci-cache
+    timeout-minutes: 345
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.result.outputs.key }}
+    steps:
+      # Retried once after a pause: github.com unreachable for minutes
+      # (the action's own three attempts) used to end the whole run.
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Pause before retrying a failed checkout
+        if: steps.checkout.outcome == 'failure'
+        continue-on-error: true
+        run: sleep 120
+      - name: Retry the checkout once
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+        continue-on-error: true
+      - name: Build what no cache has (a failure only leaves the jobs after it to build)
+        id: build
+        continue-on-error: true
+        # Below the job's limit: a build that runs out of time is a failed
+        # build (the jobs after it build themselves), not a failed job.
+        timeout-minutes: 280
+        run: nix build --no-link --cores 0 -L .#ci-cache
+      - name: Sign what the public cache lacks
+        id: export
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        env:
+          NIX_CI_CACHE_SIGNING_KEY: ${{ secrets.NIX_CI_CACHE_SIGNING_KEY }}
+        run: python3 -B scripts/ci_cache.py export
+      - name: Save it
+        id: save
+        if: steps.export.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ needs.cache.outputs.save_key }}
+      - name: Name the saved entry (none when nothing was saved)
+        id: result
+        if: always()
+        continue-on-error: true
+        env:
+          SAVED: ${{ steps.save.outcome }}
+          SAVE_KEY: ${{ needs.cache.outputs.save_key }}
+        run: |
+          if [ "$SAVED" = success ]; then key=$SAVE_KEY; else key=; fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+  regressions:
+    # The name the re-run policy reads (scripts/release_attempts.py).
+    name: regressions (${{ matrix.check }})
+    needs: [plan, cache, cache-build]
+    # Whatever became of the cache jobs: without their entry it builds.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     # The only job that may run on self-hosted ephemeral runners (input
     # regression_runner): it holds no secret and writes nothing but its
     # receipt. Every job that builds, signs or publishes stays on GitHub's.
-    runs-on: ${{ fromJSON(needs.plan.outputs.regression_runs_on) }}
+    # Each matrix entry names its runner: the plan keeps the timing-sensitive
+    # checks on GitHub's runners whatever regression_runner says.
+    runs-on: ${{ matrix.runs_on }}
     permissions:
       contents: read
     # Room for the slowest healthy job (80 min) to stall at its end, sit out
@@ -107,7 +268,7 @@ jobs:
       # 19 on GitHub (Free runs 20 jobs at once; build runs alongside), 40 on
       # self-hosted runners, whose pool sees only jobs that are queued.
       max-parallel: ${{ fromJSON(needs.plan.outputs.regression_max_parallel) }}
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.regression_matrix) }}
     steps:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
@@ -137,6 +298,17 @@ jobs:
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
         with:
           enable_kvm: true
+      # Before anything evaluates the flake: evaluation builds too.
+      - name: Restore the CI binary cache
+        id: ci-cache
+        if: needs.cache-build.outputs.key != '' || needs.cache.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ needs.cache-build.outputs.key || needs.cache.outputs.key }}
+      - name: Substitute from it, only paths with the CI signature (the rest builds)
+        if: steps.ci-cache.outputs.cache-hit == 'true'
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
       - name: Execute every exported check, without cache-only certification
         env:
           CHECK: ${{ matrix.check }}
@@ -153,7 +325,9 @@ jobs:
           retention-days: 1
 
   build:
-    needs: plan
+    needs: [plan, cache, cache-build]
+    # Whatever became of the cache jobs: without their entry it builds.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     outputs:
@@ -181,6 +355,17 @@ jobs:
         # "write failed /proc/self/uid_map: Operation not permitted".
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      # Before anything evaluates the flake: evaluation builds too.
+      - name: Restore the CI binary cache
+        id: ci-cache
+        if: needs.cache-build.outputs.key != '' || needs.cache.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ needs.cache-build.outputs.key || needs.cache.outputs.key }}
+      - name: Substitute from it, only paths with the CI signature (the rest builds)
+        if: steps.ci-cache.outputs.cache-hit == 'true'
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
       - name: Build the versioned factory intermediate (not a distributable release)
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -233,8 +418,11 @@ jobs:
           compression-level: 0
 
   sign:
-    # Tags build/test only. Signing/publication is an explicit main-branch dispatch.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # Tags build/test only. Signing/publication is an explicit dispatch from
+    # main or a release/MAJOR.MINOR branch (the plan holds the series to it).
+    # !cancelled(): a skipped cache-build (the kernel was already cached) must
+    # not skip signing through the implicit success() of every ancestor.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.regressions.result == 'success' && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
     needs: [plan, build, regressions]
     environment: community-signing
     runs-on: ubuntu-24.04
@@ -308,7 +496,9 @@ jobs:
           python3 -c 'import os,pathlib; p=os.environ.get("VELSTRA_DB_KEY"); pathlib.Path(p).unlink(missing_ok=True) if p else None'
 
   package:
-    needs: [plan, sign]
+    needs: [plan, sign, cache, cache-build]
+    # Whatever became of the cache jobs: without their entry it builds.
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     outputs:
@@ -344,6 +534,17 @@ jobs:
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
         with:
           enable_kvm: true
+      # Before anything evaluates the flake: evaluation builds too.
+      - name: Restore the CI binary cache
+        id: ci-cache
+        if: needs.cache-build.outputs.key != '' || needs.cache.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ needs.cache-build.outputs.key || needs.cache.outputs.key }}
+      - name: Substitute from it, only paths with the CI signature (the rest builds)
+        if: steps.ci-cache.outputs.cache-hit == 'true'
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
       - name: Fetch the exact signed disk; no private keys enter this job
         env:
           GH_TOKEN: ${{ github.token }}
@@ -387,6 +588,7 @@ jobs:
 
   seal:
     needs: [plan, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: community-attestation
     timeout-minutes: 60
@@ -452,7 +654,7 @@ jobs:
           python3 -c 'import os,pathlib,shutil; p=os.environ.get("RELEASE_IDENTITY"); shutil.rmtree(p) if p and pathlib.Path(p).parent==pathlib.Path(os.environ["RUNNER_TEMP"]) and pathlib.Path(p).name.startswith("sentinel-identity-") else None'
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.seal.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
     needs: [plan, seal]
     runs-on: ubuntu-24.04
     environment: community-publish
