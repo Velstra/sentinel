@@ -3,17 +3,17 @@
     "fabric": {
       "flake": false,
       "locked": {
-        "lastModified": 1795557567,
-        "narHash": "sha256-2zgob3EE0gROrwOO1zusxz8cghGby4CtuSzNvVf/Zy8=",
+        "lastModified": 1796376911,
+        "narHash": "sha256-Bf9DswbouiYn0O8okimgbIL9iiJhqvxz9xxnRWvtwLY=",
         "owner": "Velstra",
         "repo": "fabric",
-        "rev": "2e515a853b2a903501c5b17bfb209de629bafe0b",
+        "rev": "8e692f622b764a91db1427f04b990d4bfc61d055",
         "type": "github"
       },
       "original": {
         "owner": "Velstra",
         "repo": "fabric",
-        "rev": "2e515a853b2a903501c5b17bfb209de629bafe0b",
+        "rev": "8e692f622b764a91db1427f04b990d4bfc61d055",
         "type": "github"
       }
     },
@@ -117,17 +117,17 @@
     "wren": {
       "flake": false,
       "locked": {
-        "lastModified": 1795540576,
-        "narHash": "sha256-tjYoN5x81z7sJXo8785BHpA/jthAvxlQbINdgoWk5Ow=",
+        "lastModified": 1796376906,
+        "narHash": "sha256-kQo957XLKM+3RavJxcm4F/hWcKZaip3+KxF+vB7V42I=",
         "owner": "Velstra",
         "repo": "wren",
-        "rev": "298f27e53ae221910db9b2c784bfa5b80ac2ffc2",
+        "rev": "24f0aa409baf3717bada5e767deeb742c9197777",
         "type": "github"
       },
       "original": {
         "owner": "Velstra",
         "repo": "wren",
-        "rev": "298f27e53ae221910db9b2c784bfa5b80ac2ffc2",
+        "rev": "24f0aa409baf3717bada5e767deeb742c9197777",
         "type": "github"
       }
     }
