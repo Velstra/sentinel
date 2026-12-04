@@ -13,6 +13,16 @@
   High. ext4, erofs, XFS, Btrfs, NVMe, VLAN, bonding, stmmac, the Wangxun NICs,
   wireless, the QLogic FC driver and 9p stay. `nix/kernel-config.json` names
   every removed option and `checks.image-security-floor` keeps them out.
+- **glibc 2.42-118**, the release/2.42 branch head (was 2.42-113): adds the
+  fixes for CVE-2026-124024 (IBM1390/IBM1399 iconv over-read) and
+  CVE-2026-126765 (glob double free after an allocation failure). The fixes
+  2.42-113 carried stay; the security floor requires 2.42-118. CVE-2026-122054
+  (BIG5-HKSCS) was fixed in glibc 2.32 and does not affect 2.42.
+  CVE-2026-121757 (CP949 with `//IGNORE`) has no upstream fix yet.
+- **GNU tar and GNU patch are no longer in the image.** They came only through
+  NixOS' default system packages; nothing on the appliance runs either. This
+  removes CVE-2026-5704, CVE-2026-18477 and CVE-2026-18508 (tar 1.35) and
+  CVE-2026-56288 and CVE-2026-56289 (patch 2.8).
 - **`ws` 8.23.1 in the console's test toolchain** (was 8.22.0;
   GHSA-37g9-w4hg-h9qr, memory exhaustion through unbounded automatic pong
   replies, fixed in 8.23.0). A development dependency of jsdom that only the
