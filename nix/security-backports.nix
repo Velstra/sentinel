@@ -172,20 +172,27 @@ let
       patches = (old.patches or [ ]) ++ [ ./security-patches/sudo-CVE-2026-35535.patch ];
     });
 
-  # glibc: the pin is release/2.42/master at 2.42-103. The branch head 2.42-113
+  # glibc: the pin is release/2.42/master at 2.42-103. The branch head 2.42-118
   # adds the gettext LANGUAGE traversal (CVE-2026-84243), regcomp/regexec
-  # double free (CVE-2026-100290), wide scanf overflow (CVE-2026-115819) and
-  # ISO-2022-CN-EXT over-read (CVE-2026-121758) fixes. The patch is
-  # `git show --minimal --reverse glibc-2.42-103-ge39d4ded3f..glibc-2.42-113-g85a0a0562a
+  # double free (CVE-2026-100290), wide scanf overflow (CVE-2026-115819),
+  # ISO-2022-CN-EXT over-read (CVE-2026-121758, all four at -113), glob double
+  # free (CVE-2026-126765, cf16a6933ca5, -116) and IBM1390/IBM1399 encoder
+  # over-read (CVE-2026-124024, 47559c920d1f, -117) fixes; -118 is NEWS only.
+  # The patch is
+  # `git show --minimal --reverse glibc-2.42-103-ge39d4ded3f..glibc-2.42-118-g19de3237e7
   # -- . ':!ADVISORIES'`, nixpkgs' own recipe for its 2.42-master.patch.
+  # Not on the branch: GLIBC-SA-2026-0026 (CVE-2026-122054, BIG5-HKSCS hang)
+  # needs none, its fix c580e6466d6d is in 2.32; GLIBC-SA-2026-0029
+  # (CVE-2026-121757, CP949 //IGNORE over-read) is unfixed upstream (master
+  # as of 2026-12-02).
   # (`version` is passthru "2.42"; the store name carries the patch level.)
   # Replacing glibc needs the store-hash rewrite: see
   # nix/replace-direct-dependencies.nix.
   glibc = assert pkgs.glibc.name == "glibc-2.42-103";
     pkgs.glibc.overrideAttrs (old: {
-      version = "2.42-113";
+      version = "2.42-118";
       patches = old.patches ++ [
-        ./security-patches/glibc-2.42-113-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758.patch
+        ./security-patches/glibc-2.42-118-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758-CVE-2026-126765-CVE-2026-124024.patch
       ];
     });
 
@@ -195,7 +202,7 @@ let
   # glibc's getent, named getent-<libc name>) and the locale archive
   # (glibc-locales, built by glibc's recipe from its source). Both are
   # rebuilt from the backported glibc: the wrapper by nixpkgs' own unixtools
-  # recipe with glibc as libc, the archive with the same 2.42-113 patch (the
+  # recipe with glibc as libc, the archive with the same 2.42-118 patch (the
   # branch delta does not touch localedata, so the archive's content is the
   # same; its identity is not).
   unixtools = pkgs.callPackages "${pkgs.path}/pkgs/top-level/unixtools.nix" {
@@ -204,9 +211,9 @@ let
   getent = assert pkgs.getent.name == "getent-glibc-2.42-103"; unixtools.getent;
   glibcLocales = assert lib.hasSuffix "-2.42-103" config.i18n.glibcLocales.name;
     config.i18n.glibcLocales.overrideAttrs (old: {
-      version = "2.42-113";
+      version = "2.42-118";
       patches = old.patches ++ [
-        ./security-patches/glibc-2.42-113-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758.patch
+        ./security-patches/glibc-2.42-118-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758-CVE-2026-126765-CVE-2026-124024.patch
       ];
     });
 
