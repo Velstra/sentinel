@@ -19,12 +19,13 @@
   an arbitrary job. When it dropped the delay, the mount and sshd never came
   up. The delay now runs before `basic.target`, and the check refuses any
   ordering cycle on every boot. The appliance itself has no such cycle.
-- **`checks.install-boot-*` no longer races the ESP automount.** The installer
-  clones the mounted source ESP, whose FAT dirty flag Linux clears when the
-  idle `/boot` automount expires; on a slow host that happened mid-install,
-  and the partition comparison failed on that one byte. The check now holds
-  the source ESP mounted from before the install until every partition is
-  compared, and still compares all five byte for byte.
+- **`checks.install-boot-*` and `checks.state-growth-install` no longer race
+  the ESP automount.** The installer clones the mounted source ESP, whose FAT
+  dirty flag Linux clears when the idle `/boot` automount expires; on a slow
+  host that happened mid-install, and the partition comparison failed on that
+  one byte. The checks now hold the source ESP mounted from before the
+  install until every partition is compared, and still compare each one byte
+  for byte.
 
 ### Release pipeline
 
