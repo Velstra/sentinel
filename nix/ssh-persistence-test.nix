@@ -15,7 +15,15 @@ pkgs.testers.runNixOSTest {
     };
     systemd.services.lab-state-delay = {
       # nofail must permit sysinit/keygen to race this barrier without the fix.
+      # No default dependencies: the appliance's sentinel-apply-recovery.path
+      # requires this mount and is ordered before paths.target, so basic.target
+      # waits for it. A delay ordered after basic.target (the default) closed
+      # an ordering cycle, and systemd broke it by dropping a random job — on
+      # some boots this one, and the data mount and sshd never came up.
+      unitConfig.DefaultDependencies = false;
       after = [ "sysinit.target" ];
+      before = [ "shutdown.target" ];
+      conflicts = [ "shutdown.target" ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -57,9 +65,16 @@ pkgs.testers.runNixOSTest {
         paths = " ".join(f"/var/lib/sentinel/ssh/ssh_host_{kind}_key" for kind in ("ed25519", "rsa"))
         return machine.succeed(f"stat -c '%n %i %Y' {paths} && sha256sum {paths}")
 
+    def no_ordering_cycle():
+        # A cycle is broken by dropping an arbitrary job, so it fails only
+        # some boots; refuse it on every boot instead of hoping.
+        cycles = machine.succeed("journalctl -b -o cat | grep -i 'ordering cycle' || true")
+        assert cycles.strip() == "", cycles
+
     with subtest("first key generation waits for a delayed nofail data mount"):
         machine.wait_for_unit("multi-user.target")
         machine.wait_for_unit("sshd.service")
+        no_ordering_cycle()
         machine.succeed("test -e /run/lab-keygen-after-mount")
         machine.succeed("findmnt -n -o SOURCE /var/lib/sentinel | grep -x /dev/vdb")
         for unit in ("sshd", "sshd-keygen"):
@@ -79,6 +94,7 @@ pkgs.testers.runNixOSTest {
             machine.start()
             machine.wait_for_unit("multi-user.target")
             machine.wait_for_unit("sshd.service")
+            no_ordering_cycle()
             # Keygen checks the existing keys on every boot, after the delayed
             # mount, and must leave valid ones exactly as they are.
             machine.succeed("test -e /run/lab-keygen-after-mount")

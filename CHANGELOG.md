@@ -10,6 +10,16 @@
   console's unit tests load; the image and the shipped console assets never
   contained it, and the assets are byte-identical.
 
+### Tested
+
+- **`checks.ssh-persistence` no longer fails about every second run.** Its
+  delayed data mount waited for a test service ordered after `basic.target`,
+  while `sentinel-apply-recovery.path` (since 1.0.1) requires that mount
+  before `paths.target`: an ordering cycle, which systemd breaks by dropping
+  an arbitrary job. When it dropped the delay, the mount and sshd never came
+  up. The delay now runs before `basic.target`, and the check refuses any
+  ordering cycle on every boot. The appliance itself has no such cycle.
+
 ### Changed
 
 - **GitHub releases carry the release notes.** The published release text now
