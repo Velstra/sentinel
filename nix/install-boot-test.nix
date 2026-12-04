@@ -123,6 +123,11 @@ pkgs.testers.runNixOSTest {
 
     with subtest("actual installer writes a complete smaller independent disk without touching the source GPT"):
         assert int(installer.succeed("blockdev --getsize64 /dev/vdb")) == 8000*1024**2
+        # Hold the source ESP (the idle-expiring /boot automount) mounted until the
+        # comparison is done, so its FAT dirty flag cannot change between the
+        # installer's copy and cmp; see install-storage-boot-test.nix.
+        installer.succeed("systemd-run --unit=qa-esp-hold -p WorkingDirectory=/boot sleep infinity")
+        installer.wait_until_succeeds("findmnt -no SOURCE /boot | grep -x /dev/vda1", timeout=30)
         installer.succeed("sentinel install /dev/vdb --commit")
         for number in (1, 2, 3, 4, 5):
             installer.succeed(f"cmp /dev/vda{number} /dev/vdb{number}")
@@ -131,6 +136,8 @@ pkgs.testers.runNixOSTest {
             assert installer.succeed(f"blkid -s PARTUUID -o value /dev/vdb{number}").strip() == old
         assert [installer.succeed(cmd) for cmd in gpt_reads] == source_gpt
         assert installer.succeed("sha256sum /var/lib/sentinel/appliance.toml").split()[0] == source_config
+        installer.succeed("findmnt -no SOURCE /boot | grep -x /dev/vda1")
+        installer.succeed("systemctl stop qa-esp-hold.service")
         installer.shutdown()
 
     # These exact paths follow the PINNED driver's public state_dir and the
