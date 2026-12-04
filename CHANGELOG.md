@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Security
+
+- **`ws` 8.23.1 in the console's test toolchain** (was 8.22.0;
+  GHSA-37g9-w4hg-h9qr, memory exhaustion through unbounded automatic pong
+  replies, fixed in 8.23.0). A development dependency of jsdom that only the
+  console's unit tests load; the image and the shipped console assets never
+  contained it, and the assets are byte-identical.
+
 ### Changed
 
 - **GitHub releases carry the release notes.** The published release text now
