@@ -43,11 +43,11 @@ jobs:
       save_key: ${{ steps.result.outputs.save_key }}
     steps:
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
         continue-on-error: true
       - name: Name the entry by the derivation it holds and the signing key
         id: key
@@ -105,11 +105,11 @@ jobs:
       key: ${{ steps.result.outputs.key }}
     steps:
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
         continue-on-error: true
       - name: Build what no cache has (a failure only leaves the jobs after it to build)
         id: build
@@ -160,10 +160,10 @@ jobs:
       matrix:
         kernel: ['6-12', '6-18']
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
         with:
           enable_kvm: true
       # Before anything evaluates the flake: evaluation builds too.
@@ -192,7 +192,7 @@ jobs:
           cp "$RUNNER_TEMP/verifier-result/verifier.json" "$RUNNER_TEMP/verifier.json"
       - name: Preserve actual kernel/object receipts and rejected-load diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verifier-${{ matrix.kernel }}-${{ github.sha }}-${{ github.run_attempt }}
           path: |
@@ -208,7 +208,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Image tooling unit tests
@@ -223,10 +223,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
       - name: Real synthetic signing controls (no production keys or boot claim)
         run: bash scripts/release-tools.sh python3 -B tests/release_signing_smoke.py
 
@@ -235,7 +235,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -263,7 +263,7 @@ jobs:
     env:
       SENTINEL_TEST_MKPASSWD_BIN: /usr/bin/mkpasswd
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the real password-hashing test helper
         run: |
           sudo apt-get update
@@ -289,14 +289,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: SBOM generator regression tests
         run: python3 -B -m unittest discover -s tests -p 'test_sbom.py' -v
       - name: Download pinned Syft
         id: syft
-        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.54.1
       - name: Generate CycloneDX source SBOM and provenance
@@ -304,7 +304,7 @@ jobs:
           SYFT_BIN: ${{ steps.syft.outputs.cmd }}
         run: python3 scripts/generate_sbom.py --syft "$SYFT_BIN" --output-dir "$RUNNER_TEMP/sentinel-source-sbom"
       - name: Retain source SBOM (not an image certificate)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sentinel-source-sbom-${{ github.sha }}-${{ github.run_attempt }}
           path: |

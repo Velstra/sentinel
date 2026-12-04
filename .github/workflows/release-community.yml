@@ -52,7 +52,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           fetch-depth: 0
@@ -62,11 +62,11 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
       - name: Require reviewed source, explicit storage allowance and full history
         id: plan
         env:
@@ -122,7 +122,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -132,11 +132,11 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
         continue-on-error: true
       - name: Name the entry by the derivation it holds and the signing key
         id: key
@@ -196,7 +196,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -206,11 +206,11 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
         continue-on-error: true
       - name: Build what no cache has (a failure only leaves the jobs after it to build)
         id: build
@@ -273,7 +273,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -282,7 +282,7 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Allow the unprivileged user namespaces image builds need
@@ -295,7 +295,7 @@ jobs:
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
         with:
           enable_kvm: true
       # Before anything evaluates the flake: evaluation builds too.
@@ -317,7 +317,7 @@ jobs:
           # A failed regression job may run twice more (attempts 2 and 3), never again.
           test "$GITHUB_RUN_ATTEMPT" -le 3
           python3 scripts/community_release.py checks --check "$CHECK" --output "$RUNNER_TEMP/$CHECK.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: check-${{ matrix.check }}
           path: ${{ runner.temp }}/${{ matrix.check }}.json
@@ -337,7 +337,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -346,7 +346,7 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Allow the unprivileged user namespaces image builds need
@@ -354,7 +354,7 @@ jobs:
         # derivations unshare a user namespace and fail with
         # "write failed /proc/self/uid_map: Operation not permitted".
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
       # Before anything evaluates the flake: evaluation builds too.
       - name: Restore the CI binary cache
         id: ci-cache
@@ -397,7 +397,7 @@ jobs:
           exit "$status"
       - name: Retain the CVE verdict
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           # Its own name per attempt: a job run again never meets its earlier upload.
           name: image-cve-verdict-attempt-${{ github.run_attempt }}
@@ -408,7 +408,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
       - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           # Its own name per attempt: a job run again never meets its earlier upload.
           name: factory-not-for-distribution-attempt-${{ github.run_attempt }}
@@ -440,7 +440,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -449,7 +449,7 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Allow the unprivileged user namespaces image builds need
@@ -457,7 +457,7 @@ jobs:
         # derivations unshare a user namespace and fail with
         # "write failed /proc/self/uid_map: Operation not permitted".
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
       - name: Recheck protection and obtain the exact intermediate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -482,7 +482,7 @@ jobs:
           bash scripts/release-tools.sh python3 scripts/community_release.py sign --version "$RELEASE_VERSION" --input "$RUNNER_TEMP/factory" --identity "$RELEASE_IDENTITY" --output "$RUNNER_TEMP/signed"
           python3 scripts/community_release.py budget --input "$RUNNER_TEMP/signed"
       - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           # Its own name per attempt: a job run again never meets its earlier upload.
           name: signed-disk-attempt-${{ github.run_attempt }}
@@ -514,7 +514,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -523,7 +523,7 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Allow the unprivileged user namespaces image builds need
@@ -531,7 +531,7 @@ jobs:
         # derivations unshare a user namespace and fail with
         # "write failed /proc/self/uid_map: Operation not permitted".
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
         with:
           enable_kvm: true
       # Before anything evaluates the flake: evaluation builds too.
@@ -555,14 +555,14 @@ jobs:
         run: |
           test -r /dev/kvm && test -w /dev/kvm
           bash scripts/release-tools.sh python3 scripts/community_release.py package --version "$RELEASE_VERSION" --input "$RUNNER_TEMP/signed" --output "$RUNNER_TEMP/release"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: check-*
           merge-multiple: true
           path: ${{ runner.temp }}/checks
       - name: Download the same pinned source cataloger as public CI
         id: syft
-        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
         with:
           syft-version: v1.54.1
       - name: Require a complete current-run catalog and produce the source SBOM
@@ -577,7 +577,7 @@ jobs:
           cp "$RUNNER_TEMP/sbom/sbom.provenance.json" "$RUNNER_TEMP/release/source-sbom.provenance.json"
           python3 scripts/community_release.py budget --input "$RUNNER_TEMP/release"
       - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           # Its own name per attempt: a job run again never meets its earlier upload.
           name: tested-release-attempt-${{ github.run_attempt }}
@@ -604,7 +604,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -613,7 +613,7 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Fetch the exact tested artifact and recheck protection
@@ -639,7 +639,7 @@ jobs:
           python3 scripts/community_release.py seal --input "$RUNNER_TEMP/release"
           python3 scripts/community_release.py budget --input "$RUNNER_TEMP/release"
       - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           # Its own name per attempt: a job run again never meets its earlier upload.
           name: authenticated-release-attempt-${{ github.run_attempt }}
@@ -674,7 +674,7 @@ jobs:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
       - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         continue-on-error: true
         with:
           persist-credentials: false
@@ -683,7 +683,7 @@ jobs:
         run: sleep 120
       - name: Retry the checkout once
         if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Independently validate the exact release before any public write
