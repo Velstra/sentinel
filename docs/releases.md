@@ -177,6 +177,12 @@ revalidated before checksum signing and again before publication.
 Upload happens into a draft; every uploaded byte is downloaded and checked
 before the release becomes visible. Failed uploads leave a draft for review.
 
+The release text starts with `docs/src/release-notes-X.Y.Z.md` as it is at the
+qualified source, without its title and with links between documentation
+pages pointed at the tag; the artifact and provenance statements follow under
+"Release artifacts and provenance". A release without such a page (usually a
+release candidate) gets the statements alone.
+
 ## Re-runs after a failure
 
 A run whose jobs failed may be continued with GitHub's **Re-run failed jobs**

@@ -1637,7 +1637,7 @@ class PublicationContracts(unittest.TestCase):
     def test_failed_readback_leaves_a_draft_without_publishing(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), None, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
                 patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"}):
             directory = Path(temp)
@@ -1646,17 +1646,17 @@ class PublicationContracts(unittest.TestCase):
                 {"checks": [], "regression_runner": {"class": "github-hosted", "label": "ubuntu-24.04"}}))
             with self.assertRaisesRegex(ValueError, "draft retained"):
                 publisher.publish(directory)
-            self.assertEqual(api.call_count, 5)
+            self.assertEqual(api.call_count, 6)
             self.assertEqual(api.call_args.kwargs["method"], "POST")
             self.assertTrue(api.call_args.args[1]["draft"])
             # The existing signed tag names the commit; the release never does.
             self.assertNotIn("target_commitish", api.call_args.args[1])
 
-    def draft_body(self, extra, runner=None):
+    def draft_body(self, extra, runner=None, notes=None):
         runner = runner or {"class": "github-hosted", "label": "ubuntu-24.04"}
         with tempfile.TemporaryDirectory() as temp, patch.object(publisher, "verify_bundle"), \
                 patch.object(publisher, "source", return_value="a" * 40), \
-                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
+                patch.object(publisher, "api", side_effect=[{"status": "identical"}, None, *SIGNED_TAG("a" * 40), notes, {"id": 7, "draft": True, "tag_name": VERSION}]) as api, \
                 patch.object(publisher.subprocess, "run", return_value=GH_OK), \
                 patch.dict(os.environ, {"RELEASE_VERSION": VERSION, "GITHUB_REPOSITORY": "Velstra/sentinel"} | extra):
             directory = Path(temp)
@@ -1665,6 +1665,35 @@ class PublicationContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "draft retained"):
                 publisher.publish(directory)
             return api.call_args.args[1]["body"]
+
+    def test_release_body_leads_with_the_release_notes_of_the_tagged_source(self):
+        page = ("# Sentinel X release notes\n\nA maintenance release.\n\n"
+                "See [the handbook](handbook/ha.md#mixed-versions) and "
+                "[1.0.1](release-notes-1.0.1.md), [the changelog](https://example.org/CHANGELOG.md) "
+                "and [below](#known-limitations).\n")
+        found = {"type": "file", "encoding": "base64",
+                 "content": __import__("base64").b64encode(page.encode()).decode()}
+        plain = self.draft_body({})
+        body = self.draft_body({}, notes=found)
+        notes, provenance = body.split("\n\n---\n\n## Release artifacts and provenance\n\n")
+        self.assertEqual(provenance, plain)
+        self.assertTrue(notes.startswith("A maintenance release."))
+        self.assertNotIn("# Sentinel X", notes)
+        blob = f"https://github.com/Velstra/sentinel/blob/{VERSION}/docs/src/"
+        self.assertIn(f"[the handbook]({blob}handbook/ha.md#mixed-versions)", notes)
+        self.assertIn(f"[1.0.1]({blob}release-notes-1.0.1.md)", notes)
+        self.assertIn("[the changelog](https://example.org/CHANGELOG.md)", notes)
+        self.assertIn("[below](#known-limitations)", notes)
+
+    def test_release_notes_are_read_at_the_qualified_source(self):
+        with patch.object(publisher, "api", return_value=None) as api:
+            self.assertEqual(publisher.release_notes("repos/Velstra/sentinel", "v1.2.3", "c" * 40), "")
+        self.assertEqual(api.call_args.args[0],
+                         "repos/Velstra/sentinel/contents/docs/src/release-notes-1.2.3.md?ref=" + "c" * 40)
+        for answer in ({"type": "dir"}, {"type": "file", "encoding": "none", "content": ""}):
+            with self.subTest(answer=answer), patch.object(publisher, "api", return_value=answer), \
+                    self.assertRaises(ValueError):
+                publisher.release_notes("repos/Velstra/sentinel", "v1.2.3", "c" * 40)
 
     def test_release_body_records_single_operator_mode(self):
         default = self.draft_body({"RELEASE_SINGLE_OPERATOR": ""})

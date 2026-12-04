@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **GitHub releases carry the release notes.** The published release text now
+  starts with `docs/src/release-notes-X.Y.Z.md` from the tagged source, links
+  pointed at the tag, followed by the artifact and provenance statements that
+  used to be the whole text. 1.0.0 to 1.0.2 were edited to the same form.
+
 ## [1.0.2]
 
 See the [1.0.2 release notes](docs/src/release-notes-1.0.2.md). Nothing in the
