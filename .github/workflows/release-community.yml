@@ -41,7 +41,8 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # 30 for the plan itself, plus the scanner snapshot step's own limit.
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.plan.outputs.version }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -103,8 +104,11 @@ jobs:
       # The image CVE gate judges against the scanner data of the run's start
       # (scripts/scanner_snapshot.py), on every attempt: a database published
       # while the image builds cannot fail the run midway. The plan runs only
-      # in attempt 1, so the snapshot exists once per run.
+      # in attempt 1, so the snapshot exists once per run. If the snapshot
+      # cannot be taken (scanner_snapshot.py retries each download five
+      # times), the plan fails before anything was built: start a new run.
       - name: Snapshot the grype database and NVD feeds for the image CVE gate
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = 1
@@ -414,7 +418,7 @@ jobs:
           zstd -d "$RUNNER_TEMP/factory/factory.raw.zst" -o "$RUNNER_TEMP/cve-scan.raw"
           status=0
           python3 scripts/image_cve_gate.py run --image "$RUNNER_TEMP/cve-scan.raw" \
-            --snapshot "$RUNNER_TEMP/scanner-snapshot" \
+            --snapshot "$RUNNER_TEMP/scanner-snapshot" --require-snapshot \
             --out "$RUNNER_TEMP/cve-scan" --fsck-erofs "$(command -v fsck.erofs)" || status=$?
           rm -f "$RUNNER_TEMP/cve-scan.raw"
           python3 scripts/check_image_closure.py \

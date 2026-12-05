@@ -13,12 +13,14 @@ listing names now, downloads that archive and checks its SHA-256 against the
 listing, and fetches and verifies the NVD feeds vulnix needs. The run keeps
 the directory as an artifact. The gate's `run --snapshot DIR` then verifies
 it again, imports exactly that archive into its own cache, turns every grype
-update path off, takes the vulnix feeds and the judging date from it, and
-records the database it judged against in the verdict. `verify` checks a
-snapshot without judging anything.
+update path off, takes the vulnix feeds from it, and records the database
+it judged against in the verdict. Waivers are still judged on the day the
+gate runs, never earlier than the snapshot's day. `verify` checks a snapshot
+without judging anything.
 
-A snapshot older than grype's own age limit (120 h) is refused: a run that
-waits that long starts over with fresh data rather than judging stale data.
+A snapshot whose database was built more than 120 h ago (grype's own age
+limit) is refused: a run that waits that long starts over with fresh data
+rather than judging stale data.
 
 Stdlib only.
 """
@@ -258,7 +260,7 @@ def main(argv=None):
         return 2
     grype = manifest["grype"]
     print(f"grype database {grype['schemaVersion']} built {grype['built']} ({grype['checksum']}); "
-          f"NVD feeds {', '.join(manifest['nvd']['feeds'])}; judging date {manifest['today']}")
+          f"NVD feeds {', '.join(manifest['nvd']['feeds'])}; taken on {manifest['today']}")
     return 0
 
 

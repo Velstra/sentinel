@@ -666,11 +666,15 @@ def nvd_source(args, work, snapshot=None):
     return directory, {"source": args.nvd_url, "feeds": feed_dates(directory, names)}
 
 
-def judging_day(args, snapshot):
-    """--today, else the date the run's snapshot was taken, else today."""
+def judging_day(args, snapshot, today=None):
+    """The day waivers and the kernel baseline are judged on (their review
+    and expiry dates; nothing else uses it): --today, else the day the gate
+    runs. A re-attempt days after the snapshot judges against the snapshot's
+    data, but a waiver that expired in between is not honoured."""
     if args.today:
         return date.fromisoformat(args.today)
-    return date.fromisoformat(snapshot["today"]) if snapshot else date.today()
+    today = today or date.today()
+    return max(today, date.fromisoformat(snapshot["today"])) if snapshot else today
 
 
 def run(args):
@@ -709,11 +713,13 @@ def run(args):
         with serve_directory(feeds) as mirror:
             vulnix = run_vulnix(args.vulnix, toplevel, mirror, work / "vulnix-cache")
     (out / "vulnix.json").write_text(json.dumps(vulnix))
+    waiver_day = judging_day(args, snapshot)
     verdict = evaluate(json.loads((out / "grype.json").read_text()), vulnix,
                        json.loads(Path(args.waivers).read_text()), patched, corrected, shipped, table,
-                       judging_day(args, snapshot), args.severity,
+                       waiver_day, args.severity,
                        grype_raw=json.loads((out / "grype-raw.json").read_text()))
     verdict["grype-db"] = database
+    verdict["waivers-judged-on"] = waiver_day.isoformat()
     verdict["rewrite"] = {"rewritten": report["rewritten"], "unmapped": len(report["unmapped"])}
     verdict["nvd"] = nvd
     return verdict
@@ -779,6 +785,8 @@ def main(argv=None):
     p.add_argument("--nvd-feeds", help="use these verified feed files instead of fetching (offline)")
     p.add_argument("--snapshot", help="judge against this scanner_snapshot.py directory: its grype database, "
                    "NVD feeds and date (default: the installed database, feeds fetched now, today)")
+    p.add_argument("--require-snapshot", action="store_true",
+                   help="refuse to judge without --snapshot (the release workflow passes this)")
     p.add_argument("--nvd-attempts", type=int, default=5)
     p.add_argument("--nvd-backoff", type=int, default=30, help="seconds before the 2nd attempt; doubles")
     for name, default in (("syft", "syft"), ("grype", "grype"), ("vulnix", "vulnix"), ("nix", "nix"),
@@ -810,6 +818,9 @@ def main(argv=None):
             return finish(verdict, args.output)
         if args.snapshot and args.nvd_feeds:
             raise ValueError("--snapshot carries its own NVD feeds; drop --nvd-feeds")
+        if args.require_snapshot and not args.snapshot:
+            raise ValueError("--require-snapshot: no --snapshot given; a release is never judged against "
+                             "whatever grype database the runner happens to have")
         out = Path(args.out)
         verdict = run(args)
         return finish(verdict, args.output or out / "verdict.json")
