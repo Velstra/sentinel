@@ -40,6 +40,26 @@ NAME = "vulnerability-db_v6.1.10_2026-12-05T00:21:50Z_1796451624.tar.zst"
 ENTRY = {"status": "active", "schemaVersion": "v6.1.10", "built": "2026-12-05T06:20:24Z",
          "path": NAME, "checksum": CHECKSUM}
 FEEDS = ["2021", "2022", "2023", "2024", "2025", "2026", "modified"]
+# Real grype 0.112.0 answers (2026-12-05), byte for byte except the local
+# cache path in `db status`, which is replaced.
+REAL_DB_LIST = """[
+ {
+  "status": "active",
+  "schemaVersion": "v6.1.10",
+  "built": "2026-12-05T06:20:24Z",
+  "path": "vulnerability-db_v6.1.10_2026-12-05T00:21:50Z_1796451624.tar.zst",
+  "checksum": "sha256:78c1b988c512d760d6145213c05c28da0d95dca1c90db157dba3991354b56ea8"
+ }
+]
+"""
+REAL_DB_STATUS = """{
+ "schemaVersion": "v6.1.10",
+ "from": "manual import",
+ "built": "2026-12-05T06:20:24Z",
+ "path": "/cache/grype/6/vulnerability.db",
+ "valid": true
+}
+"""
 
 
 def feed(name, body=b'{"vulnerabilities": []}'):
@@ -74,16 +94,20 @@ def server(archive=ARCHIVE, failures=0):
 class Grype:
     """subprocess.run stand-in for grype: answers db list/status/import and records each call."""
 
-    def __init__(self, listing=None, built="2026-12-05T06:20:24Z", import_status=0):
+    def __init__(self, listing=None, built="2026-12-05T06:20:24Z", import_status=0, list_text=None,
+                 status_text=None):
         self.listing = [ENTRY] if listing is None else listing
         self.built, self.import_status, self.calls = built, import_status, []
+        self.list_text, self.status_text = list_text, status_text
 
     def __call__(self, command, capture_output, text, check, env):
         self.calls.append((command[1:], dict(env)))
         if command[1:3] == ["db", "list"]:
-            return subprocess.CompletedProcess(command, 0, json.dumps(self.listing), "")
+            return subprocess.CompletedProcess(command, 0, self.list_text or json.dumps(self.listing), "")
         if command[1:3] == ["db", "import"]:
             return subprocess.CompletedProcess(command, self.import_status, "", "import failed")
+        if command[1:3] == ["db", "status"] and self.status_text:
+            return subprocess.CompletedProcess(command, 0, self.status_text, "")
         if command[1:3] == ["db", "status"]:
             answer = {"schemaVersion": "v6.1.10", "built": self.built, "from": "/tmp/x", "path": "/c/db",
                       "valid": True}
@@ -174,6 +198,35 @@ class Load(unittest.TestCase):
             snap.load(self.dir, NOW)
 
 
+class RealGrypeOutput(unittest.TestCase):
+    def test_the_listing_and_status_of_real_grype_agree_on_the_built_time(self):
+        # The gate compares the listing's `built` with `db status` after the
+        # import; both come from grype in the same format.
+        entry = snap.listing_entry(json.loads(REAL_DB_LIST))
+        self.assertEqual(entry["checksum"],
+                         "sha256:78c1b988c512d760d6145213c05c28da0d95dca1c90db157dba3991354b56ea8")
+        status = snap.status("grype", {}, Grype(status_text=REAL_DB_STATUS))
+        self.assertEqual(status, {"schemaVersion": "v6.1.10", "built": "2026-12-05T06:20:24Z",
+                                  "from": "manual import"})
+        self.assertEqual((status["schemaVersion"], status["built"]), (entry["schemaVersion"], entry["built"]))
+        snap.check_age(entry["built"], datetime(2026, 12, 5, 9, 49, tzinfo=timezone.utc))
+
+    def test_a_snapshot_of_the_real_listing_installs_against_the_real_status(self):
+        archive = b"real-listing-stand-in"
+        listing = json.loads(REAL_DB_LIST)
+        listing[0]["checksum"] = "sha256:" + hashlib.sha256(archive).hexdigest()
+        name = listing[0]["path"]
+        files = {name: archive}
+        for feed_name in FEEDS:
+            files.update(feed(feed_name))
+        with tempfile.TemporaryDirectory() as tmp:
+            snap.take(Path(tmp) / "s", "grype", NOW.date(), NOW, env={}, runner=Grype(list_text=json.dumps(listing)),
+                      opener=Server(files), sleep=lambda _s: None, attempts=1, backoff=1)
+            env, record = snap.judged_database("grype", Path(tmp) / "w", Path(tmp) / "s", NOW, {},
+                                               Grype(status_text=REAL_DB_STATUS))
+            self.assertEqual(record["status"]["built"], record["snapshot"]["built"])
+
+
 class Judge(unittest.TestCase):
     def test_the_gate_imports_exactly_the_snapshot_and_freezes_grype(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -222,9 +275,30 @@ class Gate(unittest.TestCase):
             self.assertEqual(directory, Path(tmp) / "s" / "nvd")
             self.assertEqual(nvd["source"], "snapshot")
             self.assertEqual(sorted(nvd["feeds"]), sorted(FEEDS))
-            self.assertEqual(gate.judging_day(args, {**manifest, "today": "2026-12-04"}), date(2026, 12, 4))
+            self.assertEqual(gate.judging_day(args, manifest, today=date(2026, 12, 5)), date(2026, 12, 5))
             args.today = "2026-12-06"
             self.assertEqual(gate.judging_day(args, manifest), date(2026, 12, 6))
+
+    def test_a_waiver_that_expires_after_the_snapshot_is_not_honoured_on_a_re_attempt(self):
+        # The snapshot fixes the scanner data, not the calendar: a re-attempt
+        # three days later judges waiver expiry on its own day.
+        args = gate.argparse.Namespace(today=None)
+        snapshot = {"today": "2026-12-05"}
+        day = gate.judging_day(args, snapshot, today=date(2026, 12, 8))
+        self.assertEqual(day, date(2026, 12, 8))
+        waiver = {"reason": "x" * 40, "reviewed-by": "release-review", "reviewed": "2026-11-10",
+                  "expires": "2026-12-06"}
+        self.assertEqual(gate.review_errors(waiver, "w", date(2026, 12, 5)), [])
+        self.assertEqual(gate.review_errors(waiver, "w", day), ["w: expired on 2026-12-06"])
+        # A clock behind the snapshot never judges an earlier day than it.
+        self.assertEqual(gate.judging_day(args, snapshot, today=date(2026, 12, 4)), date(2026, 12, 5))
+
+    def test_a_release_without_a_snapshot_is_refused(self):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "image_cve_gate.py"), "run",
+                                 "--rootfs", "/nonexistent", "--out", "/nonexistent/out", "--require-snapshot"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--require-snapshot: no --snapshot given", result.stderr)
 
     def test_snapshot_and_offline_feeds_together_are_refused(self):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "image_cve_gate.py"), "run",
