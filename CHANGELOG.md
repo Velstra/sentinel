@@ -75,6 +75,15 @@ See the [1.0.3 release notes](docs/src/release-notes-1.0.3.md) for what to do be
   replies, fixed in 8.23.0). A development dependency of jsdom that only the
   console's unit tests load; the image and the shipped console assets never
   contained it, and the assets are byte-identical.
+- **Secret prompts turn echo off before they are shown, not after** (1.0.0
+  to 1.0.4). The installer's password and disk-passphrase prompts, `sentinel
+  install --encrypt` and the HA pair-token prompt printed the prompt first and
+  only then turned off terminal echo, so an answer that arrived in between
+  (typed ahead, pasted, or sent by a script the moment the prompt appeared)
+  was echoed in clear onto the console and its scrollback. Echo now goes off
+  first, as getpass(3) does it, and the terminal is restored on every path out,
+  including a failed prompt or read. If echo cannot be turned off on a
+  terminal, the prompt now refuses instead of reading the secret in clear.
 
 ### Tested
 
