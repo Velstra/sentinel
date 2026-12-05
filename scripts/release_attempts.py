@@ -5,8 +5,10 @@ that failed. Every job that passed is carried over unchanged into each later
 attempt: the plan, the build, every passing regression and every release job
 (sign, package, seal, publish) that passed before. A job that failed may run
 again in the next attempt, the plan excepted; a release job that only ran
-because an earlier one failed runs for the first time. Every run of a
-protected job needs an approval of its own. Anything else fails closed.
+because an earlier one failed runs for the first time. A job that was
+skipped and is only skipped again (GitHub lists it anew) keeps its state.
+Every run of a protected job needs an approval of its own. Anything else
+fails closed.
 """
 import json
 import os
@@ -110,6 +112,11 @@ def ran(job):
     return bool(job.get("runner_id") or job.get("runner_name"))
 
 
+def skipped_again(job):
+    """A finished entry that never got a runner and was skipped."""
+    return job.get("status") == "completed" and job.get("conclusion") == "skipped" and not ran(job)
+
+
 def moved_on(jobs, latest):
     """GitHub has gone past the regressions in this attempt: a downstream job
     it created anew (not one carried over, per `latest`, the jobs' states
@@ -189,6 +196,13 @@ def judge(name, before, listed, number, waiting, timed_out):
         return (fresh, phantoms, True) if fresh else None
     if before["conclusion"] == "skipped" and name in DOWNSTREAM:
         return (fresh, phantoms, False) if fresh else None
+    if before["conclusion"] == "skipped" and fresh and not kept and not phantoms and all(map(skipped_again, fresh)):
+        # "Re-run failed jobs" lists a conditionally skipped job anew, and its
+        # condition skips it again (cache-build of run 47507907153: a new
+        # started_at, so not carried over, but no runner). Nothing ran: the
+        # same skip, not a re-run, so it keeps its state. A skipped job that
+        # now got a runner is refused below.
+        return None
     raise ValueError(f"{name} was {before['conclusion']} in attempt {before['attempt']}; "
                      "only a failed job may run again; start a new run")
 

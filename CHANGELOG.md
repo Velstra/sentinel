@@ -37,6 +37,16 @@
 - `ssh-persistence` is no longer one of the timing-sensitive checks that run
   on GitHub-hosted runners (now 22). Its failures on the self-hosted runners
   were the ordering cycle above, not a timing bound.
+- **"Re-run failed jobs" can reach signing again.** In the re-run of a
+  failed regression, GitHub listed the skipped `cache-build` anew and skipped
+  it again (1.0.4, run 47507907153). The re-run policy
+  (`scripts/release_attempts.py`) took that for a skipped job running again
+  and refused the attempt at `sign` ("cache-build was skipped in attempt 1;
+  only a failed job may run again"), so the documented re-run path could not
+  finish a release; it took a new run.
+  A job that was skipped and is only skipped again, with no runner, now keeps
+  its state. A skipped job that actually runs in a later attempt is still
+  refused, unless it is a release job running for the first time.
 
 ### Changed
 
