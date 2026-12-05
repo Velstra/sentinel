@@ -2257,12 +2257,14 @@
           cp ${./scripts/image_cve_gate.py} scripts/image_cve_gate.py
           cp ${./scripts/patch_credit.py} scripts/patch_credit.py
           cp ${./scripts/nvd_feeds.py} scripts/nvd_feeds.py
+          cp ${./scripts/scanner_snapshot.py} scripts/scanner_snapshot.py
           cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
           cp ${./scripts/nix_cpe_map.json} scripts/nix_cpe_map.json
           cp ${./scripts/cve-waivers.json} scripts/cve-waivers.json
           cp ${./tests/test_image_cve_gate.py} tests/test_image_cve_gate.py
           cp ${./tests/test_image_closure.py} tests/test_image_closure.py
-          python3 -B -m unittest discover -s tests -p 'test_image_c*.py' -v
+          cp ${./tests/test_image_scanner_snapshot.py} tests/test_image_scanner_snapshot.py
+          python3 -B -m unittest discover -s tests -p 'test_image_*.py' -v
           cp ${./scripts/backport_initrd.py} scripts/backport_initrd.py
           cp ${./tests/test_backport_initrd.py} tests/test_backport_initrd.py
           python3 -B -m unittest discover -s tests -p 'test_backport_initrd.py' -v

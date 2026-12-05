@@ -37,6 +37,16 @@
 - `ssh-persistence` is no longer one of the timing-sensitive checks that run
   on GitHub-hosted runners (now 22). Its failures on the self-hosted runners
   were the ordering cycle above, not a timing bound.
+- **The image CVE gate judges a release run against the scanner data of its
+  start.** The plan job snapshots grype's current database (the archive the
+  listing names, checked against its SHA-256) and the NVD feeds
+  (`scripts/scanner_snapshot.py`). Every build attempt imports exactly that
+  database, fetched by artifact ID and digest, instead of running `grype db
+  update` hours into the run, so a database published while the image builds
+  no longer adds untriaged findings midway. grype's auto-update is off
+  throughout the gate, with or without a snapshot, and `verdict.json` records
+  the judged database under `grype-db`. A snapshot older than grype's 120-hour
+  limit is refused, and the run has to start over.
 
 ### Changed
 
