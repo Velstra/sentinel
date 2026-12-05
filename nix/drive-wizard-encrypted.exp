@@ -22,6 +22,30 @@ proc answer {what reply} {
     }
 }
 
+# A secret is typed only into a terminal that has stopped echoing. The
+# installer turns echo off BEFORE it shows a secret prompt (getpass order), so
+# once the prompt is visible here the pty must already be quiet: check that on
+# the pty itself, then answer at once. Nothing here waits for the installer to
+# catch up, so a correct installer passes every time and a wrong order is never
+# papered over by a pause. (Whether a prompt-first installer is caught here is
+# still a race; the deterministic proof is the pty unit test in
+# src/secret_prompt.rs.)
+proc answer_secret {what reply} {
+    global spawn_out
+    expect {
+        $what {
+            set modes [exec stty -a < $spawn_out(slave,name)]
+            if {![regexp {(^|\s)-echo(\s|$)} $modes]} {
+                puts "\nECHOING — the terminal still echoes at: $what"
+                exit 6
+            }
+            send -- "$reply\r"
+        }
+        timeout { puts "\nSTALLED — no prompt matching: $what"; exit 3 }
+        eof     { puts "\nEXITED — while waiting for: $what"; exit 4 }
+    }
+}
+
 spawn sentinel install --text
 
 # Where to install.
@@ -36,13 +60,13 @@ answer "Timezone"                "Europe/Berlin"
 
 # Disk encryption: take it, and enter the passphrase twice.
 answer "Encrypt the data partition"                 "y"
-answer "Passphrase for the encrypted data partition" "$env(PASSPHRASE)"
-answer "Repeat the passphrase"                        "$env(PASSPHRASE)"
+answer_secret "Passphrase for the encrypted data partition" "$env(PASSPHRASE)"
+answer_secret "Repeat the passphrase"                        "$env(PASSPHRASE)"
 
 # Identity and the first account.
 answer "Hostname"        "fw-crypt"
 answer "Username"        "operator"
-answer "Password:"       "correcthorsebattery"
+answer_secret "Password:"       "correcthorsebattery"
 answer "SSH public key"  ""
 
 # The network step is optional; decline it here — this run is about the crypto
