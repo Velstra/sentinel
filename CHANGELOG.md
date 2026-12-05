@@ -87,6 +87,13 @@ See the [1.0.3 release notes](docs/src/release-notes-1.0.3.md) for what to do be
 
 ### Tested
 
+- The installer checks that type a password or passphrase
+  (`checks.install-wizard-ssh-key`, `checks.wizard` and
+  `checks.wizard-encrypted`) now also assert that the terminal has stopped
+  echoing by the time the secret prompt is visible, and still answer at once.
+  A pty unit test answers the instant the prompt is flushed and fails on the
+  old order.
+
 - **`checks.ssh-persistence` no longer fails about every second run.** Its
   delayed data mount waited for a test service ordered after `basic.target`,
   while `sentinel-apply-recovery.path` (since 1.0.1) requires that mount
