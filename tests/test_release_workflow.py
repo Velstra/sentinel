@@ -362,6 +362,28 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     self.assertLess(block.index("ci_cache.py use"), block.index(first_use))
                     self.assertNotIn("actions/cache/save@", block)
 
+    def test_the_image_cve_gate_judges_against_the_snapshot_of_the_run_start(self):
+        # A grype database published while the image builds must not change the
+        # verdict. The plan (attempt 1 only) snapshots the scanner data, and every
+        # build attempt judges against exactly that, fetched by ID and digest.
+        text = WORKFLOW.read_text()
+        self.assertNotIn("grype db update", text)
+        plan = self.jobs["plan"]
+        self.assertIn("scanner_snapshot: ${{ steps.snapshot.outputs.artifact-id }}", plan)
+        self.assertIn("scanner_snapshot_digest: ${{ steps.snapshot.outputs.artifact-digest }}", plan)
+        plan_steps = steps(plan)
+        take = next(step for step in plan_steps if "scanner_snapshot.py take" in step)
+        self.assertIn('test "$GITHUB_RUN_ATTEMPT" = 1', take)
+        upload = next(step for step in plan_steps if step_id(step) == "snapshot")
+        self.assertIn("uses: actions/upload-artifact@", upload)
+        self.assertLess(plan_steps.index(take), plan_steps.index(upload))
+        gate = next(step for step in steps(self.jobs["build"]) if "image_cve_gate.py run" in step)
+        self.assertIn("SNAPSHOT: ${{ needs.plan.outputs.scanner_snapshot }}", gate)
+        self.assertIn("SNAPSHOT_DIGEST: ${{ needs.plan.outputs.scanner_snapshot_digest }}", gate)
+        self.assertIn('release_transfer.py --id "$SNAPSHOT" --digest "$SNAPSHOT_DIGEST"', gate)
+        self.assertIn('--snapshot "$RUNNER_TEMP/scanner-snapshot"', gate)
+        self.assertLess(gate.index("release_transfer.py"), gate.index("image_cve_gate.py run"))
+
     def test_new_actions_are_pinned_by_full_commit(self):
         for name in WORKFLOWS:
             for action in re.findall(r"uses: (actions/cache/[a-z]+@\S+)", (ROOT / ".github/workflows" / name).read_text()):
