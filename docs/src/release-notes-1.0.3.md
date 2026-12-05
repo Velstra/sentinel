@@ -1,5 +1,9 @@
 # Sentinel 1.0.3 release notes
 
+> **1.0.3 was not released.** Its release run stopped at the image CVE gate
+> after the vulnerability database gained new entries; every change below ships
+> in [1.0.4](release-notes-1.0.4.md).
+
 Sentinel 1.0.3 is a security maintenance release of 1.0. It leaves out kernel
 modules the appliance never uses that carry open CVEs, moves glibc to the
 2.42 branch head, and removes GNU tar and GNU patch from the image. It also
