@@ -1,6 +1,30 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- **nsncd is built with the `time` crate 0.3.47** (was 0.3.36, through
+  slog-term): CVE-2026-25727, stack exhaustion when parsing RFC 2822 dates,
+  fixed in 0.3.47. nsncd answers the appliance's NSS lookups in place of
+  glibc's nscd; upstream nsncd (1.6.0 included) and nixos-26.05 still lock
+  0.3.36. The fix is a Cargo.lock change only, and nsncd stays at 1.5.3.
+- **expat CVE-2026-137992 has a reviewed waiver** (High, quadratic CPU time
+  from repeated ATTLIST declarations; no released fix, 2.11.0 is still
+  affected). No program on the appliance parses XML from the network: expat's
+  users there read only root-owned configuration. The waiver expires
+  2027-03-05; the first expat release with the fix replaces it.
+- The release CVE gate's kernel baseline is the per-CVE CNA triage of 6.18.66
+  again, redone with the corrected triage tool and checked against the built
+  kernel: of the 100 High/Critical kernel matches, 50 are fixed on 6.18.y,
+  23 are in code the kernel does not build, 9 affect 6.18 with no 6.18.y fix
+  yet and 18 have no kernel.org CNA record. The stale CVE-2026-1584 waiver
+  (gnutls) is removed.
+
 ## [1.0.3]
+
+**Not released; its changes ship in 1.0.4.** The 1.0.3 release run stopped
+at its image CVE gate, and the tag was never published.
 
 See the [1.0.3 release notes](docs/src/release-notes-1.0.3.md) for what to do before upgrading.
 
