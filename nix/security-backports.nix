@@ -256,6 +256,26 @@ let
       patches = [ (lib.head old.patches) ];
     });
 
+  # nsncd (the NSS lookup daemon the image runs instead of glibc's nscd) links
+  # the `time` crate 0.3.36 through slog-term: CVE-2026-25727 (stack
+  # exhaustion in RFC 2822 parsing), fixed in 0.3.47. Upstream v1.6.0 and
+  # nixos-26.05 still lock 0.3.36. The patch is the Cargo.lock change of
+  # `cargo update -p time --precise 0.3.47` (which also moves time-core,
+  # time-macros, deranged, num-conv and serde); no source file changes, and
+  # the version stays, so the store name keeps its length. overrideAttrs does
+  # not recompute the vendored crates from a new cargoHash, so cargoDeps is
+  # rebuilt here from the same patch.
+  nsncd = assert pkgs.nsncd.version == "1.5.3";
+    let patch = ./security-patches/nsncd-time-CVE-2026-25727.patch; in
+    pkgs.nsncd.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ patch ];
+      cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+        inherit (old) src pname version;
+        patches = [ patch ];
+        hash = "sha256-si6MSF5ZRRyT0A0R4kB7YWqAfO8aE7H2ymF2Ziz8qqc=";
+      };
+    });
+
   # IMG-02: the PAM side of imported password hashes. The management API
   # verifies $1$/$5$/$6$ with the pinned helper, but sshd, login and sudo go
   # through pam_unix and the system libcrypt, which nixpkgs builds with the
@@ -283,7 +303,7 @@ in
     description = ''
       Rewrite the system closure to the backported libcap, Net-SNMP,
       Suricata, lego, dnsproxy, SQLite, Linux-PAM, libxcrypt, iproute2,
-      cyrus-sasl, GLib, sudo, glibc, gzip, krb5 and hostapd builds.
+      cyrus-sasl, GLib, sudo, glibc, gzip, krb5, hostapd and nsncd builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -307,10 +327,11 @@ in
       ++ replace config.i18n.glibcLocales glibcLocales
       ++ replace pkgs.gzip gzip
       ++ replace pkgs.krb5 krb5
-      ++ replace pkgs.hostapd hostapd;
+      ++ replace pkgs.hostapd hostapd
+      ++ replace pkgs.nsncd nsncd;
     system.build.securityBackports = {
       inherit libcap net-snmp libxcrypt suricata lego dnsproxy sqlite linux-pam iproute2 cyrus_sasl
-        glib sudo glibc getent glibcLocales gzip krb5 hostapd;
+        glib sudo glibc getent glibcLocales gzip krb5 hostapd nsncd;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;
