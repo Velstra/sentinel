@@ -20,7 +20,7 @@ import argparse
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -36,6 +36,7 @@ from patch_credit import (PATCHED_SCHEMA, credit_wrappers, patched_cves,  # noqa
                           store_path_of, symlink_targets)
 from nvd_feeds import (DEFAULT_NVD_FEEDS, feed_dates, fetch_nvd_feeds, local_feeds,  # noqa: E402,F401
                        nvd_feed_names, serve_directory)
+import scanner_snapshot  # noqa: E402
 
 TABLE_SCHEMA = "velstra-nix-cpe-map/1"
 WAIVER_SCHEMA = "velstra-cve-waivers/1"
@@ -648,8 +649,13 @@ def run_vulnix(vulnix, toplevel, mirror, cache_dir, runner=subprocess.run):
     return found
 
 
-def nvd_source(args, work):
-    """Verified NVD feeds for vulnix: fetched now, or an offline copy."""
+def nvd_source(args, work, snapshot=None):
+    """Verified NVD feeds for vulnix: the run's snapshot, an offline copy, or fetched now."""
+    if snapshot is not None:
+        directory, names = Path(args.snapshot) / scanner_snapshot.NVD_DIR, snapshot["nvd"]["feeds"]
+        local_feeds(directory, names)
+        return directory, {"source": "snapshot", "fetched-from": snapshot["nvd"]["source"],
+                           "feeds": feed_dates(directory, names)}
     names = nvd_feed_names(date.today())
     if args.nvd_feeds:
         directory = Path(args.nvd_feeds)
@@ -660,15 +666,25 @@ def nvd_source(args, work):
     return directory, {"source": args.nvd_url, "feeds": feed_dates(directory, names)}
 
 
+def judging_day(args, snapshot):
+    """--today, else the date the run's snapshot was taken, else today."""
+    if args.today:
+        return date.fromisoformat(args.today)
+    return date.fromisoformat(snapshot["today"]) if snapshot else date.today()
+
+
 def run(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     table = load_table(args.table)
     with tempfile.TemporaryDirectory(prefix="sentinel-cve-gate-", dir=args.work_dir) as temporary:
         work = Path(temporary)
-        # The feeds first: without them there is no verdict, so do not
-        # extract an image for nothing.
-        feeds, nvd = nvd_source(args, work)
+        now = datetime.now(timezone.utc)
+        snapshot = scanner_snapshot.load(args.snapshot, now) if args.snapshot else None
+        # The feeds and the database first: without them there is no
+        # verdict, so do not extract an image for nothing.
+        feeds, nvd = nvd_source(args, work, snapshot)
+        grype_env, database = scanner_snapshot.judged_database(args.grype, work, args.snapshot, now, dict(os.environ))
         root = extract_store(Path(args.image), work, args.sfdisk, args.fsck_erofs) if args.image else Path(args.rootfs)
         shipped = sorted(f"/nix/store/{p.name}" for p in (root / "nix" / "store").iterdir()
                          if not p.name.startswith("."))
@@ -687,16 +703,17 @@ def run(args):
         corrected, report = rewrite(raw, table)
         (out / "syft-corrected.json").write_text(json.dumps(corrected))
         (out / "rewrite-report.json").write_text(json.dumps(report, indent=1))
-        grype_env = {**os.environ, "GRYPE_CHECK_FOR_APP_UPDATE": "false"}
         for name, sbom in (("grype.json", "syft-corrected.json"), ("grype-raw.json", "syft-raw.json")):
             tool([args.grype, f"sbom:{out / sbom}", "-o", "json", "--file", str(out / name)], env=grype_env)
+        scanner_snapshot.confirm_unchanged(args.grype, grype_env, database)
         with serve_directory(feeds) as mirror:
             vulnix = run_vulnix(args.vulnix, toplevel, mirror, work / "vulnix-cache")
     (out / "vulnix.json").write_text(json.dumps(vulnix))
     verdict = evaluate(json.loads((out / "grype.json").read_text()), vulnix,
                        json.loads(Path(args.waivers).read_text()), patched, corrected, shipped, table,
-                       date.fromisoformat(args.today) if args.today else date.today(), args.severity,
+                       judging_day(args, snapshot), args.severity,
                        grype_raw=json.loads((out / "grype-raw.json").read_text()))
+    verdict["grype-db"] = database
     verdict["rewrite"] = {"rewritten": report["rewritten"], "unmapped": len(report["unmapped"])}
     verdict["nvd"] = nvd
     return verdict
@@ -760,6 +777,8 @@ def main(argv=None):
     p.add_argument("--work-dir")
     p.add_argument("--nvd-url", default=DEFAULT_NVD_FEEDS, help="where to fetch the NVD 2.0 feeds for vulnix")
     p.add_argument("--nvd-feeds", help="use these verified feed files instead of fetching (offline)")
+    p.add_argument("--snapshot", help="judge against this scanner_snapshot.py directory: its grype database, "
+                   "NVD feeds and date (default: the installed database, feeds fetched now, today)")
     p.add_argument("--nvd-attempts", type=int, default=5)
     p.add_argument("--nvd-backoff", type=int, default=30, help="seconds before the 2nd attempt; doubles")
     for name, default in (("syft", "syft"), ("grype", "grype"), ("vulnix", "vulnix"), ("nix", "nix"),
@@ -789,6 +808,8 @@ def main(argv=None):
                                date.fromisoformat(args.today) if args.today else date.today(), args.severity,
                                grype_raw=read_json(args.grype_raw) if args.grype_raw else None)
             return finish(verdict, args.output)
+        if args.snapshot and args.nvd_feeds:
+            raise ValueError("--snapshot carries its own NVD feeds; drop --nvd-feeds")
         out = Path(args.out)
         verdict = run(args)
         return finish(verdict, args.output or out / "verdict.json")

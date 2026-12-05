@@ -48,6 +48,8 @@ jobs:
       regression_runner: ${{ steps.plan.outputs.regression_runner }}
       regression_matrix: ${{ steps.plan.outputs.regression_matrix }}
       regression_max_parallel: ${{ steps.plan.outputs.regression_max_parallel }}
+      scanner_snapshot: ${{ steps.snapshot.outputs.artifact-id }}
+      scanner_snapshot_digest: ${{ steps.snapshot.outputs.artifact-digest }}
     steps:
       # Retried once after a pause: github.com unreachable for minutes
       # (the action's own three attempts) used to end the whole run.
@@ -98,6 +100,24 @@ jobs:
           python3 scripts/check_release_environment.py community-signing
           python3 scripts/check_release_environment.py community-attestation
           python3 scripts/check_release_environment.py community-publish
+      # The image CVE gate judges against the scanner data of the run's start
+      # (scripts/scanner_snapshot.py), on every attempt: a database published
+      # while the image builds cannot fail the run midway. The plan runs only
+      # in attempt 1, so the snapshot exists once per run.
+      - name: Snapshot the grype database and NVD feeds for the image CVE gate
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          grype=$(nix build --inputs-from . --no-link --print-out-paths nixpkgs#grype)
+          python3 scripts/scanner_snapshot.py take --grype "$grype/bin/grype" --out "$RUNNER_TEMP/scanner-snapshot"
+      - id: snapshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scanner-snapshot-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scanner-snapshot
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   cache:
     # What cache.nixos.org does not carry (the appliance kernel above all,
@@ -378,17 +398,23 @@ jobs:
       # The image, not the source tree: corrected Nix CPEs, the kernel
       # cataloger and vulnix as a second source. A failure stops signing.
       - name: Image CVE gate and build-toolchain closure check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNAPSHOT: ${{ needs.plan.outputs.scanner_snapshot }}
+          SNAPSHOT_DIGEST: ${{ needs.plan.outputs.scanner_snapshot_digest }}
         run: |
           set -euo pipefail
           python3 -B -m unittest discover -s tests -p 'test_image_*.py' -v
+          python3 scripts/release_transfer.py --id "$SNAPSHOT" --digest "$SNAPSHOT_DIGEST" \
+            --output "$RUNNER_TEMP/scanner-snapshot"
           tools=$(nix build --inputs-from . --no-link --print-out-paths \
             nixpkgs#syft nixpkgs#grype nixpkgs#vulnix nixpkgs#erofs-utils.out nixpkgs#zstd nixpkgs#util-linux.bin)
           for tool in $tools; do if [ -d "$tool/bin" ]; then PATH="$tool/bin:$PATH"; fi; done
           syft version && grype version && vulnix --version
-          grype db update
           zstd -d "$RUNNER_TEMP/factory/factory.raw.zst" -o "$RUNNER_TEMP/cve-scan.raw"
           status=0
           python3 scripts/image_cve_gate.py run --image "$RUNNER_TEMP/cve-scan.raw" \
+            --snapshot "$RUNNER_TEMP/scanner-snapshot" \
             --out "$RUNNER_TEMP/cve-scan" --fsck-erofs "$(command -v fsck.erofs)" || status=$?
           rm -f "$RUNNER_TEMP/cve-scan.raw"
           python3 scripts/check_image_closure.py \
