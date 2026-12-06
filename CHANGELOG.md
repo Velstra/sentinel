@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Release pipeline
+
+- **"Re-run failed jobs" can reach signing again.** In the re-run of a
+  failed regression, GitHub listed the skipped `cache-build` anew and skipped
+  it again (1.0.4, run 47507907153). The re-run policy
+  (`scripts/release_attempts.py`) took that for a skipped job running again
+  and refused the attempt at `sign` ("cache-build was skipped in attempt 1;
+  only a failed job may run again"), so the documented re-run path could not
+  finish a release; it took a new run.
+  A job that was skipped and is only skipped again, with no runner, now keeps
+  its state. A skipped job that actually runs in a later attempt is still
+  refused, unless it is a release job running for the first time.
+
 ## [1.0.4]
 
 See the [1.0.4 release notes](docs/src/release-notes-1.0.4.md) for what to do before upgrading.
