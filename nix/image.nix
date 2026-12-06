@@ -7,7 +7,23 @@
 # Product readiness gates blessing here, not in the product-neutral factory.
 { config, lib, ... }:
 {
-  imports = [ ./appliance-image.nix ./boot-health.nix ];
+  imports = [
+    ./appliance-image.nix
+    ./boot-health.nix
+    # GNU tar and GNU patch reach the image only through NixOS' core package
+    # set (/run/current-system/sw): no service, script or Sentinel code runs
+    # either (they call programs by store path or wrapper variable), and
+    # nothing is unpacked or patched on the box. Both shipped unfixed CVEs
+    # (tar: CVE-2026-5704, -18508, -18477; patch: CVE-2026-56288, -56289), so
+    # the image leaves them out. The filter applies to the module's final
+    # list, so the rest of the core set, and whatever a nixpkgs bump adds to
+    # it, stays.
+    {
+      options.environment.corePackages = lib.mkOption {
+        apply = lib.filter (pkg: !lib.elem (lib.getName pkg) [ "gnutar" "patch" ]);
+      };
+    }
+  ];
 
   # Runtime upgrades replace immutable images. No package manager, rebuild
   # closure or workstation convenience packages belong on the appliance.

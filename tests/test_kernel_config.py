@@ -60,10 +60,16 @@ class Manifest(unittest.TestCase):
         policy = check.load_policy(json.loads(POLICY.read_text()))
         absent = {entry["option"] for entry in policy["absent"]}
         self.assertEqual(absent, {"NFSD", "SMB_SERVER", "CIFS", "F2FS_FS", "BT", "KVM", "I3C",
-                                  "INFINIBAND", "DRM_XE"})
+                                  "INFINIBAND", "DRM_XE",
+                                  # 1.0.3
+                                  "IP_SCTP", "MPLS_ROUTING", "AFS_FS",
+                                  "OCFS2_FS", "JFS_FS", "DRM_AMDGPU", "DRM_ACCEL_AMDXDNA", "CXL_BUS",
+                                  "ZL3073X", "PMBUS", "PERF_EVENTS_INTEL_UNCORE", "FBNIC", "USB_F_FS",
+                                  "ACPI_APEI_EINJ", "SND_SOC_SDCA"})
         present = {entry["option"] for entry in policy["present"]}
         self.assertTrue({"9P_FS", "NET_9P_VIRTIO", "NF_TABLES", "CFG80211", "MT76_CORE",
-                         "BLK_DEV_MD", "KVM_GUEST", "BPF_SYSCALL"} <= present)
+                         "BLK_DEV_MD", "KVM_GUEST", "BPF_SYSCALL", "EXT4_FS", "EROFS_FS",
+                         "NF_CT_PROTO_SCTP", "DRM_SIMPLEDRM"} <= present)
 
 
 class Main(unittest.TestCase):
