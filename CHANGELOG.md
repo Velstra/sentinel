@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.5]
+
+See the [1.0.5 release notes](docs/src/release-notes-1.0.5.md) for what to do before upgrading.
 
 ### Release pipeline
 
@@ -17,7 +19,9 @@
 
 ## [1.0.4]
 
-See the [1.0.4 release notes](docs/src/release-notes-1.0.4.md) for what to do before upgrading.
+**Not released; its changes ship in 1.0.5.** Each 1.0.4 release run stopped
+at a different timing-sensitive regression check, the re-run path was refused
+before signing, and the tag was never published.
 
 ### Security
 
