@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.5]
+
+See the [1.0.5 release notes](docs/src/release-notes-1.0.5.md) for what to do before upgrading.
 
 ### Release pipeline
 
