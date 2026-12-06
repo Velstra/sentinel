@@ -1,6 +1,6 @@
 {
   "schema": "velstra-kernel-config/1",
-  "note": "Checked against the shipped image kernel's generated .config by checks.image-security-floor. 'absent' options were dropped in nix/kernel.nix because no Sentinel feature or check uses them and their code carried open High/Critical CVEs in the 1.0.0 triage; 'present' options must stay, so trimming cannot take away what the appliance or its checks need.",
+  "note": "Checked against the shipped image kernel's generated .config by checks.image-security-floor. 'absent' options were dropped in nix/kernel.nix because no Sentinel feature or check uses them and their code carried open CVEs (High/Critical in the 1.0.0 triage, any severity in the 1.0.2 one); 'present' options must stay, so trimming cannot take away what the appliance or its checks need.",
   "absent": [
     {"option": "NFSD", "reason": "Sentinel serves no NFS (CVE-2026-89675)"},
     {"option": "SMB_SERVER", "reason": "no in-kernel SMB server, ksmbd (CVE-2026-98115)"},
@@ -10,7 +10,22 @@
     {"option": "KVM", "reason": "the appliance hosts no virtual machines (CVE-2026-98471)"},
     {"option": "I3C", "reason": "no I3C devices on a firewall (CVE-2026-72454)"},
     {"option": "INFINIBAND", "reason": "no RDMA; Ethernet drivers such as ice do not need it (CVE-2026-93154)"},
-    {"option": "DRM_XE", "reason": "the local console uses simpledrm/efifb (CVE-2026-98999)"}
+    {"option": "DRM_XE", "reason": "the local console uses simpledrm/efifb (CVE-2026-98999)"},
+    {"option": "IP_SCTP", "reason": "Sentinel forwards and masquerades SCTP but opens no SCTP socket (CVE-2026-74752)"},
+    {"option": "MPLS_ROUTING", "reason": "no MPLS forwarding; wren only shows labels (CVE-2026-43042)"},
+    {"option": "AFS_FS", "reason": "no AFS mounts (CVE-2026-72377; CVE-2026-64160 stays through 9p and netfs)"},
+    {"option": "OCFS2_FS", "reason": "no cluster filesystem (CVE-2026-90320, CVE-2026-90321)"},
+    {"option": "JFS_FS", "reason": "data is ext4, the store erofs (CVE-2023-3397)"},
+    {"option": "DRM_AMDGPU", "reason": "the local console uses simpledrm/efifb (CVE-2026-68103, CVE-2026-68447, CVE-2026-98926)"},
+    {"option": "DRM_ACCEL_AMDXDNA", "reason": "no NPU workloads (CVE-2026-74419, CVE-2026-98436, CVE-2026-80657)"},
+    {"option": "CXL_BUS", "reason": "no CXL memory devices are managed (CVE-2026-74272)"},
+    {"option": "ZL3073X", "reason": "no stand-alone Microchip DPLL chip (CVE-2026-63977)"},
+    {"option": "PMBUS", "reason": "no PMBus PSU/VRM telemetry (CVE-2026-72397)"},
+    {"option": "PERF_EVENTS_INTEL_UNCORE", "reason": "no uncore performance monitoring (CVE-2026-93181)"},
+    {"option": "FBNIC", "reason": "Meta's in-house NIC is not sold (CVE-2026-98617)"},
+    {"option": "USB_F_FS", "reason": "the appliance is never a USB device (CVE-2025-71074)"},
+    {"option": "ACPI_APEI_EINJ", "reason": "firmware error injection is a test facility (CVE-2016-3695)"},
+    {"option": "SND_SOC_SDCA", "reason": "no audio (CVE-2026-43095)"}
   ],
   "present": [
     {"option": "9P_FS", "reason": "nixosTest VMs boot this kernel and mount /nix/store over 9p"},
@@ -22,6 +37,10 @@
     {"option": "BLK_DEV_MD", "reason": "the installer offers software RAID"},
     {"option": "KVM_GUEST", "reason": "paravirtual guest support: the appliance runs as a VM"},
     {"option": "BPF_SYSCALL", "reason": "the eBPF datapath"},
-    {"option": "INTEL_IOMMU", "reason": "DMA protection"}
+    {"option": "INTEL_IOMMU", "reason": "DMA protection"},
+    {"option": "EXT4_FS", "reason": "the data partition"},
+    {"option": "EROFS_FS", "reason": "the verified store"},
+    {"option": "NF_CT_PROTO_SCTP", "reason": "tracks the SCTP that Sentinel forwards and masquerades without IP_SCTP"},
+    {"option": "DRM_SIMPLEDRM", "reason": "the local console without DRM_XE or DRM_AMDGPU"}
   ]
 }

@@ -1,6 +1,6 @@
 [package]
 name = "sentinel"
-version = "1.0.2"
+version = "1.0.5"
 edition = "2024"
 rust-version = "1.88"
 license = "AGPL-3.0-or-later"
