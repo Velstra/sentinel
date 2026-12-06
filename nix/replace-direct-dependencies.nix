@@ -15,7 +15,7 @@
 # so a bare-hash rule is exact. It runs after the upstream whole-base-name
 # rule, never instead of it: a hash-only rewrite of
 # "<hash>-glibc-2.42-103/lib/ld-linux-x86-64.so.2" would name a path that
-# does not exist (the replacement is glibc-2.42-113), and every program in
+# does not exist (the replacement is glibc-2.42-118), and every program in
 # the system failed to start in the VM checks until the order was this.
 #
 # Everything else is upstream's. The overlay marks the package set with
@@ -79,7 +79,7 @@ else
                 exit 1
             fi
             # The whole base name first: a version backport changes the name
-            # too (glibc-2.42-103 -> glibc-2.42-113), and a reference must
+            # too (glibc-2.42-103 -> glibc-2.42-118), and a reference must
             # name the path that exists. Then the bare hash, for whatever
             # occurrence the first rule did not reach.
             echo "s|$oldBasename|$newBasename|g" >> rewrite.sed
