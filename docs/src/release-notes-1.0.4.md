@@ -1,5 +1,9 @@
 # Sentinel 1.0.4 release notes
 
+> **1.0.4 was not released.** Each of its release runs stopped at a different
+> timing-sensitive regression check, and the re-run path was refused before
+> signing; every change below ships in [1.0.5](release-notes-1.0.5.md).
+
 Sentinel 1.0.4 is a security maintenance release of 1.0. It leaves out kernel
 modules the appliance never uses that carry open CVEs, moves glibc to the
 2.42 branch head, rebuilds nsncd with a fixed `time` crate, and removes GNU
