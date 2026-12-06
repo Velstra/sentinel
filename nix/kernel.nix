@@ -68,6 +68,57 @@ let
     INFINIBAND_IPOIB = unset;
     INFINIBAND_IPOIB_CM = unset;
     DRM_XE = no;
+    # Dropped for 1.0.3 after the 1.0.2 triage, by the same rule: modules whose
+    # code carried open kernel CVEs and that no feature, check, supported NIC or
+    # boot disk loads. Sentinel forwards and masquerades SCTP but opens no SCTP
+    # socket; wren shows MPLS labels but installs no MPLS route; the data
+    # partition is ext4 and the store erofs, so OCFS2, JFS and AFS go; the
+    # console uses simpledrm/efifb, as for DRM_XE. ext4, erofs, XFS, Btrfs,
+    # NVMe, VLAN, bonding, stmmac, the Wangxun NICs, mac80211 and the QLogic FC
+    # HBA driver stay although their code carries open CVEs too (XFS and Btrfs
+    # so an operator can still read a common Linux disk on the box).
+    IP_SCTP = no;
+    MPLS_ROUTING = no;
+    AFS_FS = no;
+    OCFS2_FS = no;
+    JFS_FS = no;
+    DRM_AMDGPU = no;
+    DRM_AMDGPU_SI = unset;
+    DRM_AMDGPU_CIK = unset;
+    DRM_AMDGPU_USERPTR = unset;
+    DRM_AMD_ACP = unset;
+    DRM_AMD_DC_FP = unset;
+    DRM_AMD_DC_SI = unset;
+    DRM_AMD_ISP = unset;
+    DRM_AMD_SECURE_DISPLAY = unset;
+    HSA_AMD = unset;
+    HSA_AMD_P2P = unset;
+    DRM_ACCEL_AMDXDNA = no; # AMD NPU
+    CXL_BUS = no; # CXL memory expanders
+    ZL3073X_I2C = no; # a stand-alone DPLL chip; the NICs' own DPLL support stays
+    ZL3073X_SPI = no;
+    PMBUS = no; # PSU/VRM telemetry over I2C
+    PERF_EVENTS_INTEL_UNCORE = no;
+    FBNIC = no; # Meta's in-house NIC, not sold
+    USB_FUNCTIONFS = no; # USB device (gadget) mode
+    ACPI_APEI_EINJ = no; # firmware error injection, a test facility
+    # Intel SoC/SoundWire audio, the only selector of SND_SOC_SDCA.
+    SND_SOC_INTEL_SST_TOPLEVEL = no;
+    SND_SOC_SOF_INTEL_TOPLEVEL = no;
+    SND_SOC_INTEL_SOUNDWIRE_SOF_MACH = unset;
+    SND_SOC_INTEL_USER_FRIENDLY_LONG_NAMES = unset;
+    SND_SOC_SOF_APOLLOLAKE = unset;
+    SND_SOC_SOF_CANNONLAKE = unset;
+    SND_SOC_SOF_COFFEELAKE = unset;
+    SND_SOC_SOF_COMETLAKE = unset;
+    SND_SOC_SOF_ELKHARTLAKE = unset;
+    SND_SOC_SOF_GEMINILAKE = unset;
+    SND_SOC_SOF_HDA_AUDIO_CODEC = unset;
+    SND_SOC_SOF_HDA_LINK = unset;
+    SND_SOC_SOF_ICELAKE = unset;
+    SND_SOC_SOF_JASPERLAKE = unset;
+    SND_SOC_SOF_MERRIFIELD = unset;
+    SND_SOC_SOF_TIGERLAKE = unset;
   };
   kernel = base.override {
     argsOverride.structuredExtraConfig = trimmed;

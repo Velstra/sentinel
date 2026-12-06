@@ -172,20 +172,27 @@ let
       patches = (old.patches or [ ]) ++ [ ./security-patches/sudo-CVE-2026-35535.patch ];
     });
 
-  # glibc: the pin is release/2.42/master at 2.42-103. The branch head 2.42-113
+  # glibc: the pin is release/2.42/master at 2.42-103. The branch head 2.42-118
   # adds the gettext LANGUAGE traversal (CVE-2026-84243), regcomp/regexec
-  # double free (CVE-2026-100290), wide scanf overflow (CVE-2026-115819) and
-  # ISO-2022-CN-EXT over-read (CVE-2026-121758) fixes. The patch is
-  # `git show --minimal --reverse glibc-2.42-103-ge39d4ded3f..glibc-2.42-113-g85a0a0562a
+  # double free (CVE-2026-100290), wide scanf overflow (CVE-2026-115819),
+  # ISO-2022-CN-EXT over-read (CVE-2026-121758, all four at -113), glob double
+  # free (CVE-2026-126765, cf16a6933ca5, -116) and IBM1390/IBM1399 encoder
+  # over-read (CVE-2026-124024, 47559c920d1f, -117) fixes; -118 is NEWS only.
+  # The patch is
+  # `git show --minimal --reverse glibc-2.42-103-ge39d4ded3f..glibc-2.42-118-g19de3237e7
   # -- . ':!ADVISORIES'`, nixpkgs' own recipe for its 2.42-master.patch.
+  # Not on the branch: GLIBC-SA-2026-0026 (CVE-2026-122054, BIG5-HKSCS hang)
+  # needs none, its fix c580e6466d6d is in 2.32; GLIBC-SA-2026-0029
+  # (CVE-2026-121757, CP949 //IGNORE over-read) is unfixed upstream (master
+  # as of 2026-12-02).
   # (`version` is passthru "2.42"; the store name carries the patch level.)
   # Replacing glibc needs the store-hash rewrite: see
   # nix/replace-direct-dependencies.nix.
   glibc = assert pkgs.glibc.name == "glibc-2.42-103";
     pkgs.glibc.overrideAttrs (old: {
-      version = "2.42-113";
+      version = "2.42-118";
       patches = old.patches ++ [
-        ./security-patches/glibc-2.42-113-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758.patch
+        ./security-patches/glibc-2.42-118-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758-CVE-2026-126765-CVE-2026-124024.patch
       ];
     });
 
@@ -195,7 +202,7 @@ let
   # glibc's getent, named getent-<libc name>) and the locale archive
   # (glibc-locales, built by glibc's recipe from its source). Both are
   # rebuilt from the backported glibc: the wrapper by nixpkgs' own unixtools
-  # recipe with glibc as libc, the archive with the same 2.42-113 patch (the
+  # recipe with glibc as libc, the archive with the same 2.42-118 patch (the
   # branch delta does not touch localedata, so the archive's content is the
   # same; its identity is not).
   unixtools = pkgs.callPackages "${pkgs.path}/pkgs/top-level/unixtools.nix" {
@@ -204,9 +211,9 @@ let
   getent = assert pkgs.getent.name == "getent-glibc-2.42-103"; unixtools.getent;
   glibcLocales = assert lib.hasSuffix "-2.42-103" config.i18n.glibcLocales.name;
     config.i18n.glibcLocales.overrideAttrs (old: {
-      version = "2.42-113";
+      version = "2.42-118";
       patches = old.patches ++ [
-        ./security-patches/glibc-2.42-113-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758.patch
+        ./security-patches/glibc-2.42-118-CVE-2026-84243-CVE-2026-100290-CVE-2026-115819-CVE-2026-121758-CVE-2026-126765-CVE-2026-124024.patch
       ];
     });
 
@@ -249,6 +256,26 @@ let
       patches = [ (lib.head old.patches) ];
     });
 
+  # nsncd (the NSS lookup daemon the image runs instead of glibc's nscd) links
+  # the `time` crate 0.3.36 through slog-term: CVE-2026-25727 (stack
+  # exhaustion in RFC 2822 parsing), fixed in 0.3.47. Upstream v1.6.0 and
+  # nixos-26.05 still lock 0.3.36. The patch is the Cargo.lock change of
+  # `cargo update -p time --precise 0.3.47` (which also moves time-core,
+  # time-macros, deranged, num-conv and serde); no source file changes, and
+  # the version stays, so the store name keeps its length. overrideAttrs does
+  # not recompute the vendored crates from a new cargoHash, so cargoDeps is
+  # rebuilt here from the same patch.
+  nsncd = assert pkgs.nsncd.version == "1.5.3";
+    let patch = ./security-patches/nsncd-time-CVE-2026-25727.patch; in
+    pkgs.nsncd.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ patch ];
+      cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+        inherit (old) src pname version;
+        patches = [ patch ];
+        hash = "sha256-si6MSF5ZRRyT0A0R4kB7YWqAfO8aE7H2ymF2Ziz8qqc=";
+      };
+    });
+
   # IMG-02: the PAM side of imported password hashes. The management API
   # verifies $1$/$5$/$6$ with the pinned helper, but sshd, login and sudo go
   # through pam_unix and the system libcrypt, which nixpkgs builds with the
@@ -276,7 +303,7 @@ in
     description = ''
       Rewrite the system closure to the backported libcap, Net-SNMP,
       Suricata, lego, dnsproxy, SQLite, Linux-PAM, libxcrypt, iproute2,
-      cyrus-sasl, GLib, sudo, glibc, gzip, krb5 and hostapd builds.
+      cyrus-sasl, GLib, sudo, glibc, gzip, krb5, hostapd and nsncd builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -300,10 +327,11 @@ in
       ++ replace config.i18n.glibcLocales glibcLocales
       ++ replace pkgs.gzip gzip
       ++ replace pkgs.krb5 krb5
-      ++ replace pkgs.hostapd hostapd;
+      ++ replace pkgs.hostapd hostapd
+      ++ replace pkgs.nsncd nsncd;
     system.build.securityBackports = {
       inherit libcap net-snmp libxcrypt suricata lego dnsproxy sqlite linux-pam iproute2 cyrus_sasl
-        glib sudo glibc getent glibcLocales gzip krb5 hostapd;
+        glib sudo glibc getent glibcLocales gzip krb5 hostapd nsncd;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;

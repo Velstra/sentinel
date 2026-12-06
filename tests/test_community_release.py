@@ -649,6 +649,11 @@ PACKAGE_FAILED = ROOT / "tests/fixtures/run-45868284650"
 # own test suite hung. GitHub calls that "cancelled"; only the job's
 # annotations say it was the time limit.
 PACKAGE_TIMED_OUT = ROOT / "tests/fixtures/run-45963560974"
+# Release run 47507907153 (1.0.4): install-wizard-ssh-key failed in attempt 1;
+# "Re-run failed jobs" ran it again (it passed) and listed the skipped
+# cache-build anew, skipped again; sign then refused the attempt. Reduced to
+# the fields the policy reads: no ids, URLs or runner ids.
+SKIPPED_AGAIN = ROOT / "tests/fixtures/run-47507907153"
 DOWNSTREAM = ("sign", "package", "seal", "publish")
 
 
@@ -831,6 +836,79 @@ class ReRunPolicyTests(unittest.TestCase):
             attempts.require_green(attempts.review([first + [job("cache-build", conclusion)]]))
         with self.assertRaisesRegex(ValueError, "cache-build"):
             attempts.require_green(attempts.review([first + [job("cache-build", "failure")]]))
+
+    def test_a_job_skipped_again_in_a_re_run_keeps_its_state(self):
+        # GitHub lists a skipped job anew in the re-run, and its condition
+        # skips it again: not a re-run, and not refused.
+        first = first_attempt() + [job("cache-build", "skipped")]
+        second = again(first, 2, [("regressions (rip)", "success"), ("cache-build", "skipped")])
+        history = attempts.review([first, second])
+        attempts.require_green(history)
+        self.assertEqual(sorted(history["reruns"]), ["regressions (rip)"])
+        self.assertEqual((history["latest"]["cache-build"]["attempt"], history["latest"]["cache-build"]["conclusion"]),
+                         (1, "skipped"))
+        self.assertEqual(history["runs"]["cache-build"], 0)
+        # And again in attempt 3, after the regression failed once more.
+        failing = again(first, 2, [("regressions (rip)", "failure"), ("cache-build", "skipped")])
+        third = again(failing, 3, [("regressions (rip)", "success"), ("cache-build", "skipped")])
+        history = attempts.review([first, failing, third])
+        attempts.require_green(history)
+        self.assertEqual(history["reruns"]["regressions (rip)"]["attempts"], [2, 3])
+        self.assertEqual(history["latest"]["cache-build"]["attempt"], 1)
+
+    def test_a_skipped_job_that_now_runs_is_still_refused(self):
+        first = first_attempt() + [job("cache-build", "skipped")]
+        rerun = ("regressions (rip)", "success")
+        ran = {
+            "passed": [rerun, ("cache-build", "success")],
+            "failed": [rerun, ("cache-build", "failure")],
+            "skipped and ran too": [rerun, ("cache-build", "skipped"), ("cache-build", "success")],
+        }
+        for reason, fresh in ran.items():
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, "cache-build was skipped"):
+                attempts.review([first, again(first, 2, fresh)])
+        changed = {
+            "got a runner": {"runner_id": 7, "runner_name": "GitHub Actions 7"},
+            "still running": {"status": "in_progress", "conclusion": None, "completed_at": None},
+        }
+        for reason, change in changed.items():
+            second = again(first, 2, [rerun, ("cache-build", "skipped")])
+            entry = named(second, "cache-build")
+            second = [j | change if j is entry else j for j in second]
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, "cache-build was skipped"):
+                attempts.review([first, second])
+        # A skipped regression is no different, and a skip never makes it green.
+        skipped = first_attempt(passed=("nat",)) + [job("regressions (commit)", "skipped")]
+        with self.assertRaisesRegex(ValueError, r"\(commit\) was skipped"):
+            attempts.review([skipped, again(skipped, 2, [rerun, ("regressions (commit)", "success")])])
+        again_skipped = attempts.review([skipped, again(skipped, 2, [rerun, ("regressions (commit)", "skipped")])])
+        with self.assertRaisesRegex(ValueError, "commit"):
+            attempts.require_green(again_skipped)
+        # A release job that was skipped still runs for the first time.
+        history = attempts.review([first, again(first, 2, [rerun, ("cache-build", "skipped"), ("sign", "success")])])
+        self.assertEqual(history["latest"]["sign"]["conclusion"], "success")
+
+    def test_the_real_re_run_of_run_47507907153_skips_cache_build_again(self):
+        first, second = (real_jobs(f"attempt-{n}.json", SKIPPED_AGAIN) for n in (1, 2))
+        before, after = named(first, "cache-build"), named(second, "cache-build")
+        self.assertEqual((before["conclusion"], after["conclusion"]), ("skipped", "skipped"))
+        self.assertFalse(attempts.carried_over(before, after), "GitHub listed it anew")
+        fresh = [j for j in second if not any(attempts.carried_over(b, j) for b in first)]
+        self.assertEqual(sorted((j["name"], j["conclusion"]) for j in fresh), [
+            ("cache-build", "skipped"), ("package", "skipped"), ("publish", "skipped"),
+            ("regressions (install-wizard-ssh-key)", "success"), ("seal", "skipped"), ("sign", "failure")])
+        history = attempts.review([first, second])
+        attempts.require_green(history)
+        self.assertEqual(sorted(history["reruns"]), ["regressions (install-wizard-ssh-key)"])
+        self.assertEqual(history["latest"]["cache-build"], {"attempt": 1, "conclusion": "skipped", "entries": [before]})
+        # As sign saw it: itself running, nothing after it created yet.
+        running = [j | {"status": "in_progress", "conclusion": None} if j["name"] == "sign" else j
+                   for j in second if j["name"] not in ("package", "seal", "publish")]
+        attempts.require_green(attempts.review([first, running]))
+        # Had cache-build actually run, the attempt is refused as before.
+        built = [j | {"conclusion": "success", "runner_name": "GitHub Actions"} if j is after else j for j in second]
+        with self.assertRaisesRegex(ValueError, "cache-build was skipped in attempt 1"):
+            attempts.review([first, built])
 
     def test_a_failed_build_may_be_built_again(self):
         first = first_attempt(failed=(), overrides={"build": {"conclusion": "failure"}})
