@@ -48,7 +48,7 @@ libc = "0.2"
 # WireGuard key handling (C1): derive a public key from a private key, generate
 # fresh keypairs, and base64-encode/decode the 32-byte Curve25519 keys.
 x25519-dalek = { version = "2", features = ["static_secrets"] }
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.2"
 ring = "0.17.14"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache", "underline-color"] }
