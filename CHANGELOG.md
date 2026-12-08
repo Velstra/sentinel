@@ -30,6 +30,11 @@
   `#cloud-boothook`, `#upstart-job`, `#part-handler`, `## template:`,
   `Content-Type:`) are ignored now. `sentinel config init` also names the
   right command, `sentinel apply`.
+- **`show bfd peers` shows the BFD sessions** (1.0.0 to 1.0.5). The routing
+  daemon has one BFD view, the session table, and refused `show bfd peers`, the
+  spelling other routers use, as an unknown command. `show bfd`, `show bfd
+  sessions` and `show bfd peers` now all show it, and completion offers both
+  words after `run show bfd`.
 
 ### Tested
 
