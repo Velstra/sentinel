@@ -1,5 +1,52 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- **Secret prompts turn echo off before they are shown, not after** (1.0.0
+  to 1.0.5). The installer's password and disk-passphrase prompts, `sentinel
+  install --encrypt` and the HA pair-token prompt printed the prompt first and
+  only then turned off terminal echo, so an answer that arrived in between
+  (typed ahead, pasted, or sent by a script the moment the prompt appeared)
+  was echoed in clear onto the console and its scrollback. Echo now goes off
+  first, as getpass(3) does it, and the terminal is restored on every path out,
+  including a failed prompt or read. If echo cannot be turned off on a
+  terminal, the prompt now refuses instead of reading the secret in clear.
+
+### Fixed
+
+- **A reconnect to a server still in TIME_WAIT no longer hangs** (1.0.0 to
+  1.0.5). A server that still holds a connection's address pair in TIME_WAIT
+  answers a new SYN on it with a bare ACK; the client answers that with a
+  reset, which clears the TIME_WAIT, and its next SYN connects. The data plane
+  dropped that ACK as invalid, so the connect hung until the TIME_WAIT expired
+  (60 s on Linux): seen after reboots, failovers and NAT port reuse. The ACK
+  now passes without changing the connection state, as netfilter does
+  (fabric PR #71).
+- **Installing onto a disk no longer stops the running medium's `/usr`
+  verity service** (1.0.0 to 1.0.5). The target receives the medium's own
+  partition identities; when the kernel re-read the target's partition table,
+  systemd took a briefly removed partition for the medium's and stopped
+  `systemd-veritysetup@usr.service`. The installer now locks the target disk
+  against udev's re-read and keeps those partitions open while it writes the
+  table, so they are never removed.
+
+### Tested
+
+- The installer checks that type a password or passphrase
+  (`checks.install-wizard-ssh-key`, `checks.wizard` and
+  `checks.wizard-encrypted`) now also assert that the terminal has stopped
+  echoing by the time the secret prompt is visible, and still answer at once.
+  A pty unit test answers the instant the prompt is flushed and fails on the
+  old order.
+
+- `checks.install-partuuid-collision` installs onto three blank disks and
+  re-installs onto them, and asserts that no partition carrying the medium's
+  identity is removed and that the verity service keeps running.
+  `checks.conntrack-reuse` reproduces the TIME_WAIT answer deterministically
+  and asserts it reaches the client.
+
 ## [1.0.5]
 
 See the [1.0.5 release notes](docs/src/release-notes-1.0.5.md) for what to do before upgrading.
@@ -75,24 +122,8 @@ See the [1.0.3 release notes](docs/src/release-notes-1.0.3.md) for what to do be
   replies, fixed in 8.23.0). A development dependency of jsdom that only the
   console's unit tests load; the image and the shipped console assets never
   contained it, and the assets are byte-identical.
-- **Secret prompts turn echo off before they are shown, not after** (1.0.0
-  to 1.0.4). The installer's password and disk-passphrase prompts, `sentinel
-  install --encrypt` and the HA pair-token prompt printed the prompt first and
-  only then turned off terminal echo, so an answer that arrived in between
-  (typed ahead, pasted, or sent by a script the moment the prompt appeared)
-  was echoed in clear onto the console and its scrollback. Echo now goes off
-  first, as getpass(3) does it, and the terminal is restored on every path out,
-  including a failed prompt or read. If echo cannot be turned off on a
-  terminal, the prompt now refuses instead of reading the secret in clear.
 
 ### Tested
-
-- The installer checks that type a password or passphrase
-  (`checks.install-wizard-ssh-key`, `checks.wizard` and
-  `checks.wizard-encrypted`) now also assert that the terminal has stopped
-  echoing by the time the secret prompt is visible, and still answer at once.
-  A pty unit test answers the instant the prompt is flushed and fails on the
-  old order.
 
 - **`checks.ssh-persistence` no longer fails about every second run.** Its
   delayed data mount waited for a test service ordered after `basic.target`,
