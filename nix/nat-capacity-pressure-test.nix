@@ -13,6 +13,11 @@ in pkgs.testers.runNixOSTest {
     client = {
       virtualisation = { vlans = [ 2 ]; memorySize = 768; };
       services.timesyncd.enable = false;
+      # The probe binds (source, 0) before connect, and bind(0) draws from one
+      # parity of the range: 14116 ports by default. Past that, every bind scans
+      # the exhausted half inside the probe's event loop (~0.8 s per 256-flow
+      # batch here, past the 2 s stage timeout on 4-vCPU runners). As nat-cps.
+      boot.kernel.sysctl."net.ipv4.ip_local_port_range" = "1024 65000";
       networking = {
         useNetworkd = true;
         useDHCP = false;
@@ -272,7 +277,17 @@ in pkgs.testers.runNixOSTest {
                                 pass
                         out[host] = row
                     return out
+                # Opening failures (new flows that never echoed) are otherwise only
+                # in $out, which a failed CI build discards.
+                opening = {}
+                for row in manifest["attempts"]:
+                    if row.get("initial_echo") is not True:
+                        failure = row.get("failure") or {}
+                        tag = str(failure.get("stage")) + "/" + str(failure.get("kind"))
+                        opening[tag] = opening.get(tag, 0) + 1
                 print("NAT-CAPACITY-DIAG " + json.dumps({"requested": count, "failure_kinds": kinds,
+                    "opening_failure_kinds": opening, "open_seconds": manifest.get("open_seconds"),
+                    "client_loop_max_lag_ms": manifest["event_loop"]["max_lag_ms"],
                     "probe_keys": sorted(k for k in probes if k != "rows"),
                     "tcp_delta_during_probe": tcp_delta(count),
                     "drops_during_probe": drop_delta(drops_before, drops_after)}, sort_keys=True, default=str))
