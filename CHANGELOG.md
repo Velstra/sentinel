@@ -45,6 +45,11 @@
   `systemd-veritysetup@usr.service`. The installer now locks the target disk
   against udev's re-read and keeps those partitions open while it writes the
   table, so they are never removed.
+- **`show bfd peers` shows the BFD sessions** (1.0.0 to 1.0.5). The routing
+  daemon has one BFD view, the session table, and refused `show bfd peers`, the
+  spelling other routers use, as an unknown command. `show bfd`, `show bfd
+  sessions` and `show bfd peers` now all show it, and completion offers both
+  words after `run show bfd`.
 
 ### Tested
 
