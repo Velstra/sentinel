@@ -76,6 +76,12 @@ pub const SECRET_FIELDS: &[&str] = &[
     "key",
 ];
 
+/// Serialised-config field names whose value is a *list* of secret strings:
+/// every string element is redacted. An alert `webhook` is its own bearer
+/// credential (an incoming-webhook URL carries the token that lets anyone
+/// holding it post as the box), so a read-only reader must not see it.
+pub const SECRET_LISTS: &[&str] = &["webhook"];
+
 /// Where the machine credential lives in a serialised [`Appliance`]: the
 /// config-sync secret (the peer credential the API accepts for config-sync and
 /// pairing; since CTRL-01 no longer the local full-access token) and the HA
@@ -162,6 +168,10 @@ pub fn redact_secrets(value: &mut Value) {
             for (k, v) in map.iter_mut() {
                 if v.is_string() && SECRET_FIELDS.contains(&k.as_str()) {
                     *v = Value::String(REDACTED.to_string());
+                } else if let Some(items) = secret_list_mut(k, v) {
+                    for item in items.iter_mut().filter(|item| item.is_string()) {
+                        *item = Value::String(REDACTED.to_string());
+                    }
                 } else {
                     redact_secrets(v);
                 }
@@ -255,6 +265,8 @@ fn restore_at(
                         Some(original) => *value = original.clone(),
                         None => unmatched.push(here),
                     }
+                } else if let Some(items) = secret_list_mut(key, value) {
+                    restore_list(items, original.and_then(Value::as_array), &here, unmatched);
                 } else {
                     restore_at(value, original, &here, unmatched);
                 }
@@ -271,6 +283,42 @@ fn restore_at(
             }
         }
         _ => {}
+    }
+}
+
+/// The elements of `value` when it is a list of secrets ([`SECRET_LISTS`]).
+fn secret_list_mut<'a>(key: &str, value: &'a mut Value) -> Option<&'a mut Vec<Value>> {
+    SECRET_LISTS
+        .contains(&key)
+        .then(|| value.as_array_mut())
+        .flatten()
+}
+
+/// Put back the secrets of a [`SECRET_LISTS`] list. Its elements are bare
+/// strings with no name to match by, and the reader saw every one as the same
+/// marker, so a marker can only mean "the entry at this position". That holds
+/// while no entry was removed: the list is unchanged, entries were replaced in
+/// place, or new ones were appended. A shorter list lost an entry, and which
+/// one is unknowable from markers, so every marker in it is reported rather
+/// than handed a neighbour's secret.
+fn restore_list(
+    items: &mut [Value],
+    originals: Option<&Vec<Value>>,
+    path: &str,
+    unmatched: &mut Vec<String>,
+) {
+    let originals = originals.filter(|o| items.len() >= o.len());
+    for (index, item) in items.iter_mut().enumerate() {
+        if item.as_str() != Some(REDACTED) {
+            continue;
+        }
+        match originals
+            .and_then(|o| o.get(index))
+            .filter(|o| o.is_string() && o.as_str() != Some(REDACTED))
+        {
+            Some(original) => *item = original.clone(),
+            None => unmatched.push(format!("{path}[#{index}]")),
+        }
     }
 }
 
@@ -327,6 +375,15 @@ pub fn marker_paths(value: &Value) -> Vec<String> {
                     };
                     if v.as_str() == Some(REDACTED) && SECRET_FIELDS.contains(&key.as_str()) {
                         out.push(here);
+                    } else if let Some(items) = v
+                        .as_array()
+                        .filter(|_| SECRET_LISTS.contains(&key.as_str()))
+                    {
+                        for (index, item) in items.iter().enumerate() {
+                            if item.as_str() == Some(REDACTED) {
+                                out.push(format!("{here}[#{index}]"));
+                            }
+                        }
                     } else {
                         walk(v, &here, out);
                     }
@@ -369,6 +426,9 @@ pub(crate) fn every_secret_value(a: &Appliance) -> Vec<String> {
                     match v {
                         Value::String(s) if SECRET_FIELDS.contains(&k.as_str()) => {
                             out.push(s.clone())
+                        }
+                        Value::Array(items) if SECRET_LISTS.contains(&k.as_str()) => {
+                            out.extend(items.iter().filter_map(Value::as_str).map(str::to_string))
                         }
                         _ => collect(v, out),
                     }
@@ -475,6 +535,8 @@ const EVERY_SECRET: &[&str] = &[
     "services alerts mail relay 10.0.0.25",
     "services alerts mail user alerts",
     "services alerts mail password zq-mail-password",
+    "services alerts webhook https://hooks.example.test/services/zq-webhook-token-one",
+    "services alerts webhook https://hooks.example.test/services/zq-webhook-token-two",
     "services pppoe-server user dialin password zq-pppoe-server-password",
     // Routing.
     "protocols ospf auth-key zq-ospf",
@@ -721,6 +783,69 @@ mod tests {
             restore_redacted(&mut ambiguous, &twice),
             vec!["x[a].psk".to_string()]
         );
+    }
+
+    /// An alert webhook is its own bearer credential: whoever reads the URL
+    /// can post as the box. Every URL is redacted, and a marker written back
+    /// keeps the URL at its position while no entry before it was removed.
+    #[test]
+    fn alert_webhook_urls_are_secrets_restored_by_position() {
+        let one = "https://hooks.example.test/services/zq-webhook-token-one";
+        let two = "https://hooks.example.test/services/zq-webhook-token-two";
+        let current = serde_json::json!({"services":{"alerts":{"webhook":[one, two]}}});
+        let mut shown = current.clone();
+        redact_secrets(&mut shown);
+        assert_eq!(
+            shown["services"]["alerts"]["webhook"],
+            serde_json::json!([REDACTED, REDACTED])
+        );
+        assert_eq!(
+            marker_paths(&shown),
+            vec![
+                "services.alerts.webhook[#0]".to_string(),
+                "services.alerts.webhook[#1]".to_string(),
+            ]
+        );
+
+        let mut same = shown.clone();
+        assert!(restore_redacted(&mut same, &current).is_empty());
+        assert_eq!(same, current);
+        let added = "https://hooks.example.test/services/new";
+        let mut appended =
+            serde_json::json!({"services":{"alerts":{"webhook":[REDACTED, REDACTED, added]}}});
+        assert!(restore_redacted(&mut appended, &current).is_empty());
+        assert_eq!(
+            appended["services"]["alerts"]["webhook"],
+            serde_json::json!([one, two, added])
+        );
+        let mut replaced = serde_json::json!({"services":{"alerts":{"webhook":[REDACTED, added]}}});
+        assert!(restore_redacted(&mut replaced, &current).is_empty());
+        assert_eq!(
+            replaced["services"]["alerts"]["webhook"],
+            serde_json::json!([one, added])
+        );
+        // One entry fewer: which one went is unknowable from markers, so none
+        // is guessed.
+        let mut shorter = serde_json::json!({"services":{"alerts":{"webhook":[REDACTED]}}});
+        assert_eq!(
+            restore_redacted(&mut shorter, &current),
+            vec!["services.alerts.webhook[#0]".to_string()]
+        );
+        let mut invented = serde_json::json!({"services":{"alerts":{"webhook":[REDACTED]}}});
+        assert_eq!(
+            restore_redacted(&mut invented, &serde_json::json!({})),
+            vec!["services.alerts.webhook[#0]".to_string()]
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("sentinel-redact-webhook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = every_secret_fixture(&dir.join("fixture.toml"));
+        let secrets = every_secret_value(&a);
+        assert!(secrets.iter().any(|s| s == one) && secrets.iter().any(|s| s == two));
+        let redacted = appliance(&a, Disclosure::NoSecrets).unwrap();
+        assert_eq!(redacted.services.alerts.webhook, vec![REDACTED, REDACTED]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -35,6 +35,14 @@
   spelling other routers use, as an unknown command. `show bfd`, `show bfd
   sessions` and `show bfd peers` now all show it, and completion offers both
   words after `run show bfd`.
+- **A read-only account no longer sees the alert webhook URLs** (1.0.0 to
+  1.0.5). The API and every `show` redacted SNMP communities, routing keys and
+  the other secrets for accounts, but returned `[services.alerts] webhook` in
+  clear, and an incoming-webhook URL carries the token that lets anyone post
+  as the box. Each URL now reads as `__redacted__`. A document written back
+  with the markers keeps the URLs at their positions, also when entries are
+  replaced or appended; a list that lost an entry is refused, because the
+  markers no longer say which URL is which.
 
 ### Tested
 
