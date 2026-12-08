@@ -149,9 +149,10 @@ impl IfaceDraft {
     }
 }
 
-/// A partially-specified QoS block (fields filled in incrementally). The
-/// discipline is required at commit; the rest are per-discipline knobs validated
-/// at materialize time by [`crate::config::validate_qos`].
+/// A partially-specified QoS block (fields filled in incrementally). With no
+/// discipline it is cake ([`QosDiscipline::default`]); the rest are
+/// per-discipline knobs validated at materialize time by
+/// [`crate::config::validate_qos`].
 #[derive(Debug, Clone, Default)]
 struct QosDraft {
     discipline: Option<QosDiscipline>,
@@ -9026,19 +9027,6 @@ impl Session {
             .hostname
             .clone()
             .ok_or_else(|| anyhow::anyhow!("system hostname is not set"))?;
-        // A QoS block needs a discipline before it can materialize (the config
-        // `Qos.discipline` is not optional). Catch a `qos` set without one here,
-        // with a clear message, before the infallible interface map below.
-        for (name, d) in &self.draft.interfaces {
-            if let Some(q) = &d.qos
-                && q.discipline.is_none()
-            {
-                bail!(
-                    "interface {name:?}: qos requires a discipline \
-                         (set interface {name} qos discipline cake|fq_codel)"
-                );
-            }
-        }
         // Interfaces may be unassigned (a NIC the system provides that the
         // operator hasn't given a zone/address yet) — they stay in the config but
         // aren't firewalled, so role/address are optional here.
@@ -9139,8 +9127,8 @@ impl Session {
                 tunnel_key: d.tunnel_key,
                 ttl: d.ttl,
                 qos: d.qos.as_ref().map(|q| Qos {
-                    // Discipline presence is guaranteed by the pre-check above.
-                    discipline: q.discipline.expect("qos discipline set (checked above)"),
+                    // No discipline named is cake, as in the saved config.
+                    discipline: q.discipline.unwrap_or_default(),
                     bandwidth: q.bandwidth.clone(),
                     rtt: q.rtt.clone(),
                     nat: q.nat,
@@ -11011,13 +10999,12 @@ fn render_draft_masked(
         }
         if let Some(q) = &i.qos {
             out.push_str("    qos {\n");
-            if let Some(d) = q.discipline {
-                let s = match d {
-                    QosDiscipline::Cake => "cake",
-                    QosDiscipline::FqCodel => "fq_codel",
-                };
-                out.push_str(&format!("        discipline {s}\n"));
-            }
+            // The discipline that takes effect, also when none was named.
+            let s = match q.discipline.unwrap_or_default() {
+                QosDiscipline::Cake => "cake",
+                QosDiscipline::FqCodel => "fq_codel",
+            };
+            out.push_str(&format!("        discipline {s}\n"));
             if let Some(bw) = &q.bandwidth {
                 out.push_str(&format!("        bandwidth {bw}\n"));
             }
@@ -17317,6 +17304,29 @@ action = "accept"
         // Deleting the key drops it from the view.
         run(&mut s, "delete interface tun0 key").unwrap();
         assert!(!s.show().contains("key 42"));
+    }
+
+    /// `set … qos bandwidth` alone used to be refused at commit; with cake as
+    /// the default discipline it shapes, and `show` names the discipline that
+    /// takes effect.
+    #[test]
+    fn qos_bandwidth_alone_commits_as_cake() {
+        let mut s = Session::empty();
+        run(&mut s, "set system hostname fw1").unwrap();
+        run(&mut s, "set interface eth2 address dhcp").unwrap();
+        run(&mut s, "set interface eth2 qos bandwidth 200mbit").unwrap();
+        assert!(s.show().contains("discipline cake"), "got:\n{}", s.show());
+        let a = s.commit().expect("bandwidth alone commits");
+        let q = a
+            .interfaces
+            .iter()
+            .find(|i| i.name == "eth2")
+            .unwrap()
+            .qos
+            .as_ref()
+            .unwrap();
+        assert!(q.is_cake());
+        assert_eq!(q.bandwidth.as_deref(), Some("200mbit"));
     }
 
     #[test]

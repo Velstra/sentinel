@@ -74,6 +74,13 @@
   compared the certificate lifetime to the second, which OpenSSL 4 decides the
   other way when mint and check fall in the same second; it now allows a
   minute of slack.
+- **A QoS `bandwidth` with no `discipline` shapes with cake** (1.0.0 to
+  1.0.5). `set interface … qos bandwidth 200mbit` without a discipline was
+  refused at commit, and an operator who missed that refusal saw the link stay
+  unshaped. Cake, the only discipline with a shaper, is now the default, in
+  the CLI as in a saved `[interface.qos]` block, and `show` names the
+  discipline that takes effect. An fq_codel knob with no discipline is still
+  refused, now with a hint to set `discipline fq_codel`.
 
 ### Tested
 

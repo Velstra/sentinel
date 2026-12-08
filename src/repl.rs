@@ -4790,7 +4790,10 @@ const PPPOE_FIELDS: &[Cand] = &[
     ("mru", "PPP MRU in bytes (default = mtu or 1492)"),
 ];
 const QOS_FIELDS: &[Cand] = &[
-    ("discipline", "cake (shaper+AQM) or fq_codel (AQM only)"),
+    (
+        "discipline",
+        "cake (shaper+AQM, the default) or fq_codel (AQM only)",
+    ),
     (
         "bandwidth",
         "CAKE shaping rate, e.g. 100mbit (or `unlimited`)",
