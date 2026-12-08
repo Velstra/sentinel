@@ -43,6 +43,8 @@
   with the markers keeps the URLs at their positions, also when entries are
   replaced or appended; a list that lost an entry is refused, because the
   markers no longer say which URL is which.
+  A failed delivery is logged with the webhook's scheme and host only, no
+  longer with the whole URL.
 - **An IPS alert can no longer block the uplink's DHCP or PPPoE gateway**
   (1.0.0 to 1.0.5). Automatic blocking already spared every peer the
   configuration names, but a gateway learned at run time over DHCP or PPPoE is
