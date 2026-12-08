@@ -226,7 +226,6 @@ in
     boot.loader.grub.enable = lib.mkForce false;
     boot.loader.systemd-boot.enable = lib.mkForce false;
     boot.loader.efi.canTouchEfiVariables = lib.mkForce false;
-    boot.initrd.systemd.enable = true;
     # Image builds cannot detect the eventual hypervisor's disk transport.
     # Carry virtio drivers so cloud boot volumes are visible before mounting
     # the verified store and persistent data partition.
@@ -409,13 +408,13 @@ in
       };
     } ];
 
-    services.journald.extraConfig = ''
-      Storage=persistent
-      SystemMaxUse=128M
-      SystemKeepFree=256M
-      RuntimeMaxUse=32M
-      MaxRetentionSec=14day
-    '';
+    services.journald.settings.Journal = {
+      Storage = "persistent";
+      SystemMaxUse = "128M";
+      SystemKeepFree = "256M";
+      RuntimeMaxUse = "32M";
+      MaxRetentionSec = "14day";
+    };
 
     # A volatile root starts without the traditional /var/run compatibility
     # link. NSS and DHCP clients still use that path; systemd's managed runtime
@@ -508,6 +507,8 @@ in
     system.activationScripts.usrbinenv = lib.mkForce "";
 
     image.repart = {
+      # NixOS 26.11: the repart module only builds an image when enabled.
+      enable = true;
       name = cfg.osId;
       # OVMF/UEFI needs a 512-byte sector size, not systemd-repart's default 4096.
       sectorSize = 512;

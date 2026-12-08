@@ -57,7 +57,7 @@ let
   # wren's lease renewals miss the witness lease and ownership flaps before any
   # fault (the cause ha-failover-test.nix documents). Keep the full journal.
   quietConsole = { lib, ... }: {
-    services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+    services.journald.settings.Journal.MaxLevelConsole = lib.mkForce "warning";
   };
   member = node: { lib, ... }: {
     imports = [ self.nixosModules.sentinel scratch quietConsole ];

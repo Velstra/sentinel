@@ -46,7 +46,7 @@ let
   # re-takes its VIPs for no reason an appliance has (nix/ha-failover-test.nix
   # quietConsole; an appliance forwards nothing to a console).
   quietConsole = { lib, ... }: {
-    services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+    services.journald.settings.Journal.MaxLevelConsole = lib.mkForce "warning";
   };
   member = node: {config,lib,...}: {
     networking.hostName=lib.mkForce (if node==1 then "primary" else "secondary");
