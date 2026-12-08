@@ -51,6 +51,14 @@
   next hops of every default route (IPv4 and IPv6, every table, the peer of a
   point-to-point uplink) and never blocks one. A failed read keeps the last
   next hops it knew.
+- **Off-box config archives keep one group, and two unit tests pass on
+  developer hosts** (1.0.0 to 1.0.5). Saving a configuration as an ordinary
+  user handed the revision archive to `wheel` whenever that user was in it,
+  while the revisions written into it kept the user's own group; on the
+  appliance, where root writes it, nothing changes. The automatic-TLS test
+  compared the certificate lifetime to the second, which OpenSSL 4 decides the
+  other way when mint and check fall in the same second; it now allows a
+  minute of slack.
 
 ### Tested
 
