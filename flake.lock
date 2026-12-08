@@ -3,17 +3,17 @@
     "fabric": {
       "flake": false,
       "locked": {
-        "lastModified": 1796733265,
-        "narHash": "sha256-zq2+OtMEK3EBV23w49saOtLsQwgW/muLeV0Fzg6wBc8=",
+        "lastModified": 1796736980,
+        "narHash": "sha256-n7aDO+AG3KtCFsTGIr8PjXV6SyTw+zAfnskF7yQur54=",
         "owner": "Velstra",
         "repo": "fabric",
-        "rev": "35a97448c54ddd83f86ea926e7da74b7072175f6",
+        "rev": "9f866a7b9a3e85afbf618a4e35511848ad6bacdf",
         "type": "github"
       },
       "original": {
         "owner": "Velstra",
         "repo": "fabric",
-        "rev": "35a97448c54ddd83f86ea926e7da74b7072175f6",
+        "rev": "9f866a7b9a3e85afbf618a4e35511848ad6bacdf",
         "type": "github"
       }
     },
