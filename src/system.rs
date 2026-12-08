@@ -2983,20 +2983,37 @@ fn run_priv_with(
     Ok(())
 }
 
-/// Run a privileged command via `sudo`, inheriting stdio. On the appliance the
-/// admin is passwordless-wheel, so this is seamless; `sudo` is a transparent
-/// passthrough when already root. The command itself is passed by absolute path
-/// so sudo execs it directly, bypassing `secure_path` lookup entirely.
+/// Run a privileged command, inheriting stdio: directly when already root,
+/// through `sudo` otherwise. On the appliance the admin is passwordless-wheel,
+/// so the escalation is seamless. Root must NOT go through `sudo`: the boot
+/// services and the commit-confirm rollback run as root under systemd, whose
+/// PATH has no /run/wrappers/bin, so `sudo` could not even be found there and
+/// every secret install failed the rollback with MIXED STATE. The command is
+/// passed by absolute path either way, so sudo execs it directly, bypassing
+/// `secure_path` lookup entirely.
 pub(crate) fn sudo(cmd: &str, args: &[&str]) -> Result<()> {
-    let resolved = bin(cmd);
-    let mut all = vec![resolved.as_str()];
-    all.extend_from_slice(args);
-    let status = Command::new("sudo")
-        .args(&all)
-        .status()
-        .with_context(|| format!("running `sudo {}`", all.join(" ")))?;
+    sudo_with(&bin(cmd), args, is_root(), |program, argv| {
+        Command::new(program).args(argv).status()
+    })
+}
+
+fn sudo_with(
+    resolved: &str,
+    args: &[&str],
+    root: bool,
+    execute: impl FnOnce(&str, &[&str]) -> std::io::Result<std::process::ExitStatus>,
+) -> Result<()> {
+    let mut elevated = vec![resolved];
+    elevated.extend_from_slice(args);
+    let (program, argv) = if root {
+        (resolved, args)
+    } else {
+        ("sudo", elevated.as_slice())
+    };
+    let shown = format!("{program} {}", argv.join(" "));
+    let status = execute(program, argv).with_context(|| format!("running `{shown}`"))?;
     if !status.success() {
-        bail!("`sudo {}` failed (exit {:?})", all.join(" "), status.code());
+        bail!("`{shown}` failed (exit {:?})", status.code());
     }
     Ok(())
 }
@@ -3200,6 +3217,50 @@ mod tests {
             .collect();
         assert_eq!(entries, [std::ffi::OsString::from("velstra.env")]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn root_runs_a_sudo_helper_command_directly_and_others_escalate() {
+        use std::os::unix::process::ExitStatusExt;
+        let tool = "/nix/store/qa-tool/bin/install";
+        let args = [
+            "-m",
+            "0640",
+            "/run/sentinel/.svc-secret.tmp",
+            "/run/sentinel/snmpd.conf",
+        ];
+        for root in [true, false] {
+            let mut invocations = Vec::new();
+            sudo_with(tool, &args, root, |program, argv| {
+                invocations.push((program.to_string(), argv.join(" ")));
+                Ok(std::process::ExitStatus::from_raw(0))
+            })
+            .unwrap();
+            let expected = if root {
+                (tool.to_string(), args.join(" "))
+            } else {
+                ("sudo".to_string(), format!("{tool} {}", args.join(" ")))
+            };
+            assert_eq!(invocations, [expected], "root={root}");
+        }
+        let failed = sudo_with(tool, &args, true, |_, _| {
+            Ok(std::process::ExitStatus::from_raw(1 << 8))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            failed.contains("failed (exit Some(1))") && !failed.contains("sudo"),
+            "{failed}"
+        );
+        let missing = sudo_with(tool, &args, false, |_, _| {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            missing.starts_with("running `sudo /nix/store/"),
+            "{missing}"
+        );
     }
 
     #[test]

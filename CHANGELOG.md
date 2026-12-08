@@ -16,6 +16,12 @@
 
 ### Fixed
 
+- **A commit-confirm rollback no longer fails on a box with service
+  secrets** (1.0.0 to 1.0.5). The automatic and the manual rollback run as
+  root under systemd, where `sudo` is not on the PATH, yet secret installs
+  (SNMP, IPsec, PPPoE, alert mail, RADIUS/TACACS+, OpenConnect, DDNS) still
+  went through `sudo`. The rollback stopped with MIXED STATE, and retrying it
+  failed the same way. Root now runs these steps directly.
 - **A reconnect to a server still in TIME_WAIT no longer hangs** (1.0.0 to
   1.0.5). A server that still holds a connection's address pair in TIME_WAIT
   answers a new SYN on it with a bare ACK; the client answers that with a
