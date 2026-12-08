@@ -331,6 +331,7 @@
             --set SENTINEL_UNAME_BIN      ${pkgs.coreutils}/bin/uname \
             --set SENTINEL_SGDISK_BIN     ${pkgs.gptfdisk}/bin/sgdisk \
             --set SENTINEL_SFDISK_BIN     ${pkgs.util-linux}/bin/sfdisk \
+            --set SENTINEL_PARTX_BIN      ${pkgs.util-linux}/bin/partx \
             --set SENTINEL_WIPEFS_BIN     ${pkgs.util-linux}/bin/wipefs \
             --set SENTINEL_PARTPROBE_BIN  ${pkgs.parted}/bin/partprobe \
             --set SENTINEL_UDEVADM_BIN    ${pkgs.systemd}/bin/udevadm \
@@ -2203,6 +2204,7 @@
         # extension headers reach the host that has to act on them.
         v6-mss-npt-related = import ./nix/v6-mss-npt-related-test.nix { inherit pkgs self; };
         install-boot-luks = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "luks"; };
+        install-partuuid-collision = import ./nix/install-partuuid-collision-test.nix { inherit pkgs self; };
         install-boot-luks-retry = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "luks"; invalidAttempts = 2; };
         install-boot-raid1 = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "raid1"; };
         install-boot-raid1-luks = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "raid1-luks"; };

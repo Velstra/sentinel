@@ -1219,13 +1219,37 @@ fn prepare_disk(
     // Commit ONE complete GPT. Publishing an intermediate clone and then
     // deleting/recreating its partitions lets duplicate PARTUUID device events
     // stop the live source's systemd-veritysetup@usr.service. Never reset that
-    // failure or weaken verity binding to hide it. sgdisk itself notifies the
-    // kernel after its final write; a second destructive reread is unnecessary.
+    // failure or weaken verity binding to hide it.
+    //
+    // The target's sealed partitions carry the running medium's own PARTUUIDs,
+    // and the verity service is BindsTo= their by-partuuid device units. A
+    // colliding partition that the kernel drops and re-adds within moments
+    // makes systemd see that unit as dead, and the verity service is stopped.
+    // Two writers re-read a table: sgdisk itself after its write (it drops the
+    // partitions a re-installed target already had), and udev when sgdisk
+    // closes the disk (it dropped the just-added ones on a blank target in 2 to
+    // 5 of 10 tries in a VM). Neither may touch a colliding partition:
+    // - udev's re-read takes the whole-disk BSD lock systemd documents for
+    //   partitioning tools and gives up while we hold it;
+    // - any partition held open makes a whole-table re-read fail EBUSY, so the
+    //   colliding partitions are held open from before sgdisk (a re-install)
+    //   or from right after it (a blank target) until the clone is done, and
+    //   `partx --update` applies only the extents that actually changed;
+    // - the lock is released only once they are held, so a late udev re-read
+    //   cannot remove one either.
+    let lock = lock_whole_disk(target)?;
+    let held = pin_colliding_partitions(source, target)?;
     let args = install_gpt_args(backup, target, raid, layout.geometry.parts[5].1);
     run(
         "sgdisk",
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
+    if !held.is_empty() {
+        run("partx", &["--update", target])?;
+    }
+    let pins = pin_colliding_partitions(source, target)?;
+    drop(held);
+    drop(lock);
     run("udevadm", &["settle"])?;
     let actual = InstallGeometry::parse(&inspect_layout(&["--pretend", "--print", target])?)?;
     ensure!(
@@ -1252,7 +1276,68 @@ fn prepare_disk(
             ],
         )?;
     }
+    // Released only now: long after udev has handled sgdisk's close of the
+    // whole disk, so its deferred re-read cannot remove a colliding partition.
+    drop(pins);
     Ok(())
+}
+
+/// How long to wait for udev workers, which hold the whole-disk lock shared
+/// while they process an event, before giving up on partitioning the disk.
+const WHOLE_DISK_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The exclusive BSD lock on a whole disk that udev honours while a tool
+/// rewrites its partition table (https://systemd.io/BLOCK_DEVICE_LOCKING/).
+/// Released when the returned descriptor is dropped.
+fn lock_whole_disk(disk: &str) -> Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(disk).with_context(|| format!("opening {disk} to lock it"))?;
+    let deadline = std::time::Instant::now() + WHOLE_DISK_LOCK_WAIT;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let error = std::io::Error::last_os_error();
+        ensure!(
+            error.raw_os_error() == Some(libc::EWOULDBLOCK),
+            "locking {disk} before partitioning it: {error}"
+        );
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "{disk} stayed locked by another process for {}s; nothing partitioned",
+            WHOLE_DISK_LOCK_WAIT.as_secs()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Open (read-only) every partition on `target` whose GPT unique GUID equals
+/// one of the live `source`'s sealed partitions. Holding them open is what
+/// keeps the kernel from re-reading the table out from under them.
+fn pin_colliding_partitions(source: &str, target: &str) -> Result<Vec<std::fs::File>> {
+    let live: Vec<String> = SEALED_PARTS
+        .map(|n| partition_guid(source, n).map(|g| g.to_ascii_lowercase()))
+        .collect::<Result<_>>()?;
+    let mut pins = Vec::new();
+    for n in 1..=DATA_PART {
+        let path = part_path(target, n);
+        if !std::path::Path::new(&path).exists() {
+            continue;
+        }
+        let Ok(guid) = partition_guid(target, n) else {
+            continue;
+        };
+        if live.contains(&guid.to_ascii_lowercase()) {
+            eprintln!(
+                "  holding {path} open: it carries the running medium's partition GUID {guid}"
+            );
+            pins.push(
+                std::fs::File::open(&path)
+                    .with_context(|| format!("holding {path} open across the GPT commit"))?,
+            );
+        }
+    }
+    Ok(pins)
 }
 
 // ---- A/B updates ----------------------------------------------------------
@@ -2775,6 +2860,28 @@ mod tests {
         assert_eq!(part_path("vdb", 4), "/dev/vdb4");
         assert_eq!(part_path("/dev/nvme0n1", 3), "/dev/nvme0n1p3");
         assert_eq!(part_path("/dev/mmcblk0", 2), "/dev/mmcblk0p2");
+    }
+
+    #[test]
+    fn the_whole_disk_lock_excludes_udev_until_it_is_dropped() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("sentinel-disk-lock-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let disk = path.to_str().unwrap();
+        let try_lock = |file: &std::fs::File| unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0
+        };
+        let lock = lock_whole_disk(disk).unwrap();
+        let udev = std::fs::File::open(disk).unwrap();
+        assert!(
+            !try_lock(&udev),
+            "udev's re-read must not get the lock while it is held"
+        );
+        drop(lock);
+        assert!(try_lock(&udev), "dropping the lock releases it");
+        drop(udev);
+        std::fs::remove_file(&path).unwrap();
+        assert!(lock_whole_disk("/nonexistent/disk").is_err());
     }
 
     #[test]

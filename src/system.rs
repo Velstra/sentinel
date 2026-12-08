@@ -2799,6 +2799,7 @@ pub(crate) fn bin_var(name: &str) -> Option<&'static str> {
         "uname" => "SENTINEL_UNAME_BIN",
         // installer tools
         "sgdisk" => "SENTINEL_SGDISK_BIN",
+        "partx" => "SENTINEL_PARTX_BIN",
         "sfdisk" => "SENTINEL_SFDISK_BIN",
         "wipefs" => "SENTINEL_WIPEFS_BIN",
         "partprobe" => "SENTINEL_PARTPROBE_BIN",
