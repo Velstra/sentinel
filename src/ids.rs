@@ -547,6 +547,72 @@ fn host_of(value: &str) -> Option<String> {
     })
 }
 
+/// The next hops of every default route the kernel holds right now, in any
+/// table, from `ip -j route show` (`routes`) and `ip -j addr show` (`addrs`).
+///
+/// [`configured_peers`] protects the gateways the configuration names, but on a
+/// DHCP or PPPoE uplink the gateway is in no configuration: it is learned at
+/// run time and lives only in the routing table. A gateway is a route's
+/// `gateway`, each of its ECMP `nexthops`, or its `via` host. A default with no
+/// gateway at all is a point-to-point link (PPPoE): its next hop is the peer
+/// address of that device.
+fn default_next_hops(routes: &str, addrs: &str) -> Result<Vec<std::net::IpAddr>> {
+    use serde_json::Value;
+    let routes: Vec<Value> = serde_json::from_str(routes).context("parsing the routes")?;
+    let addrs: Vec<Value> = serde_json::from_str(addrs).context("parsing the addresses")?;
+    let peer_of = |dev: &str| -> Vec<&str> {
+        addrs
+            .iter()
+            .filter(|link| link["ifname"].as_str() == Some(dev))
+            .flat_map(|link| link["addr_info"].as_array().into_iter().flatten())
+            .filter(|a| a["address"].is_string() && a["address"] != a["local"])
+            .filter_map(|a| a["address"].as_str())
+            .collect()
+    };
+    let mut hops = std::collections::BTreeSet::new();
+    for route in routes
+        .iter()
+        .filter(|r| r["dst"].as_str() == Some("default"))
+    {
+        let mut found: Vec<&str> = std::iter::once(route)
+            .chain(route["nexthops"].as_array().into_iter().flatten())
+            .flat_map(|hop| [hop["gateway"].as_str(), hop["via"]["host"].as_str()])
+            .flatten()
+            .collect();
+        if found.is_empty()
+            && let Some(dev) = route["dev"].as_str()
+        {
+            found = peer_of(dev);
+        }
+        hops.extend(
+            found
+                .into_iter()
+                .filter_map(|a| a.parse::<std::net::IpAddr>().ok()),
+        );
+    }
+    Ok(hops.into_iter().collect())
+}
+
+/// [`default_next_hops`] as the kernel has them now, both families.
+fn live_default_next_hops() -> Result<Vec<std::net::IpAddr>> {
+    let ip = system::bin("ip");
+    let read = |args: &[&str]| -> Result<String> {
+        let out = Command::new(&ip)
+            .args(args)
+            .output()
+            .with_context(|| format!("running ip {}", args.join(" ")))?;
+        anyhow::ensure!(out.status.success(), "ip {} failed", args.join(" "));
+        String::from_utf8(out.stdout).context("ip printed non-UTF-8")
+    };
+    let addrs = read(&["-j", "addr", "show"])?;
+    let mut hops = Vec::new();
+    for family in ["-4", "-6"] {
+        let routes = read(&["-j", family, "route", "show", "table", "all", "default"])?;
+        hops.extend(default_next_hops(&routes, &addrs)?);
+    }
+    Ok(hops)
+}
+
 /// The watcher's settings, or `None` when alerts should not block.
 pub fn watch_conf_body(appliance: &Appliance) -> Option<String> {
     let ids = &appliance.services.ids;
@@ -599,7 +665,7 @@ pub fn watch() -> Result<()> {
         .take()
         .ok_or_else(|| anyhow::anyhow!("journalctl produced no output stream"))?;
     let reader = std::io::BufReader::new(stdout);
-    let mut gate = BlockGate::new(ids);
+    let mut gate = BlockGate::new(ids).with_next_hops(Box::new(live_default_next_hops));
     for line in std::io::BufRead::lines(reader) {
         let line = line.context("reading the alert stream")?;
         let Some(alert) = parse_alert(&line) else {
@@ -665,7 +731,16 @@ struct BlockGate {
     /// When each block of the last minute was asked for: the
     /// [`MAX_NEW_BLOCKS_PER_MINUTE`] ceiling.
     recent: std::collections::VecDeque<std::time::Instant>,
+    /// Reads the live default-route next hops ([`default_next_hops`]). Read
+    /// again before every new block, because a DHCP lease or a PPPoE redial
+    /// moves the gateway while the watcher runs.
+    next_hops: NextHopReader,
+    /// The next hops of the last read that worked. A read that fails keeps
+    /// them: a moment without `ip` must not unprotect the uplink.
+    gateways: Vec<std::net::IpAddr>,
 }
+
+type NextHopReader = Box<dyn FnMut() -> Result<Vec<std::net::IpAddr>>>;
 
 impl BlockGate {
     fn new(conf: WatchConfig) -> Self {
@@ -673,7 +748,27 @@ impl BlockGate {
             conf,
             asked: BTreeMap::new(),
             recent: std::collections::VecDeque::new(),
+            next_hops: Box::new(|| Ok(Vec::new())),
+            gateways: Vec::new(),
         }
+    }
+
+    /// Protect the default-route next hops `read` returns as well.
+    fn with_next_hops(mut self, read: NextHopReader) -> Self {
+        self.next_hops = read;
+        self
+    }
+
+    /// Whether `target` is a default-route next hop, by a fresh read or, when
+    /// that fails, by the last one that worked.
+    fn is_default_next_hop(&mut self, target: &str) -> bool {
+        match (self.next_hops)() {
+            Ok(hops) => self.gateways = hops,
+            Err(e) => eprintln!("reading the default routes: {e:#}; keeping the last known"),
+        }
+        target
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| self.gateways.contains(&ip))
     }
 
     fn decide(&mut self, alert: &IdsAlert, now: std::time::Instant) -> Verdict {
@@ -714,6 +809,12 @@ impl BlockGate {
         self.asked.retain(|_, until| *until > now);
         if self.asked.contains_key(target) {
             return Verdict::Skip(None);
+        }
+        // The gateway a DHCP or PPPoE uplink learned is in no configuration.
+        if self.is_default_next_hop(target) {
+            return Verdict::Skip(Some(format!(
+                "{target} is a default-route next hop of this appliance"
+            )));
         }
         // A forged-source flood names a new address with every packet; a
         // ceiling on new blocks keeps it from filling the blocklist with
@@ -1255,6 +1356,86 @@ never-block = ["10.9.0.0/16"]
         assert_eq!(
             gate.decide(&alert_from("198.51.100.200"), later),
             Verdict::Block("198.51.100.200".into())
+        );
+    }
+
+    /// The routes the kernel holds, as `ip -j route show` prints them: a DHCP
+    /// gateway, an ECMP pair, IPv4 via an IPv6 next hop, and a PPPoE default
+    /// with no gateway at all.
+    #[test]
+    fn default_next_hops_come_from_the_live_routes() {
+        let routes = r#"[
+            {"dst":"default","gateway":"192.0.2.1","dev":"eth1","protocol":"dhcp"},
+            {"dst":"default","table":"wan2","nexthops":[
+                {"gateway":"198.51.100.1","dev":"eth2"},{"gateway":"198.51.100.9","dev":"eth3"}]},
+            {"dst":"default","via":{"family":"inet6","host":"fe80::1"},"dev":"eth4"},
+            {"dst":"default","dev":"ppp0","scope":"link"},
+            {"dst":"default","dev":"wg0","scope":"link"}
+        ]"#;
+        let addrs = r#"[
+            {"ifname":"ppp0","addr_info":[{"family":"inet","local":"100.64.7.2","address":"100.64.0.1","prefixlen":32}]},
+            {"ifname":"wg0","addr_info":[{"family":"inet","local":"10.8.0.1","prefixlen":24}]},
+            {"ifname":"eth9","addr_info":[{"family":"inet","local":"10.0.0.1","address":"10.0.0.2","prefixlen":32}]}
+        ]"#;
+        let hops: Vec<String> = default_next_hops(routes, addrs)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            hops,
+            [
+                "100.64.0.1",
+                "192.0.2.1",
+                "198.51.100.1",
+                "198.51.100.9",
+                "fe80::1"
+            ]
+        );
+        assert!(default_next_hops("not json", "[]").is_err());
+        assert!(default_next_hops("[]", "[]").unwrap().is_empty());
+    }
+
+    /// Audit of 1.0.4, P2-3: on a DHCP or PPPoE uplink the default gateway is
+    /// in no configuration, only in the routing table, so a forged alert could
+    /// blackhole the uplink for an hour. The live next hops are protected, and
+    /// a failed read keeps the last ones known rather than protecting nothing.
+    #[test]
+    fn an_alert_cannot_block_a_live_default_gateway() {
+        let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        appliance.services.ids = ids(&[RULE]);
+        appliance.services.ids.block_on_alert = Some(true);
+        let reads = std::rc::Rc::new(std::cell::RefCell::new(vec![
+            Err(anyhow::anyhow!("ip failed")),
+            Ok(vec!["203.0.113.1".parse().unwrap()]),
+        ]));
+        let next = reads.clone();
+        let mut gate = rendered_gate(&appliance).with_next_hops(Box::new(move || {
+            let mut queue = next.borrow_mut();
+            if queue.is_empty() {
+                Err(anyhow::anyhow!("ip failed again"))
+            } else {
+                queue.remove(0)
+            }
+        }));
+        let now = std::time::Instant::now();
+        // The first read fails with nothing known yet: blocking goes on.
+        assert_eq!(
+            gate.decide(&alert_from("203.0.113.7"), now),
+            Verdict::Block("203.0.113.7".into())
+        );
+        assert!(matches!(
+            gate.decide(&alert_from("203.0.113.1"), now),
+            Verdict::Skip(Some(reason)) if reason.contains("default-route next hop")
+        ));
+        // The next read fails: the gateway read before is still protected.
+        assert!(matches!(
+            gate.decide(&alert_from("203.0.113.1"), now),
+            Verdict::Skip(Some(reason)) if reason.contains("default-route next hop")
+        ));
+        assert_eq!(
+            gate.decide(&alert_from("203.0.113.8"), now),
+            Verdict::Block("203.0.113.8".into())
         );
     }
 }

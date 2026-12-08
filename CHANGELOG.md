@@ -58,6 +58,14 @@
   with the markers keeps the URLs at their positions, also when entries are
   replaced or appended; a list that lost an entry is refused, because the
   markers no longer say which URL is which.
+- **An IPS alert can no longer block the uplink's DHCP or PPPoE gateway**
+  (1.0.0 to 1.0.5). Automatic blocking already spared every peer the
+  configuration names, but a gateway learned at run time over DHCP or PPPoE is
+  in no configuration, so one alert with a forged source address could cut the
+  uplink for the block period. Before each new block the watcher now reads the
+  next hops of every default route (IPv4 and IPv6, every table, the peer of a
+  point-to-point uplink) and never blocks one. A failed read keeps the last
+  next hops it knew.
 
 ### Tested
 
