@@ -51,9 +51,12 @@ let
                 gaps.append((now - last, line.decode()))
                 last = now
             mark = Path("/run/stream-mark")
-            if mark.exists():
-                phase = mark.read_text().strip()
-                Path(f"/run/gaps-{phase}.json").write_text(json.dumps(sorted(gaps)[-5:]))
+            # The driver renames a complete marker into place; an empty read
+            # would file this phase's gaps under no name and lose the marker.
+            phase = mark.read_text().strip() if mark.exists() else ""
+            if phase:
+                Path(f"/run/gaps-{phase}.tmp").write_text(json.dumps(sorted(gaps)[-5:]))
+                Path(f"/run/gaps-{phase}.tmp").replace(f"/run/gaps-{phase}.json")
                 mark.unlink()
                 gaps = []
     else:
@@ -123,14 +126,16 @@ in pkgs.testers.runNixOSTest {
     fw.succeed("systemd-run --unit stream-server ${python} ${stream} server")
     fw.wait_until_succeeds("test -e /run/stream-ready")
     client.succeed("systemd-run --unit stream-client ${python} ${stream} client 120")
-    fw.succeed("sleep 3; echo warmup > /run/stream-mark")
-    fw.wait_until_succeeds("test -e /run/gaps-warmup.json")
+    def mark(phase):
+        fw.succeed(f"sleep 3; echo {phase} > /run/stream-mark.tmp && mv /run/stream-mark.tmp /run/stream-mark")
+        # Data arrives every 2 ms, so the server files a phase at once; fail fast.
+        fw.wait_until_succeeds(f"test -e /run/gaps-{phase}.json", timeout=30)
+    mark("warmup")
     for phase, config in (("noop", "base"), ("one-entry", "plus-one"), ("back", "base"), ("noop2", "base")):
         fw.succeed(f"cp ${configs}/{config}.toml /etc/velstra/active.toml")
         answer = fw.succeed(q + "reload").strip()
         assert answer == "ok", (phase, answer)
-        fw.succeed(f"sleep 3; echo {phase} > /run/stream-mark")
-        fw.wait_until_succeeds(f"test -e /run/gaps-{phase}.json")
+        mark(phase)
         gaps = json.loads(fw.succeed(f"cat /run/gaps-{phase}.json"))
         receipt[phase] = {"largest_gaps_s": gaps, "rss_kib": rss()}
         evidence.write_text(json.dumps(receipt, indent=2))
