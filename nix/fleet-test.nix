@@ -61,7 +61,16 @@ in pkgs.testers.runNixOSTest {
         controller.succeed("printf %s " + shlex.quote(json.dumps(dict(sequence=sequence, operation=operation, mode=mode))) + " > /var/lib/fleet-test/command.json")
     def poll(ok=True):
         command = "sentinel fleet-poll --config " + config
-        return fw.succeed(command) if ok else fw.fail(command)
+        if not ok:
+            return fw.fail(command)
+        status, output = fw.execute(command)
+        if status != 0:
+            # Both ends' socket tables (a SYN-SENT on fw against a TIME-WAIT on
+            # the controller is the known conntrack case) and the drop counters.
+            print(fw.execute("ss -tanoi; sentinel show firewall statistics")[1])
+            print(controller.execute("ss -tanoi; journalctl -u fleet-controller --no-pager -n 50")[1])
+            raise AssertionError("fleet-poll failed with exit code " + str(status))
+        return output
     def last_request():
         return json.loads(controller.succeed("tail -1 /var/lib/fleet-test/requests.jsonl"))
     def candidate(hostname):
