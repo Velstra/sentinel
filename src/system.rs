@@ -4670,7 +4670,12 @@ mod tests {
     }
 
     /// Whether a certificate's whole lifetime fits in `days` from now: it
-    /// expires within that many days.
+    /// expires within that many days, give or take [`CHECKEND_SLACK`].
+    ///
+    /// A certificate minted with `-days 397` in the same second as the check
+    /// expires exactly at now + 397 days, and OpenSSL 4 does not count that
+    /// as "within" (3.x did), so the bare day count failed on hosts with
+    /// OpenSSL 4 whenever mint and check shared a second.
     fn expires_within(cert: &Path, days: u64) -> bool {
         !openssl_ok(&[
             "x509",
@@ -4678,9 +4683,13 @@ mod tests {
             cert.to_str().unwrap(),
             "-noout",
             "-checkend",
-            &(days * 86_400).to_string(),
+            &(days * 86_400 + CHECKEND_SLACK).to_string(),
         ])
     }
+
+    /// Seconds of slack in [`expires_within`]: far below a day, so 396 and
+    /// 397 days stay apart, and far above the time a test takes.
+    const CHECKEND_SLACK: u64 = 60;
 
     /// A browser refuses a server certificate valid for more than 398 days
     /// (ERR_CERT_VALIDITY_TOO_LONG). A new identity is ECDSA P-256, valid 397.
