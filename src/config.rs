@@ -6580,9 +6580,15 @@ pub struct DhcpStaticLease {
 /// egress (roadmap C8). `cake` is a combined shaper + AQM + fairness qdisc (the
 /// right default for a WAN uplink — one `bandwidth` knob kills bufferbloat);
 /// `fq_codel` is a pure flow-queuing AQM with no built-in shaper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `cake` is the default: a `bandwidth` is the usual reason for a QoS block,
+/// and cake is the only discipline that shapes to one. A block that names no
+/// discipline used to be refused at commit, which read as "set but nothing
+/// happens" to an operator who never saw the refusal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QosDiscipline {
+    #[default]
     Cake,
     FqCodel,
 }
@@ -6616,8 +6622,10 @@ pub const CAKE_DIFFSERV_MODES: &[&str] = &[
 /// fields are rejected at validation so a config never silently drops a knob.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Qos {
-    /// The queue discipline: `cake` (shaper + AQM, wants `bandwidth`) or
-    /// `fq_codel` (AQM only — shape it with an outer qdisc or run at line rate).
+    /// The queue discipline: `cake` (shaper + AQM, wants `bandwidth`; the
+    /// default) or `fq_codel` (AQM only — shape it with an outer qdisc or run
+    /// at line rate).
+    #[serde(default)]
     pub discipline: QosDiscipline,
     /// Shaping rate — a tc rate like `"100mbit"` / `"20gbit"` (or `"unlimited"`).
     /// **CAKE only** (CAKE's built-in shaper); set it a few % under the link's
@@ -12673,7 +12681,10 @@ pub(crate) fn validate_qos(qos: &Qos) -> Result<()> {
     // Cross-discipline knobs: reject rather than silently ignore.
     if qos.is_cake() {
         if qos.target.is_some() || qos.interval.is_some() || qos.limit.is_some() {
-            bail!("target/interval/limit are fq_codel knobs — not valid on a cake qdisc");
+            bail!(
+                "target/interval/limit are fq_codel knobs — not valid on a cake qdisc \
+                 (cake is the default; set discipline fq_codel to use them)"
+            );
         }
     } else {
         // fq_codel: no built-in shaper or CAKE-specific classification.
