@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 /// A commented starting config, emitted by `sentinel config init`.
 pub const EXAMPLE: &str = r#"# Velstra Sentinel — declarative appliance config.
-# Declare the whole box here; `sentinel config apply` reconciles to it.
+# Declare the whole box here; `sentinel apply` reconciles to it.
 
 [system]
 hostname = "sentinel-fw"
