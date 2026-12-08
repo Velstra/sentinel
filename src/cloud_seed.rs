@@ -205,14 +205,35 @@ pub(crate) fn validate(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The first-line markers by which cloud-init recognises its own user-data
+/// formats (`#cloud-config` also covers `-archive` and `-jsonp`, `#include`
+/// also covers `#include-once`). Gzip input is not UTF-8 and never reaches
+/// this list.
+const CLOUD_INIT_MARKERS: [&str; 8] = [
+    "#cloud-config",
+    "#!",
+    "#include",
+    "#cloud-boothook",
+    "#upstart-job",
+    "#part-handler",
+    "## template:",
+    "Content-Type:",
+];
+
 /// `user_data` that is an appliance document, not cloud-init input. Anything
-/// cloud-init would act on starts with `#` (`#cloud-config`, `#!`,
-/// `#include`, ...) or is MIME multipart; a document that is not even TOML is
-/// not ours either. Those are ignored, not refused.
+/// cloud-init would act on starts with one of [`CLOUD_INIT_MARKERS`]; a
+/// document that is not even TOML is not ours either. Those are ignored, not
+/// refused. A plain `#` is only a TOML comment: the shipped example, `sentinel
+/// config init` and most hand-written documents start with one, and treating
+/// it as cloud-init left such a box on the factory default, unreachable.
 pub(crate) fn appliance_user_data(bytes: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(bytes).ok()?;
     let head = text.trim_start();
-    if head.is_empty() || head.starts_with('#') || head.starts_with("Content-Type:") {
+    if head.is_empty()
+        || CLOUD_INIT_MARKERS
+            .iter()
+            .any(|marker| head.starts_with(marker))
+    {
         return None;
     }
     text.parse::<toml::Table>().ok().map(|_| text)
@@ -713,6 +734,40 @@ enable = true
             appliance.system.logins[0].ssh_keys,
             vec![r#"ssh-ed25519 AAAA x"] [services.web] enable = true #"#.to_string()]
         );
+    }
+
+    #[test]
+    fn an_appliance_document_that_starts_with_a_comment_is_used() {
+        let example = include_str!("../examples/cloud-first-boot.toml");
+        assert!(example.starts_with('#'));
+        assert_eq!(appliance_user_data(example.as_bytes()), Some(example));
+        assert!(crate::config::EXAMPLE.starts_with('#'));
+        assert!(appliance_user_data(crate::config::EXAMPLE.as_bytes()).is_some());
+        let commented = format!("# hand-written\n\n{REACHABLE}");
+        assert_eq!(
+            appliance_user_data(commented.as_bytes()),
+            Some(commented.as_str())
+        );
+        let scratch = medium(
+            "commented",
+            &[(USER_DATA, commented.as_str()), (META_DATA, &metadata(""))],
+        );
+        let imported = document_from(&scratch.0, &source(Kind::ConfigDrive), || Some(nic()), "fw");
+        assert!(
+            matches!(&imported, Imported::Document { origin, .. } if origin.ends_with("user_data")),
+            "{imported:?}"
+        );
+        for marker in CLOUD_INIT_MARKERS {
+            let payload = format!("{marker} x\n{REACHABLE}");
+            assert_eq!(appliance_user_data(payload.as_bytes()), None, "{marker}");
+        }
+        for payload in [
+            "#cloud-config-archive\n- x\n",
+            "#include-once\nhttp://x\n",
+            "  #cloud-config\n",
+        ] {
+            assert_eq!(appliance_user_data(payload.as_bytes()), None, "{payload}");
+        }
     }
 
     #[test]
