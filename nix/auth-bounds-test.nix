@@ -64,6 +64,20 @@ let
             answer = {"transport_error": text.decode(errors="replace")[:300]}
         return status, answer
 
+    def wait_ready(source, token, transaction_id, budget=25):
+        # The API applies asynchronously (a systemd-run worker); confirm only a
+        # ready transaction, exactly as the console gates "Keep change" on
+        # pending.ready. Budget stays inside the driver's 30 s checkpoints.
+        deadline = time.monotonic() + budget
+        while True:
+            status, state = request(source, "GET", "/api/v1/config/transaction", token=token)
+            pending = state.get("pending") or {}
+            assert status == 200 and pending.get("id") == transaction_id, (status, state)
+            if pending.get("ready"):
+                return
+            assert time.monotonic() < deadline, ("provisional apply never became ready", state)
+            time.sleep(0.2)
+
     def login(source, username="admin", password=PASSWORD, **kwargs):
         return request(source, "POST", "/api/v1/login",
             {"username": username, "password": password}, **kwargs)
@@ -195,6 +209,7 @@ let
         checkpoint("viewer-refused")
         status, result = request(source, "PUT", "/api/v1/config", candidate, admin)
         assert status == 200 and result.get("pending", {}).get("id"), (status, result.get("error"))
+        wait_ready(source, admin, result["pending"]["id"])
         status, result = request(source, "POST", "/api/v1/config/confirm",
             {"id": result["pending"]["id"]}, admin)
         assert status == 200, (status, result.get("error"))
@@ -204,6 +219,7 @@ let
         # Restore through the same authenticated product transaction, not a file edit.
         status, result = request(source, "PUT", "/api/v1/config", original, admin)
         assert status == 200 and result.get("pending", {}).get("id"), (status, result.get("error"))
+        wait_ready(source, admin, result["pending"]["id"])
         status, result = request(source, "POST", "/api/v1/config/confirm",
             {"id": result["pending"]["id"]}, admin)
         assert status == 200, (status, result.get("error"))
@@ -281,15 +297,21 @@ in pkgs.testers.runNixOSTest {
                 # Python-only redirect leaves the parent's stdout open until
                 # the checkpoint expires, preventing the driver from replying.
                 client.succeed("(set +e; ${pkgs.python3}/bin/python3 ${client} privilege; echo $? >/tmp/auth-privilege.exit) </dev/null >/tmp/auth-privilege.log 2>&1 &")
-                fw.wait_until_succeeds("test -e /tmp/shared/auth-bounds-viewer-refused", timeout=30)
-                assert fw.succeed("sha256sum /var/lib/sentinel/appliance.toml") == original
-                assert fw.succeed("hostname") == hostname
-                fw.succeed("touch /tmp/shared/auth-bounds-viewer-refused-checked")
-                fw.wait_until_succeeds("test -e /tmp/shared/auth-bounds-admin-applied", timeout=30)
-                assert fw.succeed("hostname").strip() == "auth-admin-confirmed"
-                assert fw.succeed("sha256sum /var/lib/sentinel/appliance.toml") != original
-                fw.succeed("touch /tmp/shared/auth-bounds-admin-applied-checked")
-                client.wait_until_succeeds("test -e /tmp/auth-privilege.exit", timeout=30)
+                try:
+                    fw.wait_until_succeeds("test -e /tmp/shared/auth-bounds-viewer-refused", timeout=30)
+                    assert fw.succeed("sha256sum /var/lib/sentinel/appliance.toml") == original
+                    assert fw.succeed("hostname") == hostname
+                    fw.succeed("touch /tmp/shared/auth-bounds-viewer-refused-checked")
+                    fw.wait_until_succeeds("test -e /tmp/shared/auth-bounds-admin-applied", timeout=30)
+                    assert fw.succeed("hostname").strip() == "auth-admin-confirmed"
+                    assert fw.succeed("sha256sum /var/lib/sentinel/appliance.toml") != original
+                    fw.succeed("touch /tmp/shared/auth-bounds-admin-applied-checked")
+                    client.wait_until_succeeds("test -e /tmp/auth-privilege.exit", timeout=30)
+                finally:
+                    # Keep the client's own account on every exit path: a driver
+                    # timeout above otherwise discards it with the VM.
+                    print("auth-privilege client log:\n" + client.execute(
+                        "cat /tmp/auth-privilege.log 2>&1; echo exit=$(cat /tmp/auth-privilege.exit 2>/dev/null)")[1])
                 code = client.succeed("cat /tmp/auth-privilege.exit").strip()
                 output = client.succeed("cat /tmp/auth-privilege.log")
                 assert code == "0", output
