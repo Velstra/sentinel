@@ -48,7 +48,7 @@ let
   # fault). An appliance does not forward its journal to a console. The full
   # journal stays available to the diagnostics through journalctl.
   quietConsole = { lib, ... }: {
-    services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+    services.journald.settings.Journal.MaxLevelConsole = lib.mkForce "warning";
   };
   firewall = number: priority: { lib, ... }: {
     imports = [ self.nixosModules.sentinel quietConsole ]
