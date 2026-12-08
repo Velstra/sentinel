@@ -65,10 +65,12 @@
   (1.0.0 to 1.0.5). Automatic blocking already spared every peer the
   configuration names, but a gateway learned at run time over DHCP or PPPoE is
   in no configuration, so one alert with a forged source address could cut the
-  uplink for the block period. Before each new block the watcher now reads the
-  next hops of every default route (IPv4 and IPv6, every table, the peer of a
-  point-to-point uplink) and never blocks one. A failed read keeps the last
-  next hops it knew.
+  uplink for the block period. The watcher now reads the next hops of every
+  default route (IPv4 and IPv6, every table, the peer of a point-to-point
+  uplink) when it starts and then at most every 10 seconds, only for an
+  address it is about to block, and never blocks one of them. A read that
+  hangs is stopped after 2 seconds, a failed read keeps the next hops last
+  read, and until the routes have been read once nothing is blocked.
 - **Off-box config archives keep one group, and two unit tests pass on
   developer hosts** (1.0.0 to 1.0.5). Saving a configuration as an ordinary
   user handed the revision archive to `wheel` whenever that user was in it,
