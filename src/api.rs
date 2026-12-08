@@ -3728,6 +3728,12 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        // The CLI's `curl -f` discards the body, so a 500's reason (a failed
+        // live apply during pairing, say) reached nobody. The message is the
+        // one already sent to the authenticated caller.
+        if self.status.is_server_error() {
+            eprintln!("api: HTTP {}: {}", self.status.as_u16(), self.message);
+        }
         let mut response = (self.status, Json(json!({ "error": self.message }))).into_response();
         if let Some(seconds) = self.retry_after {
             response

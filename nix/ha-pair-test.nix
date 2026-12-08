@@ -75,7 +75,9 @@ let
     services.velstra.interface=lib.mkForce "eth1";
     services.velstra.appliance=lib.mkForce (seed node
       (pkgs.lib.toLower (qemuCommon.qemuNicMac 3 config.virtualisation.test.nodeNumber)));
-    systemd.services.velstra.environment.RUST_LOG=lib.mkForce "velstra=info,velstra::conntrack_sync::secure=debug";
+    systemd.services.velstra.environment.RUST_LOG=lib.mkForce "velstra=info,velstra::conntrack_sync::secure=debug,velstra::ha=debug";
+    # "HA authority renewal unavailable" (a failed witness exchange) is debug.
+    systemd.services.wren.environment.RUST_LOG=lib.mkForce "info,wren::vrrp=debug";
     environment.systemPackages=[pkgs.python3 pkgs.curl pkgs.bpftools pkgs.dig pkgs.iptables];
   };
 in pkgs.testers.runNixOSTest {
@@ -204,6 +206,12 @@ in pkgs.testers.runNixOSTest {
             print(f"KNOWN LIMIT (ha.md two-node): {label}: {dropped} VIP withdrawals, term {term}")
             assert seen=={term},("the two-node sole member did not recover its term",label,term,sorted(seen))
             return
+        if not (seen=={term} and dropped==0):
+            # What decides the cause next time: the member's witness exchanges
+            # and takeover steps, and the witness's own timing around them.
+            print(member.execute("journalctl -u wren -u velstra -o short-monotonic --no-pager --since -90s | grep -Ei 'witness|authority|renewal|promot|gate|takeover|withdraw' | tail -n 100")[1])
+            if witness_node is not None:
+                print(witness_node.execute("journalctl -o short-monotonic --no-pager --since -90s | grep -v kernel | tail -n 60; ls -l --time-style=full-iso /var/lib/sentinel/witness/")[1])
         assert seen=={term} and dropped==0,("the sole member did not hold its VIPs: "+label,term,sorted(seen),dropped,member.execute("journalctl -u wren -o cat --no-pager | grep 'HA VIP withdrawal decision' | tail -n 3")[1])
     def sole_member_holds(member):
         # With its peer down, the remaining member is the only owner there is:
@@ -268,7 +276,12 @@ in pkgs.testers.runNixOSTest {
     assert primary.succeed("sha256sum /var/lib/sentinel/appliance.toml").split()[0]==before
     assert secondary.succeed("sha256sum /var/lib/sentinel/appliance.toml").split()[0]==secondary_before
     started=time.monotonic()
-    primary.succeed("su admin -c " + shlex.quote("printf %s '${secret}' | sentinel ha pair 10.3.0.2:8080 ${pairArguments} --secret-stdin"))
+    try:
+        primary.succeed("su admin -c " + shlex.quote("printf %s '${secret}' | sentinel ha pair 10.3.0.2:8080 ${pairArguments} --secret-stdin"))
+    except Exception:
+        # The CLI's curl -f drops a refusal's body; the API now logs 5xx reasons.
+        print(secondary.execute("journalctl -u sentinel-api -u velstra -u wren -o short-monotonic --no-pager --since -60s | tail -n 120")[1])
+        raise
     assert time.monotonic()-started<30,"one-command HA pairing exceeded 30 seconds"
     wait_role(primary,"Master")
     primary.wait_until_succeeds("ip -o addr show eth1 | grep -q 10.1.0.100",timeout=20)
