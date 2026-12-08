@@ -138,39 +138,69 @@ in pkgs.testers.runNixOSTest {
     invalid_count = 0
     password_trace = []
 
+    # The pinned driver records only COMPLETE serial lines (it iterates QEMU's
+    # stdout by line). The prompt "Unlock the Sentinel data volume: (press TAB
+    # for no echo) " ends without a newline, so it reaches get_console_log()
+    # only when later output completes that line, and a box waiting for its
+    # passphrase is quiet. The password agent's own journal line for every
+    # query it starts on the serial console always ends in a newline, so the
+    # test counts those instead of waiting for the prompt text.
+    QUERY = "Starting password query on /dev/ttyS0."
+    # The agent echoes one bullet per key it reads; the kernel tty would echo
+    # the text itself. Seeing bullets proves the real prompt consumed the keys.
+    BULLET = "•"
+    # The agent logs QUERY just before it writes the prompt and switches the tty
+    # to its own mode; let that finish before typing. Not a correctness wait:
+    # answer() proves afterwards that the agent read the keys.
+    PROMPT_SETTLE = 1.0
+
+    def queries():
+        return installed.get_console_log().count(QUERY)
+
+    def answer(text):
+        time.sleep(PROMPT_SETTLE)
+        sent = len(installed.get_console_log())
+        installed.send_console(text + "\n")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            echoed = installed.get_console_log()[sent:]
+            assert text not in echoed, "passphrase echoed in clear: typed before the agent's prompt"
+            if BULLET in echoed:
+                return sent
+            time.sleep(0.1)
+        raise AssertionError("the password agent never read the typed passphrase")
+
     def console_unlock():
         global unlock_count, invalid_count
         if not encrypted:
             return
         deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            if "Unlock the Sentinel data volume" in installed.get_console_log():
-                if unlock_count == 0:
-                    for attempt in range(1, invalid_expected + 1):
-                        baseline = len(installed.get_console_log())
-                        installed.send_console(secret + "-incorrect-" + str(attempt) + "\n")
-                        retry_deadline = time.monotonic() + 30
-                        while time.monotonic() < retry_deadline:
-                            fragment = installed.get_console_log()[baseline:]
-                            refusal = f"attempt {attempt}/3 failed"
-                            assert "data volume unlocked" not in fragment, fragment
-                            # Two writers share the serial console: the password
-                            # agent prints the next prompt itself, journald forwards
-                            # the refusal line. Either can land first, so the fresh
-                            # prompt is any prompt after the wrong key was sent (the
-                            # previous one was already on screen at the baseline).
-                            if refusal in fragment and "Unlock the Sentinel data volume" in fragment:
-                                invalid_count += 1
-                                password_trace.append({"attempt":attempt,"explicit_refusal":True,"unlocked_before_correct_key":False})
-                                break
-                            time.sleep(0.1)
-                        else:
-                            raise AssertionError("wrong password did not produce an explicit refusal and a fresh real prompt")
-                installed.send_console(secret + "\n")
-                unlock_count += 1
-                return
+        while queries() < 1:
+            if time.monotonic() >= deadline:
+                raise AssertionError("real console unlock prompt did not appear")
             time.sleep(0.1)
-        raise AssertionError("real console unlock prompt did not appear")
+        if unlock_count == 0:
+            for attempt in range(1, invalid_expected + 1):
+                before = queries()
+                sent = answer(secret + "-incorrect-" + str(attempt))
+                refusal = f"attempt {attempt}/3 failed"
+                retry_deadline = time.monotonic() + 30
+                while time.monotonic() < retry_deadline:
+                    fragment = installed.get_console_log()[sent:]
+                    assert "data volume unlocked" not in fragment, fragment
+                    # A fresh real prompt is a NEW agent query on ttyS0, counted
+                    # by its newline-terminated journal line; the prompt text of
+                    # the previous query is completed by the bullet line and
+                    # proves nothing about a new one.
+                    if refusal in fragment and queries() > before:
+                        invalid_count += 1
+                        password_trace.append({"attempt":attempt,"explicit_refusal":True,"unlocked_before_correct_key":False})
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise AssertionError("wrong password did not produce an explicit refusal and a fresh real prompt")
+        answer(secret)
+        unlock_count += 1
 
     def healthy():
         installed.wait_for_unit("multi-user.target")
