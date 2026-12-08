@@ -55,9 +55,10 @@
   the other secrets for accounts, but returned `[services.alerts] webhook` in
   clear, and an incoming-webhook URL carries the token that lets anyone post
   as the box. Each URL now reads as `__redacted__`. A document written back
-  with the markers keeps the URLs at their positions, also when entries are
-  replaced or appended; a list that lost an entry is refused, because the
-  markers no longer say which URL is which.
+  keeps the stored URLs when it sends all their markers, in order, optionally
+  followed by new URLs; any other mix of markers and URLs is refused, because
+  the markers cannot say which URL was removed or moved, and the client has
+  to send every URL instead.
   A failed delivery is logged with the webhook's scheme and host only, no
   longer with the whole URL.
 - **An IPS alert can no longer block the uplink's DHCP or PPPoE gateway**

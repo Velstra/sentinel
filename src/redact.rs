@@ -294,31 +294,45 @@ fn secret_list_mut<'a>(key: &str, value: &'a mut Value) -> Option<&'a mut Vec<Va
         .flatten()
 }
 
-/// Put back the secrets of a [`SECRET_LISTS`] list. Its elements are bare
-/// strings with no name to match by, and the reader saw every one as the same
-/// marker, so a marker can only mean "the entry at this position". That holds
-/// while no entry was removed: the list is unchanged, entries were replaced in
-/// place, or new ones were appended. A shorter list lost an entry, and which
-/// one is unknowable from markers, so every marker in it is reported rather
-/// than handed a neighbour's secret.
+/// Put back the secrets of a [`SECRET_LISTS`] list.
+///
+/// Its elements are bare strings with no name to match by, and the reader saw
+/// every one as the same marker, so markers can only ever mean "the stored
+/// list, unchanged". A list holding markers is therefore accepted in one shape
+/// only: exactly as many markers as there are stored entries, first, then any
+/// new literal entries (an unchanged list, or an append). Every other mix is
+/// ambiguous: stored `[a, b, c]` sent back as `[marker, marker, d]` may have
+/// deleted `b` or replaced `c`, and a moved marker says nothing about which
+/// URL moved. Those lists are refused whole, untouched, with one entry in
+/// `unmatched`; a list with no marker is a plain replacement.
 fn restore_list(
     items: &mut [Value],
     originals: Option<&Vec<Value>>,
     path: &str,
     unmatched: &mut Vec<String>,
 ) {
-    let originals = originals.filter(|o| items.len() >= o.len());
-    for (index, item) in items.iter_mut().enumerate() {
-        if item.as_str() != Some(REDACTED) {
-            continue;
-        }
-        match originals
-            .and_then(|o| o.get(index))
-            .filter(|o| o.is_string() && o.as_str() != Some(REDACTED))
-        {
-            Some(original) => *item = original.clone(),
-            None => unmatched.push(format!("{path}[#{index}]")),
-        }
+    let is_marker = |v: &Value| v.as_str() == Some(REDACTED);
+    if !items.iter().any(is_marker) {
+        return;
+    }
+    let kept = originals.map_or(0, Vec::len);
+    let unchanged_then_appended = kept > 0
+        && items.len() >= kept
+        && items[..kept].iter().all(is_marker)
+        && !items[kept..].iter().any(is_marker)
+        && originals
+            .into_iter()
+            .flatten()
+            .all(|o| o.is_string() && !is_marker(o));
+    if !unchanged_then_appended {
+        unmatched.push(format!(
+            "{path} (redacted URLs can only be kept all together and in order, with new \
+             ones appended after them; to remove, replace or reorder one, send every URL)"
+        ));
+        return;
+    }
+    for (item, original) in items.iter_mut().zip(originals.into_iter().flatten()) {
+        *item = original.clone();
     }
 }
 
@@ -786,10 +800,10 @@ mod tests {
     }
 
     /// An alert webhook is its own bearer credential: whoever reads the URL
-    /// can post as the box. Every URL is redacted, and a marker written back
-    /// keeps the URL at its position while no entry before it was removed.
+    /// can post as the box. Every URL is redacted, and markers written back
+    /// keep the stored list only whole and in order, new URLs appended.
     #[test]
-    fn alert_webhook_urls_are_secrets_restored_by_position() {
+    fn alert_webhook_urls_are_secrets_kept_only_whole_and_in_order() {
         let one = "https://hooks.example.test/services/zq-webhook-token-one";
         let two = "https://hooks.example.test/services/zq-webhook-token-two";
         let current = serde_json::json!({"services":{"alerts":{"webhook":[one, two]}}});
@@ -818,24 +832,42 @@ mod tests {
             appended["services"]["alerts"]["webhook"],
             serde_json::json!([one, two, added])
         );
-        let mut replaced = serde_json::json!({"services":{"alerts":{"webhook":[REDACTED, added]}}});
-        assert!(restore_redacted(&mut replaced, &current).is_empty());
+        // An all-literal list is a plain replacement and needs no stored URL.
+        let mut literal = serde_json::json!({"services":{"alerts":{"webhook":[added]}}});
+        assert!(restore_redacted(&mut literal, &current).is_empty());
         assert_eq!(
-            replaced["services"]["alerts"]["webhook"],
-            serde_json::json!([one, added])
+            literal["services"]["alerts"]["webhook"],
+            serde_json::json!([added])
         );
-        // One entry fewer: which one went is unknowable from markers, so none
-        // is guessed.
-        let mut shorter = serde_json::json!({"services":{"alerts":{"webhook":[REDACTED]}}});
-        assert_eq!(
-            restore_redacted(&mut shorter, &current),
-            vec!["services.alerts.webhook[#0]".to_string()]
+
+        // Anything else that mixes markers in is ambiguous, and refused whole:
+        // markers say nothing about which URL a client deleted or moved.
+        let three = "https://hooks.example.test/services/zq-webhook-token-three";
+        let stored = serde_json::json!({"services":{"alerts":{"webhook":[one, two, three]}}});
+        let refused = |list: serde_json::Value, current: &Value| {
+            let mut candidate = serde_json::json!({"services":{"alerts":{"webhook":list}}});
+            let before = candidate.clone();
+            let unmatched = restore_redacted(&mut candidate, current);
+            assert_eq!(unmatched.len(), 1, "{unmatched:?}");
+            assert!(
+                unmatched[0].starts_with("services.alerts.webhook ")
+                    && unmatched[0].contains("send every URL"),
+                "{unmatched:?}"
+            );
+            assert_eq!(candidate, before, "nothing restored into a refused list");
+        };
+        // Stored [a, b, c], sent [R, R, d]: b deleted and c replaced, or c
+        // deleted and d appended? Positional restore would keep a and b.
+        refused(serde_json::json!([REDACTED, REDACTED, added]), &stored);
+        refused(serde_json::json!([REDACTED, added]), &current);
+        refused(serde_json::json!([added, REDACTED, REDACTED]), &current);
+        refused(serde_json::json!([REDACTED, added, REDACTED]), &current);
+        refused(serde_json::json!([REDACTED]), &current);
+        refused(
+            serde_json::json!([REDACTED, REDACTED, added, REDACTED]),
+            &current,
         );
-        let mut invented = serde_json::json!({"services":{"alerts":{"webhook":[REDACTED]}}});
-        assert_eq!(
-            restore_redacted(&mut invented, &serde_json::json!({})),
-            vec!["services.alerts.webhook[#0]".to_string()]
-        );
+        refused(serde_json::json!([REDACTED]), &serde_json::json!({}));
 
         let dir =
             std::env::temp_dir().join(format!("sentinel-redact-webhook-{}", std::process::id()));
