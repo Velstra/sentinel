@@ -3403,8 +3403,6 @@ fn wren_show(words: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// `wren show <first> <rest…>` with vtysh-style plural aliases mapped onto
-/// wren's singular words (`neighbors` → `neighbors` is already wren's own).
 /// wren keeps one BFD view, the session table, and answers it to `show bfd`
 /// (also `sessions` and `neighbors`). Operators also type `show bfd peers`,
 /// the spelling other routers use, which wren refused as an unknown command;
@@ -3418,6 +3416,8 @@ fn bfd_show_words(rest: &[&str]) -> Result<[&'static str; 1]> {
     }
 }
 
+/// `wren show <first> <rest…>` with vtysh-style plural aliases mapped onto
+/// wren's singular words (`neighbors` → `neighbors` is already wren's own).
 fn wren_show_words(first: &str, rest: &[&str]) -> Result<()> {
     let mut words = vec![first];
     words.extend(rest);
