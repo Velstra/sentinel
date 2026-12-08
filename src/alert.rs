@@ -138,7 +138,7 @@ pub fn deliver(alerts: &Alerts, alert: &Alert) -> usize {
     for url in &alerts.webhook {
         match post_webhook(url, &body) {
             Ok(()) => delivered += 1,
-            Err(e) => eprintln!("alert: webhook {url} failed: {e:#}"),
+            Err(e) => eprintln!("{}", webhook_failure_line(url, &format!("{e:#}"))),
         }
     }
     if alerts.mail.is_deliverable() {
@@ -148,6 +148,39 @@ pub fn deliver(alerts: &Alerts, alert: &Alert) -> usize {
         }
     }
     delivered
+}
+
+/// What the journal may say about a webhook: its scheme and host (with the
+/// port), never the userinfo, path or query. The rest of an incoming-webhook
+/// URL is the bearer token, and every read of the configuration redacts it
+/// for accounts; a journal line must not hand it out instead.
+fn webhook_label(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "<webhook>".to_string();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        || host.is_empty()
+    {
+        return "<webhook>".to_string();
+    }
+    format!("{scheme}://{host}")
+}
+
+/// The journal line for a failed delivery to `url`, with the URL itself
+/// scrubbed from `error` too: curl may quote it.
+fn webhook_failure_line(url: &str, error: &str) -> String {
+    let label = webhook_label(url);
+    format!(
+        "alert: webhook {label} failed: {}",
+        error.replace(url, &label)
+    )
 }
 
 /// POST the JSON body to `url` with curl (already pinned in the image for the
@@ -378,5 +411,26 @@ mod tests {
     #[test]
     fn delivering_with_no_targets_is_a_no_op() {
         assert_eq!(deliver(&Alerts::default(), &Alert::unit_failure("x")), 0);
+    }
+
+    /// A webhook URL is a bearer credential and is redacted from every read
+    /// of the configuration; the journal line for a failed delivery must not
+    /// print it either. Only scheme and host (and port) are logged, and the
+    /// whole URL is scrubbed from what curl said.
+    #[test]
+    fn a_failed_webhook_is_logged_without_its_secret_parts() {
+        let url =
+            "https://user:pw@hooks.example.test:8443/services/T0/B0/zq-secret-token?x=zq-query";
+        assert_eq!(webhook_label(url), "https://hooks.example.test:8443");
+        assert_eq!(
+            webhook_label("http://[2001:db8::1]/zq-path"),
+            "http://[2001:db8::1]"
+        );
+        assert_eq!(webhook_label("not a url zq-secret"), "<webhook>");
+        let line = webhook_failure_line(url, &format!("curl exited 6: could not reach {url}"));
+        assert!(line.contains("https://hooks.example.test:8443"), "{line}");
+        for secret in ["zq-secret-token", "zq-query", "user:pw", "/services/"] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
     }
 }
