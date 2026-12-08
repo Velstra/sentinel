@@ -113,6 +113,25 @@ in pkgs.testers.runNixOSTest {
         assert digest(running) == confirmed_hash
         assert digest(saved) == saved_hash
         machine.succeed("systemctl is-active velstra.service")
+
+    with subtest("the root rollback service reinstalls a service secret"):
+        # The rollback runs as root under systemd-run, where /run/wrappers/bin
+        # (sudo) is not on PATH: a secret install that still went through sudo
+        # failed the revert with MIXED STATE and kept the unit retained.
+        conf = "/run/sentinel/snmpd.conf"
+        configure(["set services snmp community qa-baseline-community",
+                   "set services snmp allow 127.0.0.0/8", "commit"])
+        machine.succeed("grep -q qa-baseline-community " + conf)
+        configure(["set services snmp community qa-candidate-community",
+                   "set system hostname fw-c4", "commit-confirm 10"])
+        machine.succeed("hostname | grep -x fw-c4 && grep -q qa-candidate-community " + conf)
+        requested = machine.succeed("sentinel confirm-rollback 2>&1")
+        assert "rollback scheduled" in requested, requested
+        restored("fw-c1")
+        machine.succeed("grep -q qa-baseline-community " + conf)
+        machine.fail("grep -q qa-candidate-community " + conf)
+        journal = machine.succeed("journalctl -u sentinel-confirm.service --no-pager")
+        assert "MIXED STATE" not in journal and "running `sudo" not in journal, journal[-3000:]
     print("COMMITCONFIRM_CURRENT_CONTRACT_PASS", flush=True)
   '';
 }
