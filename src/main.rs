@@ -3025,7 +3025,7 @@ fn show_op(args: &[String]) -> Result<()> {
         ["history", series] => show_history(series, "minute"),
         ["history", series, res] => show_history(series, res),
         ["multicast", "groups"] => run_show(&ip, &["maddr", "show"]),
-        ["bfd", rest @ ..] => wren_show_words("bfd", rest),
+        ["bfd", rest @ ..] => wren_show(&bfd_show_words(rest)?),
 
         // Firewall / NAT.
         ["firewall"] => {
@@ -3285,7 +3285,7 @@ fn show_op(args: &[String]) -> Result<()> {
              show ip rip | show ipv6 ripng\n  \
              show isis [neighbors|interfaces|database]\n  \
              show babel [neighbors|routes]\n  \
-             show vrrp | show ha | show bfd [sessions]\n  \
+             show vrrp | show ha | show bfd [sessions|peers]\n  \
              show firewall [statistics|capacity|counters|events|states|log]\n  \
              show flows [| top-talkers]        live state table / hosts by volume\n  \
              show nat                          NAT configuration\n  \
@@ -3401,6 +3401,19 @@ fn wren_show(words: &[&str]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// wren keeps one BFD view, the session table, and answers it to `show bfd`
+/// (also `sessions` and `neighbors`). Operators also type `show bfd peers`,
+/// the spelling other routers use, which wren refused as an unknown command;
+/// every accepted spelling is sent as the bare `show bfd`.
+fn bfd_show_words(rest: &[&str]) -> Result<[&'static str; 1]> {
+    match rest {
+        [] | ["peers" | "peer" | "sessions" | "session" | "neighbors" | "neighbours"] => {
+            Ok(["bfd"])
+        }
+        _ => anyhow::bail!("usage: show bfd [sessions|peers]"),
+    }
 }
 
 /// `wren show <first> <rest…>` with vtysh-style plural aliases mapped onto
@@ -4288,6 +4301,24 @@ async fn ports(endpoint: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{boot_late_source, firewall_events_since_query, firewall_log_args};
+
+    #[test]
+    fn show_bfd_spellings_reach_the_one_session_table() {
+        for rest in [
+            &[][..],
+            &["peers"],
+            &["sessions"],
+            &["neighbors"],
+            &["neighbours"],
+        ] {
+            assert_eq!(super::bfd_show_words(rest).unwrap(), ["bfd"], "{rest:?}");
+        }
+        let refused = super::bfd_show_words(&["peers", "extra"])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("show bfd [sessions|peers]"), "{refused}");
+        assert!(super::bfd_show_words(&["routes"]).is_err());
+    }
 
     #[test]
     fn console_refresh_distinguishes_automatic_from_an_explicit_selected_file() {

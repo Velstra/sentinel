@@ -108,7 +108,16 @@ fn protect_local(config_path: &Path, create: bool) -> Result<Option<File>> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let owner = std::fs::metadata(parent)?;
-    let gid = crate::system::wheel_gid().unwrap_or(owner.gid());
+    // Only root hands the archive to `wheel`, as `install_config_file` does
+    // for the saved config: anyone else owns the parent (an off-box save), the
+    // revisions it writes keep its own group, and fchown to `wheel` either
+    // fails (EPERM, or EINVAL in a rootless namespace) or, for a member of
+    // `wheel`, leaves the directory in one group and new revisions in another.
+    let gid = if crate::system::is_root() {
+        crate::system::wheel_gid().unwrap_or(owner.gid())
+    } else {
+        owner.gid()
+    };
     // Remove public traversal FIRST, including on legacy 0755 directories.
     // Keep wheel access (like the saved config), but no group write permission.
     permissions(&directory, owner.uid(), gid, 0o750)?;

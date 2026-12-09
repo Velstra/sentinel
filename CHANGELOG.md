@@ -45,6 +45,51 @@
   `systemd-veritysetup@usr.service`. The installer now locks the target disk
   against udev's re-read and keeps those partitions open while it writes the
   table, so they are never removed.
+- **`show bfd peers` shows the BFD sessions** (1.0.0 to 1.0.5). The routing
+  daemon has one BFD view, the session table, and refused `show bfd peers`, the
+  spelling other routers use, as an unknown command. `show bfd`, `show bfd
+  sessions` and `show bfd peers` now all show it, and completion offers both
+  words after `run show bfd`.
+- **A read-only account no longer sees the alert webhook URLs** (1.0.0 to
+  1.0.5). The API and every `show` redacted SNMP communities, routing keys and
+  the other secrets for accounts, but returned `[services.alerts] webhook` in
+  clear, and an incoming-webhook URL carries the token that lets anyone post
+  as the box. Each URL now reads as `__redacted__`. A document written back
+  keeps the stored URLs when it sends all their markers, in order, optionally
+  followed by new URLs; any other mix of markers and URLs is refused, because
+  the markers cannot say which URL was removed or moved, and the client has
+  to send every URL instead.
+  The console edits such a list by difference: the URLs it cannot read stay
+  as they are, typed URLs are added, and clearing the field removes them all;
+  picking out one hidden URL is refused at the field, which says so, instead
+  of staging a write the box refuses.
+  A failed delivery, and a refused webhook in a configuration, are named by
+  the webhook's scheme and host only, no longer by the whole URL.
+- **An IPS alert can no longer block the uplink's DHCP or PPPoE gateway**
+  (1.0.0 to 1.0.5). Automatic blocking already spared every peer the
+  configuration names, but a gateway learned at run time over DHCP or PPPoE is
+  in no configuration, so one alert with a forged source address could cut the
+  uplink for the block period. The watcher now reads the next hops of every
+  default route (IPv4 and IPv6, every table, the peer of a point-to-point
+  uplink) when it starts and then at most every 10 seconds, only for an
+  address it is about to block, and never blocks one of them. A read that
+  hangs is stopped after 2 seconds, a failed read keeps the next hops last
+  read, and until the routes have been read once nothing is blocked.
+- **Off-box config archives keep one group, and two unit tests pass on
+  developer hosts** (1.0.0 to 1.0.5). Saving a configuration as an ordinary
+  user handed the revision archive to `wheel` whenever that user was in it,
+  while the revisions written into it kept the user's own group; on the
+  appliance, where root writes it, nothing changes. The automatic-TLS test
+  compared the certificate lifetime to the second, which OpenSSL 4 decides the
+  other way when mint and check fall in the same second; it now allows a
+  minute of slack.
+- **A QoS `bandwidth` with no `discipline` shapes with cake** (1.0.0 to
+  1.0.5). `set interface … qos bandwidth 200mbit` without a discipline was
+  refused at commit, and an operator who missed that refusal saw the link stay
+  unshaped. Cake, the only discipline with a shaper, is now the default, in
+  the CLI as in a saved `[interface.qos]` block, and `show` names the
+  discipline that takes effect. An fq_codel knob with no discipline is still
+  refused, now with a hint to set `discipline fq_codel`.
 
 ### Tested
 

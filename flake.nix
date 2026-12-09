@@ -1382,6 +1382,13 @@
             startLimitIntervalSec = 0;
             # Follows the journal, asks the agent's socket to block.
             serviceConfig = sandboxStrict [ ] // {
+              # It reads the default routes' next hops with `ip -j addr/route`.
+              # In JSON, `ip addr` describes each link's XDP program and calls
+              # bpf() for it, which @system-service leaves out: seccomp killed
+              # `ip` on every read, so the watcher never learned the next hops
+              # and, failing closed, blocked nothing. Without a capability the
+              # kernel answers that call with EPERM and `ip` omits the detail.
+              SystemCallFilter = [ "@system-service" "bpf" ];
               Type = "exec";
               ExecStart = "${sentinel}/bin/sentinel ids-watch";
               Restart = "on-failure";

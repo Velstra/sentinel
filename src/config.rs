@@ -6580,9 +6580,15 @@ pub struct DhcpStaticLease {
 /// egress (roadmap C8). `cake` is a combined shaper + AQM + fairness qdisc (the
 /// right default for a WAN uplink — one `bandwidth` knob kills bufferbloat);
 /// `fq_codel` is a pure flow-queuing AQM with no built-in shaper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `cake` is the default: a `bandwidth` is the usual reason for a QoS block,
+/// and cake is the only discipline that shapes to one. A block that names no
+/// discipline used to be refused at commit, which read as "set but nothing
+/// happens" to an operator who never saw the refusal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QosDiscipline {
+    #[default]
     Cake,
     FqCodel,
 }
@@ -6616,8 +6622,10 @@ pub const CAKE_DIFFSERV_MODES: &[&str] = &[
 /// fields are rejected at validation so a config never silently drops a knob.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Qos {
-    /// The queue discipline: `cake` (shaper + AQM, wants `bandwidth`) or
-    /// `fq_codel` (AQM only — shape it with an outer qdisc or run at line rate).
+    /// The queue discipline: `cake` (shaper + AQM, wants `bandwidth`; the
+    /// default) or `fq_codel` (AQM only — shape it with an outer qdisc or run
+    /// at line rate).
+    #[serde(default)]
     pub discipline: QosDiscipline,
     /// Shaping rate — a tc rate like `"100mbit"` / `"20gbit"` (or `"unlimited"`).
     /// **CAKE only** (CAKE's built-in shaper); set it a few % under the link's
@@ -10800,12 +10808,15 @@ impl Appliance {
         let alerts = &self.services.alerts;
         let mut seen_hook = HashSet::new();
         for url in &alerts.webhook {
+            // Named by scheme and host only: the rest of the URL is its
+            // bearer token, which configuration reads redact for accounts.
+            let shown = crate::alert::webhook_label(url);
             if !(url.starts_with("https://") || url.starts_with("http://")) {
-                bail!("services alerts webhook {url:?}: must be an http(s) URL");
+                bail!("services alerts webhook {shown}: must be an http(s) URL");
             }
             reject_config_token("services alerts webhook", url)?;
             if !seen_hook.insert(url.as_str()) {
-                bail!("services alerts: duplicate webhook {url:?}");
+                bail!("services alerts: duplicate webhook {shown}");
             }
         }
         let mail = &alerts.mail;
@@ -12673,7 +12684,10 @@ pub(crate) fn validate_qos(qos: &Qos) -> Result<()> {
     // Cross-discipline knobs: reject rather than silently ignore.
     if qos.is_cake() {
         if qos.target.is_some() || qos.interval.is_some() || qos.limit.is_some() {
-            bail!("target/interval/limit are fq_codel knobs — not valid on a cake qdisc");
+            bail!(
+                "target/interval/limit are fq_codel knobs — not valid on a cake qdisc \
+                 (cake is the default; set discipline fq_codel to use them)"
+            );
         }
     } else {
         // fq_codel: no built-in shaper or CAKE-specific classification.
@@ -15788,6 +15802,33 @@ address = "dhcp"
 serve-on = ["wan0"]
 "#;
         assert!(Appliance::from_toml(bad).is_err());
+    }
+
+    /// A refused webhook is named by scheme and host only. The rest of an
+    /// incoming-webhook URL is its bearer token, which every configuration read
+    /// redacts for accounts; the commit error must not hand it out instead.
+    #[test]
+    fn a_refused_webhook_is_named_without_its_token() {
+        let base = "[system]\nhostname = \"fw\"\n[services.alerts]\n";
+        let token = "zq-hook-token";
+        for (hooks, expected) in [
+            (
+                format!(
+                    "webhook = [\"https://u:p@hooks.example.test/s/{token}\", \"https://u:p@hooks.example.test/s/{token}\"]"
+                ),
+                "duplicate webhook https://hooks.example.test",
+            ),
+            (
+                format!("webhook = [\"ftp://hooks.example.test/s/{token}?k={token}\"]"),
+                "webhook ftp://hooks.example.test: must be an http(s) URL",
+            ),
+        ] {
+            let err = Appliance::from_toml(&format!("{base}{hooks}\n"))
+                .expect_err("refused")
+                .to_string();
+            assert!(err.contains(expected), "{err}");
+            assert!(!err.contains(token) && !err.contains("u:p"), "{err}");
+        }
     }
 
     #[test]

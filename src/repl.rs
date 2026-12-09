@@ -2528,6 +2528,11 @@ const OP_CLEAR_IDS: &[Cand] = &[
     ("block", "lift the block on one address"),
     ("blocks", "lift every run-time block"),
 ];
+// `run show bfd <Tab>`: both name the one session table.
+const OP_SHOW_BFD: &[Cand] = &[
+    ("sessions", "BFD session table"),
+    ("peers", "BFD session table"),
+];
 const OP_SHOW_TOP: &[Cand] = &[
     ("interfaces", "live interfaces and addresses"),
     ("ip", "IPv4: route / bgp / ospf / rip"),
@@ -4785,7 +4790,10 @@ const PPPOE_FIELDS: &[Cand] = &[
     ("mru", "PPP MRU in bytes (default = mtu or 1492)"),
 ];
 const QOS_FIELDS: &[Cand] = &[
-    ("discipline", "cake (shaper+AQM) or fq_codel (AQM only)"),
+    (
+        "discipline",
+        "cake (shaper+AQM, the default) or fq_codel (AQM only)",
+    ),
     (
         "bandwidth",
         "CAKE shaping rate, e.g. 100mbit (or `unlimited`)",
@@ -5592,6 +5600,7 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["run", "show", "ipv6"] => OP_IPV6,
         ["run", "show", "vpn"] => OP_VPN,
         ["run", "show", "ids"] => OP_IDS,
+        ["run", "show", "bfd"] => OP_SHOW_BFD,
         ["run", "clear"] => OP_CLEAR,
         ["run", "clear", "ids"] => OP_CLEAR_IDS,
         ["run", "clear", "portal"] => OP_CLEAR_PORTAL,
