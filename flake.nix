@@ -12497,6 +12497,18 @@
 
             # The server side saw the lease it handed out.
             fw.succeed("networkctl status eth1")
+            # `show dhcp leases` names that lease from networkd itself: address,
+            # the client's MAC and hostname. It used to scan networkd's state
+            # directories, missed the server's per-interface subdirectory and
+            # reported no leases at all while this client held one.
+            client_ip = client.succeed(
+                "ip -4 -o addr show eth1 | grep -oE '10[.]0[.]0[.][0-9]+' | grep -v '^10.0.0.1$'"
+            ).strip()
+            client_mac = client.succeed("cat /sys/class/net/eth1/address").strip()
+            shown = fw.wait_until_succeeds(
+                "sentinel show dhcp leases | grep -F ' " + client_ip + " '", timeout=20
+            )
+            assert client_mac in shown and " client " in shown and " expires " in shown, shown
           '';
         };
 

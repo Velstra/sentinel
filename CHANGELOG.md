@@ -86,6 +86,14 @@
   show. A udev rule now gives the box's own state, the data partition on the
   disk it booted from or its unlocked encrypted volume, precedence over any
   other disk carrying the label.
+- **`show dhcp leases` lists the addresses the DHCP server handed out**
+  (1.0.0 to 1.0.5). It read networkd's state directories but never the
+  per-interface subdirectory networkd keeps its server leases in, so it said
+  "no DHCP leases" while clients held addresses. What it did print was the
+  box's own lease as a DHCP client, a file systemd 262 no longer writes. It
+  now asks networkd and lists interface, address, MAC, client hostname and
+  expiry (`reserved` for a static lease); the console's DHCP page shows the
+  same. DHCPv6 leases (dnsmasq) are listed as before.
 
 ### Tested
 
@@ -98,6 +106,9 @@
 
 - `checks.state-growth-install` re-installs onto the disk it installed before
   and asserts the running box keeps its state mounted.
+
+- `checks.dhcp` asserts that `show dhcp leases` names the client's address,
+  MAC and hostname.
 
 ## [1.0.5]
 
