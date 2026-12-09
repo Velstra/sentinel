@@ -450,6 +450,12 @@ in
     systemd.services = lib.genAttrs cfg.stateDirServices (_: {
       unitConfig.RequiresMountsFor = [ cfg.stateDir ];
     }) // {
+      # NixOS 26.11 points bootctl's random-seed step at efiSysMountPoint
+      # instead of letting it find the ESP. The ESP is mounted there by
+      # gpt-auto on a single disk, but not on an installed RAID1 (two ESPs,
+      # kept in step by the installer), where the step then failed every boot.
+      systemd-boot-random-seed.unitConfig.ConditionPathIsMountPoint =
+        config.boot.loader.efi.efiSysMountPoint;
       # Tmpfiles runs too late to prepare the source of a local-fs bind mount.
       "${cfg.slotPrefix}-journal-prepare" = {
         unitConfig = {

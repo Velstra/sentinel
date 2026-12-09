@@ -70,9 +70,11 @@ pkgs.testers.runNixOSTest {
         # Wait for normal address reconciliation, never insert a DUT map entry.
         firewall.sleep(3)
         mac = firewall.succeed("cat /sys/class/net/eth1/address").strip()
-        index = int(firewall.succeed("cat /sys/class/net/eth1/ifindex").strip())
-        client_lease = "/run/systemd/netif/leases/" + str(index)
-        lease_written = int(firewall.succeed("stat -c %Y " + client_lease).strip())
+        # networkd stamps every lease it accepts (boot-clock microseconds) and
+        # reports it over its own interface; systemd 262 no longer writes the
+        # per-link lease file this test used to watch.
+        lease_stamp = "networkctl --json=short status eth1 | ${pkgs.jq}/bin/jq -e '.DHCPv4Client.Lease.LeaseTimestampUSec'"
+        lease_written = int(firewall.succeed(lease_stamp).strip())
         firewall.succeed("systemd-run --unit=qa-dhcp-local ${pkgs.tcpdump}/bin/tcpdump -p -U -s 0 -w /tmp/local-dhcp.pcap -i eth1 'ip proto 17'")
         firewall.wait_until_succeeds("journalctl -u qa-dhcp-local --no-pager | grep -q 'listening on eth1'", timeout=5)
         cases = ["broadcast", "unicast", "foreign-destination", "foreign-client", "wrong-cookie",
@@ -104,9 +106,9 @@ pkgs.testers.runNixOSTest {
         # Genuine renewal, not the synthetic unknown-xid probes: observe a
         # second real authority ACK and retention of the actual lease.
         authority.wait_until_succeeds("test $(journalctl -u qa-late-dhcp --no-pager | grep -c 'DHCPACK(eth1) 198.18.88.100') -ge 2", timeout=90)
-        # networkd dirties/saves the accepted lease on renewal. A server ACK
+        # networkd restamps the lease it accepts on renewal. A server ACK
         # alone, while the old lease is still valid, would not prove delivery.
-        firewall.wait_until_succeeds("test $(stat -c %Y " + client_lease + ") -gt " + str(lease_written), timeout=10)
+        firewall.wait_until_succeeds("test \"$(" + lease_stamp + ")\" -gt " + str(lease_written), timeout=10)
         firewall.succeed("ip -o -4 address show dev eth1 | grep -q '198.18.88.100/'")
         def configure(commands):
             # Exercise the installed CLI and normal live reconciliation, never
@@ -140,11 +142,12 @@ pkgs.testers.runNixOSTest {
         local_probe("policy-removal-recovers", True)
         configure(["set interface eth1 address 198.18.88.100/24"])
         local_probe("static-interface-has-no-DHCP-exemption", False)
-        static_since = int(firewall.succeed("date +%s").strip())
+        # The lease stamp's clock (boot time), read once the address is static.
+        static_since = int(float(firewall.succeed("cut -d' ' -f1 /proc/uptime").strip()) * 1_000_000)
         configure(["set interface eth1 address dhcp"])
         # The static address was the leased one, so its presence alone proves
-        # nothing: wait for a lease networkd wrote after the switch back.
-        firewall.wait_until_succeeds("test $(stat -c %Y " + client_lease + ") -ge " + str(static_since), timeout=75)
+        # nothing: wait for a lease networkd accepted after the switch back.
+        firewall.wait_until_succeeds("test \"$(" + lease_stamp + ")\" -gt " + str(static_since), timeout=75)
         firewall.wait_until_succeeds("ip -o -4 address show dev eth1 | grep -q '198.18.88.100/'", timeout=75)
         # As after the first lease: the agent refreshes its host snapshot for
         # the new address under its closed update gate. A probe sent into that

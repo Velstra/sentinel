@@ -34,7 +34,6 @@ pkgs.testers.runNixOSTest {
       directBoot.enable = false;
       mountHostNixStore = false;
       useEFIBoot = true;
-      useSecureBoot = true;
       efi.variables = vars;
       memorySize = 2048;
       fileSystems = lib.mkVMOverride { };

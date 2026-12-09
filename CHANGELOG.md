@@ -14,6 +14,18 @@
   including a failed prompt or read. If echo cannot be turned off on a
   terminal, the prompt now refuses instead of reading the secret in clear.
 
+- **NixOS 26.11** (nixos-26.05 support ends 2026-12-31). nixpkgs moves to
+  the nixos-26.11 head of 2026-12-05 (`c8885d2`). Security backports the new
+  package set already contains are dropped. glibc carries the 2.44 stable
+  branch up to 2.44-95 (four CVE fixes), and the security floor requires it.
+  Kept for compatibility with saved 1.0 configurations: lego stays at 4.35.2,
+  because lego 5 changes the command line and the state layout the boxes'
+  ACME state was written with, and strongSwan is built with IKEv1, which 6.1
+  leaves out upstream and `ike-version 1` connections need. The kernel stays
+  at 6.18.66. On RAID1 installs, which keep two ESPs and mount neither at
+  `/boot`, systemd-boot's random-seed step is now skipped instead of failing
+  on every boot.
+
 ### Fixed
 
 - **A commit-confirm rollback no longer fails on a box with service
@@ -130,6 +142,9 @@
 
 - `checks.dhcp` asserts that `show dhcp leases` names the client's address,
   MAC and hostname.
+
+- The full VM suite ran on the new base. The checks it failed were fixed and
+  re-run together with every install, boot, state and DHCP check.
 
 ## [1.0.5]
 
