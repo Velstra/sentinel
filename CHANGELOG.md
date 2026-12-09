@@ -90,6 +90,17 @@
   the CLI as in a saved `[interface.qos]` block, and `show` names the
   discipline that takes effect. An fq_codel knob with no discipline is still
   refused, now with a hint to set `discipline fq_codel`.
+- **Re-installing onto a disk an earlier install wrote no longer unmounts
+  the running box's state.** Every installed disk carries the state
+  partition's label, `data`, and the box mounts its state by that label. With
+  two such disks the label's link could point at the other one; rewriting that
+  disk then removed the device under the link, and systemd stopped
+  `/var/lib/sentinel` with every service that needs it, SSH included. At boot
+  the same tie could mount the other disk's state. The tie exists since 1.0.0;
+  systemd 262 on the new base settles it towards the newer disk, which made it
+  show. A udev rule now gives the box's own state, the data partition on the
+  disk it booted from or its unlocked encrypted volume, precedence over any
+  other disk carrying the label.
 
 ### Tested
 
@@ -105,6 +116,9 @@
   identity is removed and that the verity service keeps running.
   `checks.conntrack-reuse` reproduces the TIME_WAIT answer deterministically
   and asserts it reaches the client.
+
+- `checks.state-growth-install` re-installs onto the disk it installed before
+  and asserts the running box keeps its state mounted.
 
 ## [1.0.5]
 

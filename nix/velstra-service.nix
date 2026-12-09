@@ -163,6 +163,12 @@ in
         destination = "/lib/udev/rules.d/12-sentinel-install-target.rules";
         text = builtins.readFile ../udev/12-sentinel-install-target.rules;
       })
+      # This box's own state outranks any other disk carrying LABEL=data.
+      (pkgs.writeTextFile {
+        name = "sentinel-state-label-udev-rules";
+        destination = "/lib/udev/rules.d/61-sentinel-state-label.rules";
+        text = builtins.readFile ../udev/61-sentinel-state-label.rules;
+      })
     ];
 
     systemd.services.sentinel-unlock = {
