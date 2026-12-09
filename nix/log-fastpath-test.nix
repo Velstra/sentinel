@@ -162,7 +162,7 @@ pkgs.testers.runNixOSTest {
           "net.ipv4.conf.default.rp_filter" = 0;
         };
         services.velstra.interface = lib.mkForce "eth1";
-        services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+        services.journald.settings.Journal.MaxLevelConsole = lib.mkForce "warning";
       };
   };
   testScript = ''

@@ -218,9 +218,10 @@ let
             break
         fw.succeed("sleep 0.5")
     assert downed is not None, f"the stop hook never downed the link: {receipt}"
-    dead["unfiltered_window_ms"] = round(1000 * (downed - exited), 1)
+    window_ms = round(1000 * (downed - exited), 1)
+    dead["unfiltered_window_ms"] = window_ms
     save()
-    assert 0 < dead["unfiltered_window_ms"] < 1000, f"the stop hook did not close the link promptly: {receipt}"
+    assert 0 < window_ms < 1000, f"the stop hook did not close the link promptly: {receipt}"
     assert dead["xdp"] == "0" and not dead["pins"].strip(), f"hooks outlived an unpersisted agent: {receipt}"
     assert dead["held"] != "ok", f"the held connection survived without persistence: {receipt}"
   '';

@@ -30,6 +30,7 @@ mod compile;
 mod config;
 mod configsync;
 mod confirm;
+mod dhcp_leases;
 mod diff;
 mod domain;
 mod escalate;
@@ -3185,26 +3186,17 @@ fn show_op(args: &[String]) -> Result<()> {
             Ok(())
         }
 
-        // DHCP (roadmap C7). networkd's built-in server keeps its leases in the
-        // per-interface state directory; dnsmasq (the DHCPv6 half) writes a
-        // lease file of its own. Both are read here rather than in the console,
-        // so the terminal and the browser report the same leases.
+        // DHCP (roadmap C7). networkd's built-in server reports its leases
+        // itself (see dhcp_leases); dnsmasq (the DHCPv6 half) writes a lease
+        // file of its own. Both are read here rather than in the console, so
+        // the terminal and the browser report the same leases.
         ["dhcp"] | ["dhcp", "leases"] => {
             let mut found = false;
-            for dir in ["/var/lib/systemd/network", "/run/systemd/netif/leases"] {
-                if let Ok(entries) = std::fs::read_dir(dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        match std::fs::read_to_string(&path) {
-                            Ok(body) if !body.trim().is_empty() => {
-                                println!("{}:", path.display());
-                                print!("{body}");
-                                found = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+            let leases = dhcp_leases::collect();
+            if !leases.is_empty() {
+                println!("IPv4 (networkd):");
+                print!("{}", dhcp_leases::render(&leases));
+                found = true;
             }
             match std::fs::read_to_string("/run/sentinel/dhcp6/dhcp6.leases") {
                 Ok(body) if !body.trim().is_empty() => {

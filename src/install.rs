@@ -2796,6 +2796,43 @@ mod tests {
         assert!("12-sentinel-install-target.rules" < "13-dm-disk.rules");
     }
 
+    /// A disk the installer wrote carries LABEL=data too. The running box's
+    /// own state (boot-disk partition, or its unlocked `data` volume) must
+    /// outrank it and mdadm's array priority, or rewriting that disk unmounts
+    /// the live `/var/lib/sentinel`.
+    #[test]
+    fn the_running_boxs_state_outranks_other_disks_carrying_its_label() {
+        let rule = include_str!("../udev/61-sentinel-state-label.rules");
+        let active: Vec<&str> = rule
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .collect();
+        assert_eq!(active.len(), 2, "{rule}");
+        for line in &active {
+            assert!(line.contains("ENV{ID_FS_LABEL}==\"data\""), "{line}");
+            assert!(line.contains("OPTIONS+=\"link_priority=200\""), "{line}");
+        }
+        assert!(
+            active[0].contains("ENV{DEVTYPE}==\"partition\""),
+            "{}",
+            active[0]
+        );
+        assert!(
+            active[0].contains("ENV{ID_PART_GPT_AUTO_ROOT_DISK}==\"1\""),
+            "{}",
+            active[0]
+        );
+        assert!(
+            active[1].contains(&format!("ENV{{DM_NAME}}==\"{DATA_MAPPER}\"")),
+            "{}",
+            active[1]
+        );
+        assert!(!rule.contains(INSTALL_MAPPER), "{rule}");
+        // After the rules that set ID_FS_LABEL (dm and disks), so they apply.
+        assert!("13-dm-disk.rules" < "61-sentinel-state-label.rules");
+        assert!("60-persistent-storage.rules" < "61-sentinel-state-label.rules");
+    }
+
     #[test]
     fn the_seed_target_is_the_array_or_the_partition() {
         let sda = disk("sda", 500, false);

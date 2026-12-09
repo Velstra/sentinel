@@ -207,7 +207,7 @@ class ReleaseImageBootContracts(unittest.TestCase):
     def test_exact_artifact_and_no_guest_agent_contract(self):
         self.assertIn("directBoot.enable = false;", NIX)
         self.assertIn("mountHostNixStore = false;", NIX)
-        self.assertIn("useSecureBoot = true;", NIX)
+        self.assertIn("efi.OVMF = pkgs.OVMFFull;", NIX)
         self.assertIn('lib.hasInfix "PRIVATE KEY"', NIX)
         self.assertIn('for number in (1, 2):', SCRIPT)
         self.assertIn('report["source_sha256_before"] = require_digest(source, expected)', SCRIPT)

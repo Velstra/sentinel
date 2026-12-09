@@ -14,6 +14,18 @@
   including a failed prompt or read. If echo cannot be turned off on a
   terminal, the prompt now refuses instead of reading the secret in clear.
 
+- **NixOS 26.11** (nixos-26.05 support ends 2026-12-31). nixpkgs moves to
+  the nixos-26.11 head of 2026-12-05 (`c8885d2`). Security backports the new
+  package set already contains are dropped. glibc carries the 2.44 stable
+  branch up to 2.44-95 (four CVE fixes), and the security floor requires it.
+  Kept for compatibility with saved 1.0 configurations: lego stays at 4.35.2,
+  because lego 5 changes the command line and the state layout the boxes'
+  ACME state was written with, and strongSwan is built with IKEv1, which 6.1
+  leaves out upstream and `ike-version 1` connections need. The kernel stays
+  at 6.18.66. On RAID1 installs, which keep two ESPs and mount neither at
+  `/boot`, systemd-boot's random-seed step is now skipped instead of failing
+  on every boot.
+
 ### Fixed
 
 - **A commit-confirm rollback no longer fails on a box with service
@@ -90,6 +102,25 @@
   the CLI as in a saved `[interface.qos]` block, and `show` names the
   discipline that takes effect. An fq_codel knob with no discipline is still
   refused, now with a hint to set `discipline fq_codel`.
+- **Re-installing onto a disk an earlier install wrote no longer unmounts
+  the running box's state.** Every installed disk carries the state
+  partition's label, `data`, and the box mounts its state by that label. With
+  two such disks the label's link could point at the other one; rewriting that
+  disk then removed the device under the link, and systemd stopped
+  `/var/lib/sentinel` with every service that needs it, SSH included. At boot
+  the same tie could mount the other disk's state. The tie exists since 1.0.0;
+  systemd 262 on the new base settles it towards the newer disk, which made it
+  show. A udev rule now gives the box's own state, the data partition on the
+  disk it booted from or its unlocked encrypted volume, precedence over any
+  other disk carrying the label.
+- **`show dhcp leases` lists the addresses the DHCP server handed out**
+  (1.0.0 to 1.0.5). It read networkd's state directories but never the
+  per-interface subdirectory networkd keeps its server leases in, so it said
+  "no DHCP leases" while clients held addresses. What it did print was the
+  box's own lease as a DHCP client, a file systemd 262 no longer writes. It
+  now asks networkd and lists interface, address, MAC, client hostname and
+  expiry (`reserved` for a static lease); the console's DHCP page shows the
+  same. DHCPv6 leases (dnsmasq) are listed as before.
 
 ### Tested
 
@@ -105,6 +136,15 @@
   identity is removed and that the verity service keeps running.
   `checks.conntrack-reuse` reproduces the TIME_WAIT answer deterministically
   and asserts it reaches the client.
+
+- `checks.state-growth-install` re-installs onto the disk it installed before
+  and asserts the running box keeps its state mounted.
+
+- `checks.dhcp` asserts that `show dhcp leases` names the client's address,
+  MAC and hostname.
+
+- The full VM suite ran on the new base. The checks it failed were fixed and
+  re-run together with every install, boot, state and DHCP check.
 
 ## [1.0.5]
 
