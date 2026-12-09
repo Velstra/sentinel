@@ -28,6 +28,9 @@ pkgs.testers.runNixOSTest {
       directBoot.enable = false;
       mountHostNixStore = false;
       useEFIBoot = true;
+      # Named, not left to the default: this firmware must support Secure
+      # Boot (nixos-26.11 dropped useSecureBoot; OVMFFull always does).
+      efi.OVMF = pkgs.OVMFFull;
       efi.variables = vars;
       memorySize = 2048;
       fileSystems = lib.mkVMOverride { };
