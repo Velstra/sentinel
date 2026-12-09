@@ -132,6 +132,26 @@ try {
    });}finally{holder.remove();}})()`);
   check(state.length>=14&&state.every(s=>s.masked&&s.redacted&&s.exact),JSON.stringify(state));
  });
+ await test('a webhook list this account reads as markers is edited by difference, never rewritten from markers',async()=>{
+  const state=await page.evaluate(`(()=>{
+   const holder=document.createElement('div');document.body.append(holder);
+   try{
+    const f=['webhook','Webhooks',null,'each'],had=REDACTED_MARK+','+REDACTED_MARK+',https://hooks.example.test/seen';
+    const run=(value)=>{const widget=fieldWidget(f,had),hint=el('span');holder.append(widget,hint);
+     const check=bindField(f,widget,hint);widget.value=value;
+     return {valid:check(false),lines:fieldLines([f],[widget],'services alerts',{webhook:had})};};
+    return {
+     append:run(had+',https://hooks.example.test/new'),
+     dropSeen:run(REDACTED_MARK+','+REDACTED_MARK),
+     cleared:run(''),
+     dropHidden:run(REDACTED_MARK+',https://hooks.example.test/seen'),
+     addHidden:run(had+','+REDACTED_MARK),
+    };}finally{holder.remove();}})()`);
+  equal(JSON.stringify(state.append),JSON.stringify({valid:true,lines:['set services alerts webhook https://hooks.example.test/new']}),'append');
+  equal(JSON.stringify(state.dropSeen),JSON.stringify({valid:true,lines:['delete services alerts webhook https://hooks.example.test/seen']}),'remove a readable entry');
+  equal(JSON.stringify(state.cleared),JSON.stringify({valid:true,lines:['delete services alerts webhook']}),'clear all');
+  check(!state.dropHidden.valid&&!state.addHidden.valid,JSON.stringify(state));
+ });
  await test('reverse proxy defaults are HTTP and 443 without leaking the multi-WAN failover default',async()=>{
   await go('services:publishing');
   const state=await page.evaluate(`(()=>{

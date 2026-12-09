@@ -150,11 +150,11 @@ pub fn deliver(alerts: &Alerts, alert: &Alert) -> usize {
     delivered
 }
 
-/// What the journal may say about a webhook: its scheme and host (with the
+/// What the journal or an error may say about a webhook: its scheme and host (with the
 /// port), never the userinfo, path or query. The rest of an incoming-webhook
 /// URL is the bearer token, and every read of the configuration redacts it
 /// for accounts; a journal line must not hand it out instead.
-fn webhook_label(url: &str) -> String {
+pub(crate) fn webhook_label(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return "<webhook>".to_string();
     };

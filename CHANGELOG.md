@@ -59,8 +59,12 @@
   followed by new URLs; any other mix of markers and URLs is refused, because
   the markers cannot say which URL was removed or moved, and the client has
   to send every URL instead.
-  A failed delivery is logged with the webhook's scheme and host only, no
-  longer with the whole URL.
+  The console edits such a list by difference: the URLs it cannot read stay
+  as they are, typed URLs are added, and clearing the field removes them all;
+  picking out one hidden URL is refused at the field, which says so, instead
+  of staging a write the box refuses.
+  A failed delivery, and a refused webhook in a configuration, are named by
+  the webhook's scheme and host only, no longer by the whole URL.
 - **An IPS alert can no longer block the uplink's DHCP or PPPoE gateway**
   (1.0.0 to 1.0.5). Automatic blocking already spared every peer the
   configuration names, but a gateway learned at run time over DHCP or PPPoE is

@@ -5790,11 +5790,17 @@ function bindField(field, widget, hint, label = field[1], required = false) {{
   const firewallPorts = field[0] === "port" && fieldPath.startsWith("firewall rule");
   const updateKey = isUpdateSigningKey(field[0]);
   const updateUrl = isUpdateChannelUrl(field[0]);
+  // Entries this account reads only as markers, as the field was filled.
+  const hidden = field[3] === "each" ? hiddenCount(listOf(widget.value)) : 0;
   let touched = false;
   const check = (show = true) => {{
     let message = "";
     const value = updateKey ? updateSigningKeyValue(widget.value) : String(widget.value || "").trim();
     if (required && !value) message = "Set " + label.toLowerCase() + ".";
+    else if (hidden && value && hiddenCount(listOf(value)) !== hidden) {{
+      message = "This account cannot read these entries, so it cannot pick one out. Keep every "
+        + REDACTED_MARK + ", or clear the field to remove them all.";
+    }}
     else if (updateKey && value) message = updateSigningKeyError(value);
     else if (updateUrl && value && !(value.startsWith("https:" + "//") || value.startsWith("file://"))) {{
       message = "Use an https:" + "// or file:// update URL.";
@@ -6092,6 +6098,16 @@ const CLEARS = {{
   "schedule end": "schedule",
 }};
 
+// What an account reads in place of a secret it may not see (redact::REDACTED).
+// A list of alert webhooks then reads as markers that cannot be told apart, so
+// the console can neither name one of them to delete nor write one back. Such
+// a list is edited by difference: kept markers stay on the appliance untouched,
+// typed URLs are added, and removing a hidden entry means clearing the field
+// (bindField says so rather than staging a write the appliance refuses).
+const REDACTED_MARK = "__redacted__";
+const listOf = (text) => String(text || "").split(",").map((one) => one.trim()).filter(Boolean);
+const hiddenCount = (list) => list.filter((one) => one === REDACTED_MARK).length;
+
 // The commands an edit becomes: a value writes, an emptied field removes. The
 // difference matters — leaving a field blank has to mean "no longer set", not
 // "leave whatever was there".
@@ -6115,6 +6131,16 @@ function fieldLines(fields, widgets, path, before) {{
     // setter the appliance *assigns* — a rule's open days are replaced by the
     // command that writes them — and clearing first would delete the schedule
     // this line is halfway through rewriting.
+    if (f[3] === "each" && hiddenCount(listOf(had))) {{
+      const was = listOf(had), now = listOf(v);
+      for (const one of was) {{
+        if (one !== REDACTED_MARK && !now.includes(one)) push(`delete ${{path}} ${{f[0]}} ${{one}}`);
+      }}
+      for (const one of now) {{
+        if (one !== REDACTED_MARK && !was.includes(one)) push(`set ${{path}} ${{f[0]}} ${{one}}`);
+      }}
+      return;
+    }}
     if (f[3] && f[3] !== "pick" && had) push(`delete ${{path}} ${{f[0]}}`);
     // Some of them take the list in one command; others take one value per
     // command, and writing a comma into those is a refusal.
@@ -11396,6 +11422,17 @@ mod tests {
         }
         // The table era is over; a leftover would be a second language.
         assert!(!html.contains("editorTable"), "a table renderer is back");
+    }
+
+    /// The console recognises a hidden list entry by the marker the appliance
+    /// writes in its place; if the two drifted apart, a hidden webhook list
+    /// would be rewritten from markers again and refused.
+    #[test]
+    fn the_console_knows_the_redaction_marker() {
+        assert!(page().contains(&format!(
+            "const REDACTED_MARK = \"{}\";",
+            crate::redact::REDACTED
+        )));
     }
 
     /// An emptied field has to mean "no longer set", not "leave what was there"
