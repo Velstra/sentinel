@@ -10808,12 +10808,15 @@ impl Appliance {
         let alerts = &self.services.alerts;
         let mut seen_hook = HashSet::new();
         for url in &alerts.webhook {
+            // Named by scheme and host only: the rest of the URL is its
+            // bearer token, which configuration reads redact for accounts.
+            let shown = crate::alert::webhook_label(url);
             if !(url.starts_with("https://") || url.starts_with("http://")) {
-                bail!("services alerts webhook {url:?}: must be an http(s) URL");
+                bail!("services alerts webhook {shown}: must be an http(s) URL");
             }
             reject_config_token("services alerts webhook", url)?;
             if !seen_hook.insert(url.as_str()) {
-                bail!("services alerts: duplicate webhook {url:?}");
+                bail!("services alerts: duplicate webhook {shown}");
             }
         }
         let mail = &alerts.mail;
@@ -15799,6 +15802,33 @@ address = "dhcp"
 serve-on = ["wan0"]
 "#;
         assert!(Appliance::from_toml(bad).is_err());
+    }
+
+    /// A refused webhook is named by scheme and host only. The rest of an
+    /// incoming-webhook URL is its bearer token, which every configuration read
+    /// redacts for accounts; the commit error must not hand it out instead.
+    #[test]
+    fn a_refused_webhook_is_named_without_its_token() {
+        let base = "[system]\nhostname = \"fw\"\n[services.alerts]\n";
+        let token = "zq-hook-token";
+        for (hooks, expected) in [
+            (
+                format!(
+                    "webhook = [\"https://u:p@hooks.example.test/s/{token}\", \"https://u:p@hooks.example.test/s/{token}\"]"
+                ),
+                "duplicate webhook https://hooks.example.test",
+            ),
+            (
+                format!("webhook = [\"ftp://hooks.example.test/s/{token}?k={token}\"]"),
+                "webhook ftp://hooks.example.test: must be an http(s) URL",
+            ),
+        ] {
+            let err = Appliance::from_toml(&format!("{base}{hooks}\n"))
+                .expect_err("refused")
+                .to_string();
+            assert!(err.contains(expected), "{err}");
+            assert!(!err.contains(token) && !err.contains("u:p"), "{err}");
+        }
     }
 
     #[test]
