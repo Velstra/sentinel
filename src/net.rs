@@ -5472,6 +5472,30 @@ end = "17:00"
         assert_eq!(configsync_authority("[2001:db8::1]"), "[2001:db8::1]");
     }
 
+    /// Audit of 1.0.4, P2-5: a `bandwidth` with no `discipline` must shape.
+    /// It defaults to cake, the only discipline with a shaper, through the
+    /// saved-config path as through the CLI.
+    #[test]
+    fn qos_bandwidth_without_a_discipline_renders_a_cake_shaper() {
+        let a = Appliance::from_toml(
+            "[system]\nhostname = \"fw\"\n\n[[interface]]\nname = \"eth2\"\n\
+             zone = \"wan\"\naddress = \"dhcp\"\n\n[interface.qos]\nbandwidth = \"200mbit\"\n",
+        )
+        .expect("a qos block without a discipline loads");
+        let qos = a.interfaces[0].qos.as_ref().unwrap();
+        assert_eq!(qos_qdisc_args(qos).join(" "), "cake bandwidth 200mbit");
+        // An fq_codel knob with no discipline is refused with a pointer to it.
+        let refused = Appliance::from_toml(
+            "[system]\nhostname = \"fw\"\n\n[[interface]]\nname = \"eth2\"\n\
+             zone = \"wan\"\naddress = \"dhcp\"\n\n[interface.qos]\ntarget = \"5ms\"\n",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("discipline fq_codel"),
+            "{refused:#}"
+        );
+    }
+
     #[test]
     fn qos_qdisc_args_renders_cake_and_fq_codel() {
         // CAKE with the full knob set — order is fixed (canonical stamp).
