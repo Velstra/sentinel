@@ -92,7 +92,9 @@ pkgs.testers.runNixOSTest {
         # The lease is gone but the link is up and a route out of it survives:
         # exactly when traffic used to leave un-translated, from a private
         # source, because the masquerade entry had been deleted with the lease.
-        wan.succeed("systemctl stop systemd-networkd.service systemd-networkd.socket")
+        # Every networkd socket: since systemd 262 the varlink, metrics and
+        # resolve-hook sockets reactivate the service otherwise.
+        wan.succeed("systemctl stop systemd-networkd.service 'systemd-networkd*.socket'")
         fw.succeed("networkctl down eth1")
         fw.wait_until_succeeds(unaddressed, timeout=10)
         fw.succeed("ip link set eth1 up")

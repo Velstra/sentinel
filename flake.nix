@@ -8758,7 +8758,6 @@
                 directBoot.enable = false;
                 mountHostNixStore = false;
                 useEFIBoot = true;
-                useSecureBoot = true;
                 efi.variables = ovmfVars;
                 memorySize = 2048;
                 fileSystems = lib.mkVMOverride { };

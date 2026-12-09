@@ -110,7 +110,10 @@ in pkgs.testers.runNixOSTest {
     reference = importlib.util.module_from_spec(spec)
     loader.exec_module(reference)
     candidate = Path("${raw}")
-    assert candidate.stat().st_size == 6040866816, candidate.stat()
+    # Partitions 1-6 keep the 1.0 geometry byte for byte; since nixos-26.11
+    # systemd-repart ends the image at the data partition instead of leaving
+    # 7 sectors of slack (6040866816 before), which no update ever writes.
+    assert candidate.stat().st_size == 6040863232, candidate.stat()
     manifest = json.loads(Path("${proof}/manifest.json").read_text())
     assert reference.sha_file(candidate) == manifest["sha256"]
     table = json.loads(subprocess.check_output(
