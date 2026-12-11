@@ -25,6 +25,9 @@
   at 6.18.66. On RAID1 installs, which keep two ESPs and mount neither at
   `/boot`, systemd-boot's random-seed step is now skipped instead of failing
   on every boot.
+- **serde_json 1.0.157** (RUSTSEC-2026-0649, -0650 and -0659). Sentinel and
+  the fabric agent it builds both had 1.0.150. The fabric pin moves to its
+  main, which since the previous pin carries only that bump (fabric PR #72).
 
 ### Fixed
 
@@ -146,6 +149,24 @@
 - The full VM suite ran on the new base. The checks it failed were fixed and
   re-run together with every install, boot, state and DHCP check.
 
+### Release pipeline
+
+- **The image CVE gate judges a release run against the scanner data of its
+  start.** The plan job snapshots grype's current database (the archive the
+  listing names, checked against its SHA-256) and the NVD feeds
+  (`scripts/scanner_snapshot.py`). Every build attempt imports exactly that
+  database, fetched by artifact ID and digest, instead of running `grype db
+  update` hours into the run, so a database published while the image builds
+  no longer adds untriaged findings midway. grype's auto-update is off
+  throughout the gate, with or without a snapshot, and `verdict.json` records
+  the judged database under `grype-db`. A snapshot older than grype's 120-hour
+  limit is refused, and the run has to start over.
+  The release workflow requires the snapshot: the gate refuses to judge
+  without one rather than fall back to whatever database the runner has.
+  Waivers and the kernel baseline are judged on the day the gate runs, never
+  earlier than the snapshot's, so a waiver that expired before a re-attempt
+  is no longer honoured (`waivers-judged-on` in the verdict).
+
 ## [1.0.5]
 
 See the [1.0.5 release notes](docs/src/release-notes-1.0.5.md) for what to do before upgrading.
@@ -249,16 +270,6 @@ See the [1.0.3 release notes](docs/src/release-notes-1.0.3.md) for what to do be
 - `ssh-persistence` is no longer one of the timing-sensitive checks that run
   on GitHub-hosted runners (now 22). Its failures on the self-hosted runners
   were the ordering cycle above, not a timing bound.
-- **The image CVE gate judges a release run against the scanner data of its
-  start.** The plan job snapshots grype's current database (the archive the
-  listing names, checked against its SHA-256) and the NVD feeds
-  (`scripts/scanner_snapshot.py`). Every build attempt imports exactly that
-  database, fetched by artifact ID and digest, instead of running `grype db
-  update` hours into the run, so a database published while the image builds
-  no longer adds untriaged findings midway. grype's auto-update is off
-  throughout the gate, with or without a snapshot, and `verdict.json` records
-  the judged database under `grype-db`. A snapshot older than grype's 120-hour
-  limit is refused, and the run has to start over.
 
 ### Changed
 
