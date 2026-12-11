@@ -42,6 +42,21 @@
   `#cloud-boothook`, `#upstart-job`, `#part-handler`, `## template:`,
   `Content-Type:`) are ignored now. `sentinel config init` also names the
   right command, `sentinel apply`.
+- **A reconnect to a server still in TIME_WAIT no longer hangs** (1.0.0 to
+  1.0.5). A server that still holds a connection's address pair in TIME_WAIT
+  answers a new SYN on it with a bare ACK; the client answers that with a
+  reset, which clears the TIME_WAIT, and its next SYN connects. The data plane
+  dropped that ACK as invalid, so the connect hung until the TIME_WAIT expired
+  (60 s on Linux): seen after reboots, failovers and NAT port reuse. The ACK
+  now passes without changing the connection state, as netfilter does
+  (fabric PR #71).
+- **Installing onto a disk no longer stops the running medium's `/usr`
+  verity service** (1.0.0 to 1.0.5). The target receives the medium's own
+  partition identities; when the kernel re-read the target's partition table,
+  systemd took a briefly removed partition for the medium's and stopped
+  `systemd-veritysetup@usr.service`. The installer now locks the target disk
+  against udev's re-read and keeps those partitions open while it writes the
+  table, so they are never removed.
 - **`show bfd peers` shows the BFD sessions** (1.0.0 to 1.0.5). The routing
   daemon has one BFD view, the session table, and refused `show bfd peers`, the
   spelling other routers use, as an unknown command. `show bfd`, `show bfd
@@ -109,6 +124,12 @@
 
 ### Tested
 
+- `checks.install-partuuid-collision` installs onto three blank disks and
+  re-installs onto them, and asserts that no partition carrying the medium's
+  identity is removed and that the verity service keeps running.
+  `checks.conntrack-reuse` reproduces the TIME_WAIT answer deterministically
+  and asserts it reaches the client.
+
 - The installer checks that type a password or passphrase
   (`checks.install-wizard-ssh-key`, `checks.wizard` and
   `checks.wizard-encrypted`) now also assert that the terminal has stopped
@@ -124,6 +145,24 @@
 
 - The full VM suite ran on the new base. The checks it failed were fixed and
   re-run together with every install, boot, state and DHCP check.
+
+### Release pipeline
+
+- **The image CVE gate judges a release run against the scanner data of its
+  start.** The plan job snapshots grype's current database (the archive the
+  listing names, checked against its SHA-256) and the NVD feeds
+  (`scripts/scanner_snapshot.py`). Every build attempt imports exactly that
+  database, fetched by artifact ID and digest, instead of running `grype db
+  update` hours into the run, so a database published while the image builds
+  no longer adds untriaged findings midway. grype's auto-update is off
+  throughout the gate, with or without a snapshot, and `verdict.json` records
+  the judged database under `grype-db`. A snapshot older than grype's 120-hour
+  limit is refused, and the run has to start over.
+  The release workflow requires the snapshot: the gate refuses to judge
+  without one rather than fall back to whatever database the runner has.
+  Waivers and the kernel baseline are judged on the day the gate runs, never
+  earlier than the snapshot's, so a waiver that expired before a re-attempt
+  is no longer honoured (`waivers-judged-on` in the verdict).
 
 ## [1.0.5]
 
@@ -228,16 +267,6 @@ See the [1.0.3 release notes](docs/src/release-notes-1.0.3.md) for what to do be
 - `ssh-persistence` is no longer one of the timing-sensitive checks that run
   on GitHub-hosted runners (now 22). Its failures on the self-hosted runners
   were the ordering cycle above, not a timing bound.
-- **The image CVE gate judges a release run against the scanner data of its
-  start.** The plan job snapshots grype's current database (the archive the
-  listing names, checked against its SHA-256) and the NVD feeds
-  (`scripts/scanner_snapshot.py`). Every build attempt imports exactly that
-  database, fetched by artifact ID and digest, instead of running `grype db
-  update` hours into the run, so a database published while the image builds
-  no longer adds untriaged findings midway. grype's auto-update is off
-  throughout the gate, with or without a snapshot, and `verdict.json` records
-  the judged database under `grype-db`. A snapshot older than grype's 120-hour
-  limit is refused, and the run has to start over.
 
 ### Changed
 
