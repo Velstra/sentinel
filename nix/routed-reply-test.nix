@@ -141,6 +141,15 @@ pkgs.testers.runNixOSTest {
         actual=json.loads(output)
         assert actual["same_tuple_connections"]==40 and actual["elapsed"]<20
         Path(os.environ["out"],"conntrack-reuse.json").write_text(json.dumps(actual,indent=2))
+        # A SYN the server's TIME_WAIT rejects is answered with a bare ACK; the
+        # client's RST to it clears the TIME_WAIT. Dropping that ACK as invalid
+        # hangs every reconnect on the tuple until the TIME_WAIT expires.
+        code,output=inside.execute("${pkgs.python3}/bin/python3 ${./conntrack-time-wait-probe.py}")
+        print("TIME_WAIT_ACK_OBSERVATION "+json.dumps({"exit":code,"probe":output}),flush=True)
+        if code!=0:
+            print(fw.execute("sentinel show firewall statistics")[1])
+        assert code==0,"the server's TIME_WAIT ACK to a rejected SYN did not reach the client"
+        Path(os.environ["out"],"time-wait-ack.json").write_text(output)
       ''
     else
       ''

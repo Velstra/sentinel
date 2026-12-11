@@ -150,7 +150,15 @@ let
     for node in (master,backup):
         node.wait_for_unit("velstra.service")
         node.wait_for_unit("wren.service")
-    master.wait_until_succeeds("journalctl -u log-stall-holder --no-pager | grep -q 'authenticated TCP listening'",timeout=300)
+    # Readiness from the socket table, not the log: with a one-line log queue
+    # the agent drops start-up lines by design while the holder still reads
+    # (passing runs already count 1-2 drops right after the stop), and the
+    # one "authenticated TCP listening" line, once dropped, never comes.
+    try:
+        master.wait_until_succeeds("ss -Hltn src 10.3.0.1:5429 | grep -q .",timeout=90)
+    except Exception:
+        print(master.execute("journalctl -u log-stall-holder -o cat --no-pager | tail -n 60; ss -ltnp")[1])
+        raise
     master.wait_until_succeeds("ip -o address show eth2 | grep -q 10.2.0.100",timeout=60)
     master.wait_until_succeeds(python_command('import json,subprocess; state=json.loads(subprocess.check_output(["sentinel","agent-query","ha-status"])); assert state["role"]=="Master"'),timeout=30)
     backup.wait_until_succeeds("sentinel show ha | grep -qx 'HA Backup'",timeout=30)
@@ -465,7 +473,19 @@ in pkgs.testers.runNixOSTest {
         node.wait_for_unit("wren.service")
         node.wait_until_succeeds("journalctl -u velstra --no-pager | grep -q 'authenticated TCP listening'",timeout=60)
     master.wait_until_succeeds("ip -o address show eth2 | grep -q 10.2.0.100",timeout=30)
-    backup.succeed("! ip -o address show eth2 | grep -q 10.2.0.100")
+    # Plain VRRP (RFC 5798 6.4.2): a member that heard no advertisement for
+    # Master_Down_Interval (3 x 100 ms + skew = 360 ms at priority 100) while
+    # the pair starts holds the address until the master's next advertisement
+    # reaches it. A single sample can land in that window. Judge the converged
+    # pair, then require it to stay converged for 2 s (20 advertisement
+    # intervals), sampled inside the guest.
+    try:
+        backup.wait_until_succeeds("! ip -o address show eth2 | grep -q 10.2.0.100",timeout=5)
+        backup.succeed("for i in $(seq 40); do ! ip -o address show eth2 | grep -q 10.2.0.100 || exit 1; sleep 0.05; done")
+    except Exception:
+        for node in (master,backup):
+            print(node.execute("sentinel show vrrp; ip -o addr; journalctl -u wren -u velstra -o short-monotonic --no-pager | grep -Ei 'vrrp|gate' | tail -n 40")[1])
+        raise
     # The fixture must carry `to firewall` rules, or it proves nothing about
     # HA-02. They compile symbolically (`dst-local`, no address; each agent
     # expands them to its own member's addresses, DP-16), so both members

@@ -114,6 +114,8 @@ let
         if req.exists():
             tag = req.read_text().strip()
             req.unlink()
+            if not tag:
+                continue
             msg = f"probe-{n}\n".encode()
             n += 1
             try:
@@ -124,7 +126,9 @@ let
                 result = "ok" if got == msg else "mismatch"
             except Exception as e:
                 result = f"fail {e}"
-            Path(f"/run/holder-{tag}").write_text(result)
+            # Renamed into place: the driver never reads a half-written answer.
+            Path(f"/run/holder-{tag}.tmp").write_text(result)
+            Path(f"/run/holder-{tag}.tmp").replace(f"/run/holder-{tag}")
         time.sleep(0.05)
   '';
   query = pkgs.writeText "persist-query.py" ''
@@ -198,6 +202,26 @@ let
   # instead of making the persistent variant prove nothing.
   baseline = ''
     dead = receipt["dead"]
+    # Without pins the hooks die with the process and the stop hook downs the
+    # link after it: a window of tens of milliseconds (52-83 ms measured). It
+    # is recorded and bounded instead of raced by a single probe.
+    def monotonic(unit, pattern, after=0.0):
+        lines = fw.succeed(f"journalctl -u {unit} -o short-monotonic --no-pager | grep -F '{pattern}' || true")
+        stamps = [float(line.split("]")[0].strip("[ ")) for line in lines.splitlines() if line.startswith("[")]
+        return next((stamp for stamp in stamps if stamp > after), None)
+    exited = monotonic("agent", "Main process exited")
+    assert exited is not None, receipt
+    downed = None
+    for _ in range(60):
+        downed = monotonic("systemd-networkd", "eth1: Link DOWN", exited)
+        if downed is not None:
+            break
+        fw.succeed("sleep 0.5")
+    assert downed is not None, f"the stop hook never downed the link: {receipt}"
+    window_ms = round(1000 * (downed - exited), 1)
+    dead["unfiltered_window_ms"] = window_ms
+    save()
+    assert 0 < window_ms < 1000, f"the stop hook did not close the link promptly: {receipt}"
     assert dead["xdp"] == "0" and not dead["pins"].strip(), f"hooks outlived an unpersisted agent: {receipt}"
     assert dead["held"] != "ok", f"the held connection survived without persistence: {receipt}"
   '';
@@ -231,7 +255,7 @@ in pkgs.testers.runNixOSTest {
     def reachable(port):
         return client.execute(f"echo hi | timeout 4 nc -w 3 198.18.10.100 {port}")[0] == 0
     def held(tag):
-        fw.succeed(f"echo {tag} > /run/holder-ask")
+        fw.succeed(f"echo {tag} > /run/holder-ask.tmp && mv /run/holder-ask.tmp /run/holder-ask")
         fw.wait_until_succeeds(f"test -e /run/holder-{tag}", timeout=20)
         return fw.succeed(f"cat /run/holder-{tag}").strip()
     start_all()
@@ -253,7 +277,9 @@ in pkgs.testers.runNixOSTest {
     fw.wait_until_succeeds("test -e /run/stream-worst")
     receipt["kill_at"] = float(fw.succeed("cut -d' ' -f1 /proc/uptime"))
     fw.succeed("systemctl kill -s KILL --kill-whom=all agent")
-    fw.wait_until_succeeds("! systemctl is-active agent")
+    # `! is-active` is already true in stop-post, before the hold has run;
+    # wait for the whole stop so the probes see what the hold left behind.
+    fw.wait_until_succeeds("systemctl show -p ActiveState --value agent | grep -qxE 'inactive|failed'", timeout=30)
     receipt["dead"] = {
         "closed_port": reachable(8080),
         "held": held("dead"),

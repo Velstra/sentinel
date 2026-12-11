@@ -12,6 +12,11 @@ in pkgs.testers.runNixOSTest {
     client = {
       virtualisation = { vlans = [ 2 ]; memorySize = 768; };
       services.timesyncd.enable = false;
+      # The probe binds (source, 0) before connect, and bind(0) draws from one
+      # parity of the range: 14116 ports by default. Past that, every bind scans
+      # the exhausted half inside the probe's event loop (~0.8 s per 256-flow
+      # batch here, past the 2 s stage timeout on 4-vCPU runners). As nat-cps.
+      boot.kernel.sysctl."net.ipv4.ip_local_port_range" = "1024 65000";
       networking = {
         useNetworkd = true;
         useDHCP = false;

@@ -44,6 +44,20 @@ def step_id(step):
     return found.group(1) if found else None
 
 
+def needs(block):
+    """The job's `needs:` as a list of job names."""
+    found = re.search(r"(?m)^    needs: (?:\[(.*)\]|(\S+))$", block)
+    if not found:
+        return []
+    return [name.strip() for name in (found.group(1) or found.group(2)).split(",")]
+
+
+def outputs(block):
+    """The job's `outputs:` as {name: expression}."""
+    found = re.search(r"(?m)^    outputs:\n((?:      [a-z_]+: .*\n)+)", block)
+    return dict(re.findall(r"(?m)^      ([a-z_]+): (.*)$", found.group(1))) if found else {}
+
+
 def inputs(step):
     """A step's `with:` block, or "" when it has none."""
     return step.split("with:\n", 1)[1] if "with:\n" in step else ""
@@ -361,6 +375,38 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     self.assertIn('run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"', use)
                     self.assertLess(block.index("ci_cache.py use"), block.index(first_use))
                     self.assertNotIn("actions/cache/save@", block)
+
+    def test_the_image_cve_gate_judges_against_the_snapshot_of_the_run_start(self):
+        # A grype database published while the image builds must not change the
+        # verdict. The plan (attempt 1 only) snapshots the scanner data, and every
+        # build attempt judges against exactly that, fetched by ID and digest.
+        text = WORKFLOW.read_text()
+        self.assertNotIn("grype db update", text)
+        plan = self.jobs["plan"]
+        self.assertEqual(outputs(plan)["scanner_snapshot"], "${{ steps.snapshot.outputs.artifact-id }}")
+        self.assertEqual(outputs(plan)["scanner_snapshot_digest"], "${{ steps.snapshot.outputs.artifact-digest }}")
+        # The build may only start after the plan, so the snapshot exists; and
+        # every plan output it reads is one the plan declares.
+        self.assertIn("plan", needs(self.jobs["build"]))
+        consumed = set(re.findall(r"needs\.plan\.outputs\.([a-z_]+)", self.jobs["build"]))
+        self.assertTrue({"scanner_snapshot", "scanner_snapshot_digest"} <= consumed)
+        self.assertTrue(consumed <= set(outputs(plan)), consumed - set(outputs(plan)))
+        plan_steps = steps(plan)
+        take = next(step for step in plan_steps if "scanner_snapshot.py take" in step)
+        self.assertIn('test "$GITHUB_RUN_ATTEMPT" = 1', take)
+        # A slow 360 MB download has its own limit inside the plan's.
+        step_limit = int(re.search(r"(?m)^\s*timeout-minutes: (\d+)$", take).group(1))
+        plan_limit = int(re.search(r"(?m)^    timeout-minutes: (\d+)$", plan).group(1))
+        self.assertGreaterEqual(plan_limit - step_limit, 30)
+        upload = next(step for step in plan_steps if step_id(step) == "snapshot")
+        self.assertIn("uses: actions/upload-artifact@", upload)
+        self.assertLess(plan_steps.index(take), plan_steps.index(upload))
+        gate = next(step for step in steps(self.jobs["build"]) if "image_cve_gate.py run" in step)
+        self.assertIn("SNAPSHOT: ${{ needs.plan.outputs.scanner_snapshot }}", gate)
+        self.assertIn("SNAPSHOT_DIGEST: ${{ needs.plan.outputs.scanner_snapshot_digest }}", gate)
+        self.assertIn('release_transfer.py --id "$SNAPSHOT" --digest "$SNAPSHOT_DIGEST"', gate)
+        self.assertIn('--snapshot "$RUNNER_TEMP/scanner-snapshot" --require-snapshot', gate)
+        self.assertLess(gate.index("release_transfer.py"), gate.index("image_cve_gate.py run"))
 
     def test_new_actions_are_pinned_by_full_commit(self):
         for name in WORKFLOWS:

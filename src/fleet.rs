@@ -561,7 +561,10 @@ fn request_controller(f: &Fleet, body: &Value) -> Result<String> {
     let mut child = check_in_command(f)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        // curl's own error line ("Connection timed out after 5001 ms" vs "SSL
+        // connection timeout") separates a TCP from a TLS stall. It never
+        // echoes the bearer header, which travels on stdin as config.
+        .stderr(Stdio::piped())
         .spawn()
         .context("starting fleet HTTPS request")?;
     let config = format!(
@@ -582,8 +585,13 @@ fn request_controller(f: &Fleet, body: &Value) -> Result<String> {
     let output = child.wait_with_output()?;
     ensure!(
         output.status.success(),
-        "fleet controller HTTPS request failed ({})",
-        output.status
+        "fleet controller HTTPS request failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(200)
+            .collect::<String>()
     );
     ensure!(
         output.stdout.len() <= LIMIT,

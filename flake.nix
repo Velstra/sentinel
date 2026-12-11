@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/2e515a853b2a903501c5b17bfb209de629bafe0b";
+      url = "github:Velstra/fabric/35a97448c54ddd83f86ea926e7da74b7072175f6";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -40,7 +40,7 @@
     # The Wren routing daemon (BGP/OSPF/IS-IS/RIP/Babel/VRRP control plane).
     # Source only — stable Rust, built with nixpkgs' rustc (no flake of its own).
     wren = {
-      url = "github:Velstra/wren/298f27e53ae221910db9b2c784bfa5b80ac2ffc2";
+      url = "github:Velstra/wren/24f0aa409baf3717bada5e767deeb742c9197777";
       flake = false;
     };
   };
@@ -331,6 +331,7 @@
             --set SENTINEL_UNAME_BIN      ${pkgs.coreutils}/bin/uname \
             --set SENTINEL_SGDISK_BIN     ${pkgs.gptfdisk}/bin/sgdisk \
             --set SENTINEL_SFDISK_BIN     ${pkgs.util-linux}/bin/sfdisk \
+            --set SENTINEL_PARTX_BIN      ${pkgs.util-linux}/bin/partx \
             --set SENTINEL_WIPEFS_BIN     ${pkgs.util-linux}/bin/wipefs \
             --set SENTINEL_PARTPROBE_BIN  ${pkgs.parted}/bin/partprobe \
             --set SENTINEL_UDEVADM_BIN    ${pkgs.systemd}/bin/udevadm \
@@ -444,7 +445,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-lFn8kcgzw+1Z5eh4tjoOWP8oRRCU9biQBDqRzs0qfP0=";
+      ebpfHash = "sha256-AfZIC/1GKoiKPnZnN4PDtJTgqmlQfp6u/Pe8ia3Vehc=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
@@ -2203,6 +2204,7 @@
         # extension headers reach the host that has to act on them.
         v6-mss-npt-related = import ./nix/v6-mss-npt-related-test.nix { inherit pkgs self; };
         install-boot-luks = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "luks"; };
+        install-partuuid-collision = import ./nix/install-partuuid-collision-test.nix { inherit pkgs self; };
         install-boot-luks-retry = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "luks"; invalidAttempts = 2; };
         install-boot-raid1 = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "raid1"; };
         install-boot-raid1-luks = import ./nix/install-storage-boot-test.nix { inherit pkgs self; storage = "raid1-luks"; };
@@ -2265,12 +2267,14 @@
           cp ${./scripts/image_cve_gate.py} scripts/image_cve_gate.py
           cp ${./scripts/patch_credit.py} scripts/patch_credit.py
           cp ${./scripts/nvd_feeds.py} scripts/nvd_feeds.py
+          cp ${./scripts/scanner_snapshot.py} scripts/scanner_snapshot.py
           cp ${./scripts/check_image_closure.py} scripts/check_image_closure.py
           cp ${./scripts/nix_cpe_map.json} scripts/nix_cpe_map.json
           cp ${./scripts/cve-waivers.json} scripts/cve-waivers.json
           cp ${./tests/test_image_cve_gate.py} tests/test_image_cve_gate.py
           cp ${./tests/test_image_closure.py} tests/test_image_closure.py
-          python3 -B -m unittest discover -s tests -p 'test_image_c*.py' -v
+          cp ${./tests/test_image_scanner_snapshot.py} tests/test_image_scanner_snapshot.py
+          python3 -B -m unittest discover -s tests -p 'test_image_*.py' -v
           cp ${./scripts/backport_initrd.py} scripts/backport_initrd.py
           cp ${./tests/test_backport_initrd.py} tests/test_backport_initrd.py
           python3 -B -m unittest discover -s tests -p 'test_backport_initrd.py' -v
