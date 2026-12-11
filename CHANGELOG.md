@@ -25,6 +25,9 @@
   at 6.18.66. On RAID1 installs, which keep two ESPs and mount neither at
   `/boot`, systemd-boot's random-seed step is now skipped instead of failing
   on every boot.
+- **serde_json 1.0.157** (RUSTSEC-2026-0649, -0650 and -0659). Sentinel and
+  the fabric agent it builds both had 1.0.150. The fabric pin moves to its
+  main, which since the previous pin carries only that bump (fabric PR #72).
 
 ### Fixed
 
