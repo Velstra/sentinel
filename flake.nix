@@ -6,12 +6,12 @@
   #   nix build .#velstra                         # the eBPF agent (this milestone)
   #   nixos-rebuild build-vm --flake .#appliance  # the appliance VM
   #
-  # nixpkgs must ship rustc >= 1.85 (edition 2024); 26.05 does. The velstra agent
+  # nixpkgs must ship rustc >= 1.85 (edition 2024); 26.11 does. The velstra agent
   # needs a NIGHTLY toolchain with rust-src + bpf-linker to compile its eBPF, so
   # it is built with fenix's nightly, not nixpkgs' stable rustc.
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The eBPF object's toolchain (the fenix nightly, bpf-linker, LLVM) is
     # pinned apart from the userspace package set. The object is a
     # fixed-output derivation and embeds toolchain store paths in its BTF, so
@@ -81,7 +81,17 @@
       kernelOverlay = final: prev: {
         linuxPackages_6_18 = sentinelKernel prev;
         linux_6_18 = (sentinelKernel prev).kernel;
-      } // replaceOverlay final prev;
+      } // replaceOverlay final prev // compatOverlay final prev;
+      # Base-roll compatibility (nixos-26.11): what a saved 1.0 configuration
+      # relies on stays as it was. lego 5 changed its CLI and state layout
+      # (nix/pkgs/lego-4.nix); strongSwan 6.1 is built without IKEv1, which
+      # `ike-version 1` connections need.
+      compatOverlay = final: prev: {
+        lego = final.callPackage ./nix/pkgs/lego-4.nix { };
+        strongswan = prev.strongswan.overrideAttrs (old: {
+          configureFlags = old.configureFlags ++ [ "--enable-ikev1" ];
+        });
+      };
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so
       # no package rebuilds; nix/security-backports.nix requires it.
@@ -193,20 +203,11 @@
 
       # HAProxy 3.4 (IMG-04): the 3.3 branch has no fix for CVE-2026-55203
       # (FCGI record-length overflow) and CVE-2026-55204 (HPACK NULL deref
-      # under memory pressure, reachable from any HTTP/2 client); 3.4.1 fixed
-      # both. 3.4.8 is the newest 3.4 release and also fixes CVE-2026-90678
-      # (HTTP/3, fixed in 3.4.5): the recipe builds USE_QUIC, even though
-      # Sentinel renders no QUIC bind. A leaf package, so it is substituted
-      # directly where it is used; nix/security-floor.json holds the floor.
-      haproxyFor = p: assert p.haproxy.version == "3.3.17";
-        p.haproxy.overrideAttrs (_: {
-          version = "3.4.8";
-          src = p.fetchurl {
-            url = "https://www.haproxy.org/download/3.4/src/haproxy-3.4.8.tar.gz";
-            # = haproxy-3.4.8.tar.gz.sha256 published beside the tarball.
-            hash = "sha256-AkvVIabLvjK0JoUxR+a71qibEHxaNBRIRhk/7lt8btE=";
-          };
-        });
+      # under memory pressure, reachable from any HTTP/2 client), and 3.4.5
+      # fixed CVE-2026-90678 (HTTP/3). nixos-26.11 ships 3.4.9, so the pin's
+      # own build is used; the assertion keeps a later pin from going back to a
+      # 3.3 build, and nix/security-floor.json holds the floor.
+      haproxyFor = p: assert lib.versionAtLeast p.haproxy.version "3.4.5"; p.haproxy;
 
       # --- the sentinel CLI (stable rustc is fine) ---------------------------
       sentinelCore = pkgs.rustPlatform.buildRustPackage {
@@ -2028,7 +2029,7 @@
           ./nix/security-backports.nix
           # The same backports inside the UKI's initrd.
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
           # The verity image build reads `config.nixpkgs.hostPlatform` (efiArch);
           # define it explicitly (this nixpkgs' `nixosSystem` doesn't set it from
           # the `system` arg).
@@ -2050,7 +2051,7 @@
           # pin's: 1.0.0's ISO shipped glibc 2.42-103 and Linux 6.18.63.
           ./nix/security-backports.nix
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
           { boot.kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages; }
           { nixpkgs.hostPlatform = system; }
         ];
@@ -8757,7 +8758,6 @@
                 directBoot.enable = false;
                 mountHostNixStore = false;
                 useEFIBoot = true;
-                useSecureBoot = true;
                 efi.variables = ovmfVars;
                 memorySize = 2048;
                 fileSystems = lib.mkVMOverride { };
@@ -12496,6 +12496,18 @@
 
             # The server side saw the lease it handed out.
             fw.succeed("networkctl status eth1")
+            # `show dhcp leases` names that lease from networkd itself: address,
+            # the client's MAC and hostname. It used to scan networkd's state
+            # directories, missed the server's per-interface subdirectory and
+            # reported no leases at all while this client held one.
+            client_ip = client.succeed(
+                "ip -4 -o addr show eth1 | grep -oE '10[.]0[.]0[.][0-9]+' | grep -v '^10.0.0.1$'"
+            ).strip()
+            client_mac = client.succeed("cat /sys/class/net/eth1/address").strip()
+            shown = fw.wait_until_succeeds(
+                "sentinel show dhcp leases | grep -F ' " + client_ip + " '", timeout=20
+            )
+            assert client_mac in shown and " client " in shown and " expires " in shown, shown
           '';
         };
 

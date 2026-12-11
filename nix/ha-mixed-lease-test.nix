@@ -52,7 +52,7 @@ let
     ];
   };
   quietConsole = { lib, ... }: {
-    services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning\n";
+    services.journald.settings.Journal.MaxLevelConsole = lib.mkForce "warning";
   };
   member = number: priority: { lib, ... }: {
     imports = [ self.nixosModules.sentinel quietConsole ];

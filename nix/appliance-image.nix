@@ -226,7 +226,6 @@ in
     boot.loader.grub.enable = lib.mkForce false;
     boot.loader.systemd-boot.enable = lib.mkForce false;
     boot.loader.efi.canTouchEfiVariables = lib.mkForce false;
-    boot.initrd.systemd.enable = true;
     # Image builds cannot detect the eventual hypervisor's disk transport.
     # Carry virtio drivers so cloud boot volumes are visible before mounting
     # the verified store and persistent data partition.
@@ -409,13 +408,13 @@ in
       };
     } ];
 
-    services.journald.extraConfig = ''
-      Storage=persistent
-      SystemMaxUse=128M
-      SystemKeepFree=256M
-      RuntimeMaxUse=32M
-      MaxRetentionSec=14day
-    '';
+    services.journald.settings.Journal = {
+      Storage = "persistent";
+      SystemMaxUse = "128M";
+      SystemKeepFree = "256M";
+      RuntimeMaxUse = "32M";
+      MaxRetentionSec = "14day";
+    };
 
     # A volatile root starts without the traditional /var/run compatibility
     # link. NSS and DHCP clients still use that path; systemd's managed runtime
@@ -451,6 +450,12 @@ in
     systemd.services = lib.genAttrs cfg.stateDirServices (_: {
       unitConfig.RequiresMountsFor = [ cfg.stateDir ];
     }) // {
+      # NixOS 26.11 points bootctl's random-seed step at efiSysMountPoint
+      # instead of letting it find the ESP. The ESP is mounted there by
+      # gpt-auto on a single disk, but not on an installed RAID1 (two ESPs,
+      # kept in step by the installer), where the step then failed every boot.
+      systemd-boot-random-seed.unitConfig.ConditionPathIsMountPoint =
+        config.boot.loader.efi.efiSysMountPoint;
       # Tmpfiles runs too late to prepare the source of a local-fs bind mount.
       "${cfg.slotPrefix}-journal-prepare" = {
         unitConfig = {
@@ -508,6 +513,8 @@ in
     system.activationScripts.usrbinenv = lib.mkForce "";
 
     image.repart = {
+      # NixOS 26.11: the repart module only builds an image when enabled.
+      enable = true;
       name = cfg.osId;
       # OVMF/UEFI needs a 512-byte sector size, not systemd-repart's default 4096.
       sectorSize = 512;

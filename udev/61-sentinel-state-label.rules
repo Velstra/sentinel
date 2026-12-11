@@ -1,0 +1,25 @@
+# Which device /dev/disk/by-label/data names, when more than one carries it.
+#
+# The box mounts its state partition by LABEL=data. A disk the installer has
+# written (a clone, a spare, a reinstall target) carries that label too, and
+# the link then goes to whichever device udev handled last. When the installer
+# rewrote such a disk while the link pointed at it, the partition briefly
+# vanished, systemd saw the link's device go away and stopped the running
+# box's /var/lib/sentinel and every service that needs it (systemd 262 picked
+# the newer disk where 257 had kept the boot disk). At boot the same tie could
+# mount another disk's state.
+#
+# The running box's own state therefore outranks every other claimant:
+# - a plaintext install: the data partition on the disk the firmware booted
+#   from (udev marks that whole disk ID_PART_GPT_AUTO_ROOT_DISK=1 from the
+#   loader's LoaderDevicePartUUID, and partitions import it from the disk);
+# - an encrypted install: the volume `sentinel unlock` opens as
+#   /dev/mapper/data (the installer opens a target under another name, which
+#   12-sentinel-install-target.rules hides from the disk rules entirely);
+# - a RAID install keeps mdadm's own link_priority=100, which already beats
+#   a target's plain partition and stays below the two above.
+#
+# Sorted after 13-dm-disk.rules and 60-persistent-storage.rules, which set
+# ID_FS_LABEL; the last link_priority assignment wins.
+SUBSYSTEM=="block", ACTION!="remove", ENV{DEVTYPE}=="partition", ENV{ID_PART_GPT_AUTO_ROOT_DISK}=="1", ENV{ID_FS_LABEL}=="data", OPTIONS+="link_priority=200"
+SUBSYSTEM=="block", ACTION!="remove", KERNEL=="dm-*", ENV{DM_NAME}=="data", ENV{ID_FS_LABEL}=="data", OPTIONS+="link_priority=200"
