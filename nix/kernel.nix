@@ -133,7 +133,9 @@ let
     };
   } // { velstraApplianceKernel = true; };
 in
-assert base.version == pinVersion;
+# The pin check applies to the pin's own kernel; called again with the
+# flake's package set, base is already this kernel (see below).
+assert (base.velstraApplianceKernel or false) || base.version == pinVersion;
 # Called with the flake's package set (the overlay has already put this kernel
 # in place of linux_6_18), return it as it is. Overriding it again would
 # replace argsOverride (in 1.0.1 it silently fell back to the pin's source),
