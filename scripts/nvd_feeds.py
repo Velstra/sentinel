@@ -13,6 +13,7 @@ Stdlib only.
 from contextlib import contextmanager
 import gzip
 import hashlib
+import http.client
 import http.server
 from pathlib import Path
 import re
@@ -78,7 +79,9 @@ def fetch_nvd_feeds(directory, names, base_url=DEFAULT_NVD_FEEDS, attempts=5, ba
             try:
                 for filename in feed_files(name):
                     download(base_url + filename, directory / filename, opener)
-            except (urllib.error.URLError, OSError, TimeoutError) as error:
+            # A dropped connection is http.client.IncompleteRead, which is
+            # neither URLError nor OSError: it is retried like a timeout.
+            except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as error:
                 problem = f"download failed: {error}"
                 continue
             problem = verify_feed(directory, name)

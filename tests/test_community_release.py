@@ -1622,7 +1622,7 @@ class RealSignatureTests(unittest.TestCase):
                             "ran_in": {"package": 1}}), self.assertRaisesRegex(ValueError, "re-run"):
                         release.validate_bundle(bundle)
                 (bundle / "SHA256SUMS").write_text("".join(f"{release.digest(p)}  {p.name}\n" for p in release.files(bundle)))
-                subprocess.run(["gpg", "--batch", "--detach-sign", "--output", str(bundle / "SHA256SUMS.gpg"), str(bundle / "SHA256SUMS")], check=True)
+                subprocess.run(["gpg", "--batch", "--local-user", fingerprint, "--detach-sign", "--output", str(bundle / "SHA256SUMS.gpg"), str(bundle / "SHA256SUMS")], check=True)
                 with patch.dict(os.environ, {"VELSTRA_GPG_FINGERPRINT": fingerprint}):
                     release.verify_bundle(bundle)
                 with patch.dict(os.environ, {"VELSTRA_GPG_FINGERPRINT": "0" * 40}), self.assertRaisesRegex(ValueError, "identity"):
