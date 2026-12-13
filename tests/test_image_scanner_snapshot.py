@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 import gzip
 import hashlib
 import importlib.util
+import http.client
 import io
 import json
 from pathlib import Path
@@ -68,11 +69,22 @@ def feed(name, body=b'{"vulnerabilities": []}'):
     return {f"nvdcve-2.0-{name}.meta": meta, f"nvdcve-2.0-{name}.json.gz": gzip.compress(body)}
 
 
-class Server:
-    """urlopen stand-in: the first `failures` requests time out, then it serves `files` by name."""
+class Cut(io.BytesIO):
+    """A response whose connection drops halfway, as http.client reports it."""
 
-    def __init__(self, files, failures=0):
-        self.files, self.failures, self.calls = files, failures, []
+    def read(self, size=-1):
+        data = super().read(max(1, len(self.getvalue()) // 2) if size is None or size < 0 else size)
+        if self.tell() >= len(self.getvalue()) // 2:
+            raise http.client.IncompleteRead(data, len(self.getvalue()) - self.tell())
+        return data
+
+
+class Server:
+    """urlopen stand-in: the first `failures` requests time out, then it serves `files` by name.
+    The first request for each name in `cut` drops its connection halfway."""
+
+    def __init__(self, files, failures=0, cut=()):
+        self.files, self.failures, self.calls, self.cut = files, failures, [], set(cut)
 
     def __call__(self, url, timeout):
         self.calls.append(url)
@@ -81,14 +93,17 @@ class Server:
         name = url.rsplit("/", 1)[-1]
         if name not in self.files:
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        if name in self.cut:
+            self.cut.discard(name)
+            return Cut(self.files[name])
         return io.BytesIO(self.files[name])
 
 
-def server(archive=ARCHIVE, failures=0):
+def server(archive=ARCHIVE, failures=0, cut=()):
     files = {NAME: archive}
     for name in FEEDS:
         files.update(feed(name))
-    return Server(files, failures)
+    return Server(files, failures, cut)
 
 
 class Grype:
@@ -158,6 +173,16 @@ class Take(unittest.TestCase):
             opener = server(failures=1)
             take(Path(tmp) / "s", opener=opener)
             self.assertEqual(opener.calls[:2], [f"{snap.DEFAULT_GRYPE_URL}/v6/{NAME}"] * 2)
+
+    def test_a_download_cut_short_is_retried(self):
+        # A dropped connection surfaces as http.client.IncompleteRead, which is
+        # neither URLError nor OSError (release preflight 2026-12-13).
+        feed_name = f"nvdcve-2.0-{FEEDS[0]}.json.gz"
+        with tempfile.TemporaryDirectory() as tmp:
+            opener = server(cut=(NAME, feed_name))
+            take(Path(tmp) / "s", opener=opener)
+            self.assertEqual(opener.calls.count(f"{snap.DEFAULT_GRYPE_URL}/v6/{NAME}"), 2)
+            self.assertEqual(sum(url.endswith(feed_name) for url in opener.calls), 2)
 
     def test_a_database_older_than_grypes_limit_is_not_snapshotted(self):
         with tempfile.TemporaryDirectory() as tmp:
