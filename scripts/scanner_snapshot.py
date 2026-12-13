@@ -27,6 +27,7 @@ Stdlib only.
 import argparse
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -118,7 +119,9 @@ def download_archive(url, checksum, target, opener=open_url, attempts=5, backoff
                 while chunk := answer.read(CHUNK):
                     digest.update(chunk)
                     stream.write(chunk)
-        except (urllib.error.URLError, OSError, TimeoutError) as error:
+        # A dropped connection is http.client.IncompleteRead, which is
+        # neither URLError nor OSError: it is retried like a timeout.
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as error:
             problem = f"download failed: {error}"
             continue
         if digest.hexdigest() == expected:
