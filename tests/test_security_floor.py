@@ -77,11 +77,11 @@ class Floors(unittest.TestCase):
         self.assertTrue(next(f for f in floors if f["package"] == "glibc").get("family"))
 
     def test_shipped_kernel_floor_is_the_6_18_series(self):
-        # 1.0.2 ships linux 6.18.66; the 1.0.0 kernel (6.12.118) and the
-        # 1.0.1 kernel (6.18.65) must both fail the shipped floor.
+        # 1.0.6 ships linux 6.18.67; the 1.0.0 kernel (6.12.118) and the
+        # 1.0.1 and 1.0.2-1.0.5 kernels (6.18.65, 6.18.66) must fail the floor.
         floors = [f for f in floor.load_floors(json.loads(MANIFEST.read_text())) if f["package"] == "linux"]
-        self.assertEqual(floor.floor_failures([A + "linux-6.18.66", A + "linux-6.18.66-modules"], floors), [])
-        for old in ("6.12.118", "6.18.65"):
+        self.assertEqual(floor.floor_failures([A + "linux-6.18.67", A + "linux-6.18.67-modules"], floors), [])
+        for old in ("6.12.118", "6.18.65", "6.18.66"):
             with self.subTest(old=old):
                 self.assertEqual(len(floor.floor_failures([A + "linux-" + old], floors)), 1)
 
