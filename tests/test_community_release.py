@@ -51,7 +51,8 @@ def process_is_dead(pid):
     a zombie, and its /proc entry stays with it."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # A process reaped between open and read fails with ESRCH.
         return True
     # The state follows the command name, which is in parentheses and may
     # itself contain spaces or parentheses.
