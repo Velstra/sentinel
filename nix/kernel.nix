@@ -6,18 +6,18 @@
 # appliance module's boot.kernelPackages. 6.18 is a longterm series
 # (kernel.org EOL Dec 2028, like 6.12).
 #
-# 1.0.1 built this recipe from a newer 6.18.y source than its pin carried
-# (6.18.65 over 6.18.63). The pin now carries 6.18.66, kernel.org's newest
-# 6.18 release, so only the configuration is ours. To ship a 6.18.y the pin
-# does not have yet, override `version`, `modDirVersion` and `src` in
-# argsOverride below (hash checked against kernel.org's sha256sums.asc).
-# The assertion names the pin's version, so a pin bump fails evaluation here
-# instead of silently changing the shipped kernel.
+# 1.0.6 builds this recipe from a newer 6.18.y source than its pin carries
+# (6.18.67 over 6.18.66; nixos-26.11 has 6.18.67 since 2026-12-12), as 1.0.1
+# did (6.18.65 over 6.18.63). The hash is kernel.org's sha256sums.asc entry.
+# Drop `version`, `modDirVersion` and `src` from argsOverride again once the
+# pin carries the release. The assertion names the pin's version, so a pin
+# bump fails evaluation here instead of silently changing the shipped kernel.
 pkgs:
 let
   inherit (pkgs) lib;
   inherit (lib.kernel) no unset;
-  version = "6.18.66";
+  pinVersion = "6.18.66";
+  version = "6.18.67";
   base = pkgs.linux_6_18;
   # Dropped after the 1.0.0 CVE triage: no Sentinel feature or check uses
   # them, and their code carried open High/Critical CVEs (nix/kernel-config.json
@@ -121,10 +121,21 @@ let
     SND_SOC_SOF_TIGERLAKE = unset;
   };
   kernel = base.override {
-    argsOverride.structuredExtraConfig = trimmed;
+    argsOverride = {
+      inherit version;
+      modDirVersion = version;
+      src = pkgs.fetchurl {
+        url = "mirror://kernel/linux/kernel/v6.x/linux-${version}.tar.xz";
+        # sha256 5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c
+        hash = "sha256:0k55l31lvh9rbx3aw6bz3gqfbf1kcccgbd8md4zibj4qj75sw0ai";
+      };
+      structuredExtraConfig = trimmed;
+    };
   } // { velstraApplianceKernel = true; };
 in
-assert base.version == version;
+# The pin check applies to the pin's own kernel; called again with the
+# flake's package set, base is already this kernel (see below).
+assert (base.velstraApplianceKernel or false) || base.version == pinVersion;
 # Called with the flake's package set (the overlay has already put this kernel
 # in place of linux_6_18), return it as it is. Overriding it again would
 # replace argsOverride (in 1.0.1 it silently fell back to the pin's source),

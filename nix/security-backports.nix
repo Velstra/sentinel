@@ -143,6 +143,38 @@ let
       };
     });
 
+  # OpenSSL: the pin has 3.5.9. 3.5.10 fixes thirteen CVEs (all rated Low by
+  # OpenSSL, nine High in NVD's scoring), but its store name is one character
+  # longer, which the rewrite cannot take. Each patch is the openssl-3.5 branch
+  # commit(s) of one fix, as `git format-patch` wrote them, with their tests;
+  # the CHANGES.md commits are left out. They are listed in branch order and
+  # the result is the same tree as `git am` of all of them onto 3.5.9.
+  openssl = assert pkgs.openssl.version == "3.5.9";
+    pkgs.openssl.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ map (name: ./security-patches + "/${name}") [
+        "openssl-3.5.9-CVE-2026-88823.patch"
+        "openssl-3.5.9-CVE-2026-88822.patch"
+        "openssl-3.5.9-CVE-2026-107496.patch"
+        "openssl-3.5.9-CVE-2026-95692.patch"
+        "openssl-3.5.9-CVE-2026-95691.patch"
+        "openssl-3.5.9-CVE-2026-107493.patch"
+        "openssl-3.5.9-CVE-2026-35190.patch"
+        "openssl-3.5.9-CVE-2026-124709.patch"
+        "openssl-3.5.9-CVE-2026-121482.patch"
+        "openssl-3.5.9-CVE-2026-107494.patch"
+        "openssl-3.5.9-CVE-2026-84785.patch"
+        "openssl-3.5.9-CVE-2026-84786.patch"
+        "openssl-3.5.9-CVE-2026-120666.patch"
+      ];
+    });
+  # CPython 3.14.10 alone fetched FIPS-restricted digests for
+  # usedforsecurity=True (CVE-2026-119170, gh-160923); the 3.14 branch commit
+  # 7d9da9208f is the whole of 3.14.11's fix.
+  python3 = assert pkgs.python3.version == "3.14.10";
+    pkgs.python3.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./security-patches/python-3.14.10-CVE-2026-119170.patch ];
+    });
+
   # IMG-02: the PAM side of imported password hashes. The management API
   # verifies $1$/$5$/$6$ with the pinned helper, but sshd, login and sudo go
   # through pam_unix and the system libcrypt, which nixpkgs builds with the
@@ -169,8 +201,8 @@ in
     default = true;
     description = ''
       Rewrite the system closure to the backported Net-SNMP, lego,
-      dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc and
-      nsncd builds.
+      dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc,
+      nsncd, OpenSSL and CPython builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -188,10 +220,12 @@ in
       ++ replace pkgs.glibc glibc
       ++ replace pkgs.getent getent
       ++ replace config.i18n.glibcLocales glibcLocales
-      ++ replace pkgs.nsncd nsncd;
+      ++ replace pkgs.nsncd nsncd
+      ++ replace pkgs.openssl openssl
+      ++ replace pkgs.python3 python3;
     system.build.securityBackports = {
       inherit net-snmp libxcrypt lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
-        glibcLocales nsncd;
+        glibcLocales nsncd openssl python3;
     };
     assertions = [ {
       # The upstream base-name rewrite leaves GLib's original, and with it
