@@ -118,7 +118,8 @@ pkgs.testers.runNixOSTest {
             report["unsigned_uki_sha256"] = stripped.get("sentinel-a+3.efi")
             assert report["unsigned_uki_sha256"], ("the first-boot UKI is missing", ukis)
             os.environ["NIX_DISK_IMAGE"] = str(disk)
-            os.environ["NIX_EFI_VARS"] = str(Path(scratch, "firmware-vars.fd"))
+            # The VM's vars file is the driver's own (machine.efi_vars_path),
+            # created from the public-certificate template on start.
             machine.shell_path.unlink(missing_ok=True)
             starter = concurrent.futures.ThreadPoolExecutor(max_workers=1)
             peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

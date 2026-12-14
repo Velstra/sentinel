@@ -212,7 +212,10 @@ class ReleaseImageBootContracts(unittest.TestCase):
         self.assertIn('for number in (1, 2):', SCRIPT)
         self.assertIn('report["source_sha256_before"] = require_digest(source, expected)', SCRIPT)
         self.assertIn('report["source_sha256_after"] = require_digest(source, expected)', SCRIPT)
-        self.assertIn('os.environ["NIX_EFI_VARS"]', SCRIPT)
+        # The driver owns the VM's vars file (nixos-26.11 overrides any
+        # NIX_EFI_VARS the script sets): the gate must read that file.
+        self.assertIn("vars_path = Path(machine.efi_vars_path)", SCRIPT)
+        self.assertNotIn('os.environ["NIX_EFI_VARS"]', SCRIPT)
         # Every boot is followed by a read of the vars it booted under.
         self.assertIn("require_secure_boot_vars(json.loads(", SCRIPT)
         self.assertIn("vars_path", SCRIPT)
