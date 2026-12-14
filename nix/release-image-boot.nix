@@ -205,10 +205,11 @@ pkgs.testers.runNixOSTest {
             inspection = Path(scratch, "inspection.raw")
             subprocess.run([qemu_img, "create", "-f", "qcow2", "-b", str(source), "-F", "raw", str(overlay)], check=True)
             os.environ["NIX_DISK_IMAGE"] = str(overlay)
-            # This file is created from the public-certificate vars template
-            # once and deliberately retained across both cold boots.
-            vars_path = Path(scratch, "firmware-vars.fd")
-            os.environ["NIX_EFI_VARS"] = str(vars_path)
+            # The driver hands the VM its own vars file (it overrides any
+            # NIX_EFI_VARS of ours): created from the public-certificate vars
+            # template on the first start and retained across both cold boots.
+            vars_path = Path(machine.efi_vars_path)
+            assert not vars_path.exists(), ("vars file before the first boot", vars_path)
             report["vars_fixture_sha256"] = hash_file("${vars}")
 
             def vars_state(path, label):
