@@ -26,27 +26,26 @@ to `release/X.Y` instead and reaches `main` by a forward merge; see
 [docs/branches.md](docs/branches.md). Pull requests from velstra[bot]
 ([docs/bot.md](docs/bot.md)) are reviewed like any other.
 
-## Contributor License Agreement
+## Developer Certificate of Origin
 
-The repository is licensed under `LICENSE` (AGPL-3.0-or-later). Before a pull
-request can be merged, every author signs the
-[Contributor License Agreement](CLA.md) once. On your first pull request the
-CLA assistant asks you to post this comment:
+Contributions use the [Developer Certificate of Origin](DCO) (DCO 1.1)
+instead of a CLA. By signing off a commit you certify that you wrote it, or
+otherwise have the right to submit it under the project's license. There is
+nothing else to sign.
 
-> I have read the CLA Document and I hereby sign the CLA
+Sign off every commit with `git commit -s`. Git adds a trailer with the name
+and email of the commit author:
 
-Signatures are recorded on the `cla-signatures` branch. If you contribute on
-behalf of an employer, your employer signs the Entity agreement in `CLA.md`
-first.
+    Signed-off-by: Your Name <you@example.org>
 
-What you agree to: you keep the copyright in your contribution and grant the
-project owner a licence to use it, including the right to also offer it under
-licence terms other than the AGPL (for example to an appliance vendor). The
-project promises that accepted contributions stay available under the
-AGPL-3.0-or-later in the public repository.
+The `DCO` check on your pull request fails if a commit lacks it. To fix the
+last commit, run `git commit --amend -s --no-edit`; to fix every commit on
+your branch, run `git rebase --signoff origin/main`. Then push with
+`git push --force-with-lease`.
 
-Until the CLA workflow is enabled, pull requests from outside contributors are
-not merged. Opening a pull request or editing this file is not a signature.
+Your contribution is licensed under this repository's license,
+AGPL-3.0-or-later (`LICENSE`): the same terms you received the code under.
+You keep the copyright in your contribution.
 
 ## Security
 

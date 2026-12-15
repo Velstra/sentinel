@@ -16,8 +16,7 @@ evidence. Distinguish executed passes from evaluation, skipped or pending tests.
 - [ ] Failure, rollback and invalid-input behavior is checked where affected.
 - [ ] Documentation describes actual support and known limits without claiming release certification.
 - [ ] No credentials, private keys, raw appliance images or sensitive QA artifacts are included.
+- [ ] Commits are signed off (`git commit -s`, DCO).
 
 For a security-sensitive fix, follow [SECURITY.md](../SECURITY.md) before opening
-a public PR. Contribution terms are in [CONTRIBUTING.md](../CONTRIBUTING.md);
-every author signs the [Contributor License Agreement](../CLA.md) once before
-the first merge.
+a public PR. Contribution terms are in [CONTRIBUTING.md](../CONTRIBUTING.md).

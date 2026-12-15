@@ -255,7 +255,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests -p 'test_readme_release.py' -v
           python3 -B scripts/readme_release.py --check
-      - name: Policy files agree and the CLA workflow cannot run pull request code
+      - name: Policy files agree and the DCO workflow treats pull request data as data
         run: python3 -B -m unittest discover -s tests -p 'test_policy_files.py' -v
       - name: The merge gates fail closed on unknown paths and missing VM evidence
         run: python3 -B -m unittest discover -s tests -p 'test_merge_gates.py' -v

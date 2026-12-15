@@ -19,6 +19,12 @@
   commit. Upgrading restarts the OpenConnect server once, which disconnects
   connected clients, because its configuration gains the two scripts.
 
+### Changed
+
+- Contributions now use the Developer Certificate of Origin (DCO) instead of
+  a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
+  workflow are removed; a `DCO` check verifies sign-offs on pull requests.
+
 ## [1.0.6]
 
 See the [1.0.6 release notes](docs/src/release-notes-1.0.6.md) for what to do before upgrading.

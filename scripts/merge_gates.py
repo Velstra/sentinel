@@ -64,7 +64,7 @@ UI_PATHS = ("ui/", "src/management.js", ".github/workflows/console-ui.yml", "scr
 # never a pass without one.
 APPLIANCE_EXEMPT = (
     "docs/", ".github/",
-    "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "CLA.md",
+    "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "DCO",
     "SECURITY.md", "SUPPORT.md", "DESIGN.md", "UX-CONTRACT.md", "LICENSE",
     "scripts/merge_gates.py",
 )
