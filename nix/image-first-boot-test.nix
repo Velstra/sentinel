@@ -191,6 +191,10 @@ pkgs.testers.runNixOSTest {
       seeded_hash = machine.succeed("sha256sum /var/lib/sentinel/appliance.toml").split()[0]
       check("PROV-01 the seeded configuration is the one in use", seeded_hash == config_hash
             and machine.succeed("hostname").strip() == "seeded-fw", seeded_hash)
+      offered = machine.succeed("systemctl show -p ExecMainStartTimestampMonotonic --value "
+                                "sentinel-console-setup@ttyS0.service sentinel-console-setup@tty1.service").split()
+      check("PROV-01 a seeded box never offers the first-boot console setup", offered == ["0", "0"],
+            machine.execute("systemctl status --no-pager 'sentinel-console-setup@*'")[1])
       host = machine.succeed("ssh-keygen -lf /var/lib/sentinel/ssh/ssh_host_ed25519_key.pub").split()[1]
       check("PROV-01 the seeded host key is the box's identity", host == expected_host, host)
       machine.succeed("install -d -m 0700 /root/.ssh && install -m 0600 /dev/stdin /root/first-boot-key <<'EOF'\n"
