@@ -16,7 +16,7 @@ path = "src/main.rs"
 # The Velstra control-plane wire protocol, from crates.io. This is how Sentinel
 # talks to a Velstra controller / agent. The data-plane crates (velstra-common,
 # -config) join here once they leave the git-aya dependency behind.
-velstra-proto = "0.1"
+velstra-proto = "0.5"
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
