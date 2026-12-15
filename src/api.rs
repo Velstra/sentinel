@@ -403,6 +403,9 @@ fn web_settings(config: &Path, listener: Option<&Path>) -> Result<crate::config:
 /// a default provider before a server config can be built; ring is the one
 /// already in the dependency tree, and a repeat install is a harmless no-op.
 fn install_crypto_provider() {
+    // rustls 0.23.48 deprecates the ring provider for lacking post-quantum key
+    // exchange; ring stays until aws-lc-rs is decided on separately.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 

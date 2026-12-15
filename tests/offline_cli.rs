@@ -135,11 +135,11 @@ fn quickstart_cli_and_document_do_not_promise_destination_zone_enforcement() {
         !String::from_utf8_lossy(&result.stderr).contains("warning:"),
         "{result:?}"
     );
-    let saved: toml::Value = fs::read_to_string(fixture.0.join("config.toml"))
+    let saved: toml::Table = fs::read_to_string(fixture.0.join("config.toml"))
         .unwrap()
         .parse()
         .unwrap();
-    let sample: toml::Value = include_str!("../examples/quickstart.toml").parse().unwrap();
+    let sample: toml::Table = include_str!("../examples/quickstart.toml").parse().unwrap();
     for document in [&saved, &sample] {
         assert_eq!(
             document["zone"]["lan"]["default_action"].as_str(),

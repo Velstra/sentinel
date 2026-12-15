@@ -172,7 +172,7 @@
                   || rel == "src" || rel == "src/management.js");
         };
         sourceRoot = "source/ui";
-        npmDepsHash = "sha256-KDgeOrfu3Vv7ITL4giIv6myvFqQ1l6BiifEJJru4vC4=";
+        npmDepsHash = "sha256-sTrVfPg3IwDuyCwUElPWj28I6qLaNb4Ayfpm833H7bQ=";
         doCheck = true;
         preBuild = "cp -r dist expected-dist";
         checkPhase = ''
