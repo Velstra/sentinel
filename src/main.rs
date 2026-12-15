@@ -299,6 +299,13 @@ enum Command {
     /// Refresh time-, DNS- and feed-dependent firewall state from live intent.
     #[command(hide = true)]
     RefreshFirewall,
+    /// A VPN session started or ended: ocserv's connect/disconnect script.
+    /// Reads ocserv's script environment; exits non-zero to refuse a connect.
+    #[command(hide = true)]
+    IdentityEvent,
+    /// Reconcile user groups with who the VPN says is connected (timer).
+    #[command(hide = true)]
+    IdentityReconcile,
     /// Enter an interactive configuration session (set/show/delete/commit/save).
     Configure {
         /// The appliance config to edit (loaded if it exists). `commit` writes
@@ -867,6 +874,8 @@ async fn main() -> Result<()> {
         Command::SyncConfig { rearm: true, .. } => configsync::rearm(),
         Command::SyncConfig { .. } => configsync::flush_once(),
         Command::RefreshFirewall => refresh_firewall(),
+        Command::IdentityEvent => identity_event(),
+        Command::IdentityReconcile => identity_reconcile(),
         Command::Show { args } => show_op(&args),
         Command::Observe { operation } => observe::run(operation),
         Command::Trace {
@@ -1481,19 +1490,35 @@ fn apply_candidate(
     // Only answers on record are read — the caller holds apply.lock, and the
     // fetching ran before it (`refresh_firewall`, `repl::refresh_groups`).
     let appliance = identity::with_resolved(&feed::with_fetched(&domain::with_resolved(candidate)));
+    install_compiled(&appliance, out, reload, false).map(drop)
+}
+
+/// Compile `appliance` — its groups already resolved — install it at `out`
+/// and reload `reload`. With `skip_unchanged`, a compiled policy identical to
+/// the installed one is left alone and `false` returned. Caller holds
+/// apply.lock.
+fn install_compiled(
+    appliance: &Appliance,
+    out: &std::path::Path,
+    reload: Option<&str>,
+    skip_unchanged: bool,
+) -> Result<bool> {
     // Validation saw feed groups empty. A refresh whose fetched feed no longer
     // fits the data plane leaves the running policy in force and says why.
-    compile::check_capacity(&appliance)
+    compile::check_capacity(appliance)
         .context("feed, domain and user groups as resolved; the running policy is unchanged")?;
     // This is the path `sentinel-fwsched.service` runs at every window
     // boundary, so it is where a schedule is decided by the clock. Saying so
     // here puts it in the journal beside the re-apply that acted on it, which
     // is where somebody asking "why did that port not open" will be looking.
-    if let Some(w) = clock::schedule_warning(&appliance) {
+    if let Some(w) = clock::schedule_warning(appliance) {
         eprintln!("warning: {w}");
     }
-    let rendered = compile::compile(&appliance).to_toml()?;
+    let rendered = compile::compile(appliance).to_toml()?;
     let previous = std::fs::read(out).ok();
+    if skip_unchanged && previous.as_deref() == Some(rendered.as_bytes()) {
+        return Ok(false);
+    }
 
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)
@@ -1509,7 +1534,97 @@ fn apply_candidate(
         system::reload_compiled(unit, previous.as_deref(), rendered.as_bytes())?;
         println!("reloaded {unit}");
     }
+    Ok(true)
+}
+
+/// How long ocserv's connect script waits for a configuration change in
+/// progress before refusing the session. ocserv's main process can be waiting
+/// on this script (a client that left mid-connect), so the wait is bounded.
+const IDENTITY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `sentinel identity-event` — ocserv's connect and disconnect script.
+///
+/// A connect returns only once the session's address carries its user's
+/// groups and nobody else's; an error refuses the session (see
+/// [`identity::sessions`] for why that ordering is what keeps a reused
+/// address from inheriting a grant).
+fn identity_event() -> Result<()> {
+    anyhow::ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "identity-event is ocserv's session script and runs as root"
+    );
+    let event = identity::sessions::Event::from_env(|key| std::env::var(key).ok())?;
+    let _lock = system::apply_lock_within(IDENTITY_LOCK_WAIT)?;
+    identity::sessions::on_event(
+        &event,
+        &identity::sessions::Store::runtime(),
+        &mut RunningFirewall,
+    )?;
+    eprintln!("{}: user groups updated", event.describe());
     Ok(())
+}
+
+/// `sentinel identity-reconcile` — the timer that catches session changes no
+/// script reported (a crash, a restart, a missed disconnect).
+fn identity_reconcile() -> Result<()> {
+    anyhow::ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "identity-reconcile runs as root"
+    );
+    let _lock = system::apply_lock()?;
+    if running_intent()?.firewall.group.user.is_empty() {
+        // Nothing compiled depends on who is connected (this also runs when
+        // ocserv stops), and a VPN that is gone is not worth a warning then.
+        return Ok(());
+    }
+    // Asked under the lock: an answer from before a connect event that ran
+    // meanwhile would hand that address back to its previous holder.
+    let observed = identity::query_connected();
+    identity::sessions::reconcile(
+        observed,
+        &identity::sessions::Store::runtime(),
+        &mut RunningFirewall,
+    )
+}
+
+/// The configuration in force, as the periodic refresh reads it.
+fn running_intent() -> Result<Appliance> {
+    Appliance::load(firewall_refresh_source(
+        std::path::Path::new(DEFAULT_CONFIG),
+        std::path::Path::new(session::Session::RUNNING),
+    )?)
+}
+
+/// The running firewall as [`identity::sessions`] updates it: the live
+/// intent recompiled with the sessions given, and the agent reloaded — the
+/// path the domain/feed refresh takes, without fetching anything.
+struct RunningFirewall;
+
+impl identity::sessions::Datapath for RunningFirewall {
+    fn publish(&mut self, live: &identity::Connected, force: bool) -> Result<()> {
+        let candidate = running_intent()?;
+        if candidate.firewall.group.user.is_empty() {
+            // Nothing compiled depends on who is connected.
+            return Ok(());
+        }
+        if confirm::automatic_firewall_refresh_blocked()? {
+            anyhow::bail!(
+                "a commit-confirm rollback is running or failed; the firewall takes no \
+                 VPN session change until it is resolved"
+            );
+        }
+        let appliance = identity::resolve(
+            &feed::with_fetched(&domain::with_resolved(&candidate)),
+            live,
+        );
+        install_compiled(
+            &appliance,
+            std::path::Path::new(repl::DEFAULT_VELSTRA_OUT),
+            Some(repl::DEFAULT_UNIT),
+            !force,
+        )
+        .map(drop)
+    }
 }
 
 /// Seed the running system from the active config at boot: write the compiled
@@ -4664,6 +4779,29 @@ mod tests {
                 !page.contains("roadmap"),
                 "help leaks a roadmap code:\n{page}"
             );
+        }
+    }
+
+    /// ocserv runs the session script with its environment and no arguments,
+    /// and nothing a caller passes may point it at another configuration.
+    #[test]
+    fn internal_identity_cli_is_hidden_and_takes_no_arguments() {
+        use clap::{CommandFactory, Parser};
+        let help = super::Cli::command().render_help().to_string();
+        for (word, expect_event) in [("identity-event", true), ("identity-reconcile", false)] {
+            let parsed = super::Cli::try_parse_from(["sentinel", word]).unwrap();
+            assert_eq!(
+                matches!(parsed.command, super::Command::IdentityEvent),
+                expect_event
+            );
+            assert_eq!(
+                matches!(parsed.command, super::Command::IdentityReconcile),
+                !expect_event
+            );
+            assert!(!help.contains(word), "{word} is internal: {help}");
+            for extra in ["/tmp/other.toml", "--config", "--out"] {
+                assert!(super::Cli::try_parse_from(["sentinel", word, extra]).is_err());
+            }
         }
     }
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- **VPN user groups follow sessions as they start and end** (1.0.0 to
+  1.0.6). A `user-group` was resolved only when a configuration was applied,
+  so a member who connected was not admitted until the next commit, and a
+  member who disconnected kept the grant on an address the OpenConnect pool
+  would hand to the next user. ocserv now runs `sentinel identity-event` as
+  its connect and disconnect script. A connecting session gets its tunnel only
+  after its address carries that user's groups and nobody else's; if the
+  firewall cannot be updated, the session is refused. A
+  `sentinel-identity.timer` re-checks every 30 seconds against occtl while a
+  user group exists, and again whenever ocserv stops, so a missed disconnect
+  or a restart is corrected. If occtl cannot be asked, user groups match
+  nobody. occtl queries now time out after 10 seconds instead of holding a
+  commit. Upgrading restarts the OpenConnect server once, which disconnects
+  connected clients, because its configuration gains the two scripts.
+
 ## [1.0.6]
 
 See the [1.0.6 release notes](docs/src/release-notes-1.0.6.md) for what to do before upgrading.

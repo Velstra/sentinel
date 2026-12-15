@@ -306,6 +306,14 @@ set firewall rule admin-ssh port 22
 set firewall rule admin-ssh action accept
 ```
 
+Members are OpenConnect users; the group holds the addresses their sessions have right now. Membership changes with every session, without a commit:
+
+- **Connect:** the session's address joins its user's groups and leaves every other user's before ocserv hands the client its tunnel. An address reused from a previous session never carries that session's grants. If the firewall cannot be updated, the connection is refused.
+- **Disconnect:** the address leaves the groups.
+- **Reconciliation:** while a user group exists, `sentinel-identity.timer` checks the sessions against occtl every 30 seconds, and again when ocserv stops. A missed disconnect lasts at most until the next check. If occtl does not answer, user groups match nobody until it does.
+
+Connections that were already established when a session ended can continue until their idle timeout. `sentinel show vpn users` lists the sessions that occtl currently reports.
+
 ## NAT
 
 ### Source NAT (masquerade)
