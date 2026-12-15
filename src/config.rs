@@ -7411,7 +7411,7 @@ impl Appliance {
             return Self::parse_json_noted(&neutralised, unknown);
         }
         let mut ignored = Vec::new();
-        let de = toml::Deserializer::new(toml_text);
+        let de = toml::Deserializer::parse(toml_text).context("parsing TOML config")?;
         let mut appliance: Appliance =
             serde_ignored::deserialize(de, |path| ignored.push(path.to_string()))
                 .context("parsing TOML config")?;
