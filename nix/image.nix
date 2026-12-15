@@ -10,6 +10,10 @@
   imports = [
     ./appliance-image.nix
     ./boot-health.nix
+    # An image booted with no seed and no saved configuration asks for an
+    # administrator and a management address on its local consoles, instead
+    # of ending at a login prompt nobody can use. Never a factory password.
+    ./console-setup.nix
     # GNU tar and GNU patch reach the image only through NixOS' core package
     # set (/run/current-system/sw): no service, script or Sentinel code runs
     # either (they call programs by store path or wrapper variable), and

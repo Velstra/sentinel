@@ -191,6 +191,18 @@ class ReleaseImageBootContracts(unittest.TestCase):
                 ENV["record_marker"](line, observed, 1)
                 self.assertNotIn("login-prompt", observed)
 
+    def test_the_first_boot_setup_on_the_serial_console_counts_as_its_prompt(self):
+        observed = {}
+        ENV["record_marker"]("Sentinel first-boot setup (console ttyS0)", observed, 3)
+        self.assertEqual(observed, {"login-prompt": 3})
+        for line in ("Sentinel first-boot setup (console tty1)",
+                     "Sentinel first-boot setup (console ttyS01)",
+                     "echo Sentinel first-boot setup (console ttyS0)"):
+            observed = {}
+            with self.subTest(line=line):
+                ENV["record_marker"](line, observed, 1)
+                self.assertNotIn("login-prompt", observed)
+
     def test_login_prompt_must_follow_the_stub_line_when_printed(self):
         observed = self.milestones()
         observed["efi-stub"] = 1
