@@ -1,0 +1,86 @@
+# The console's source checks on the commit under review (docs/src/reference/
+# tests.md, "Merge gates"). Public and fast: GitHub's runners, no secrets, no
+# VM. The workflow runs for every pull request so that its one job,
+# console-ui, can be a required status: a change that does not touch the
+# console (scripts/merge_gates.py, UI_PATHS) passes it without installing
+# anything. A workflow filtered by `paths:` would leave a required status
+# waiting forever instead.
+
+name: Console UI
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: console-ui-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  console-ui:
+    name: console-ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The pull request's own commit, which the status is reported on, not
+          # GitHub's merge preview; full history for the path comparison.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Does the change touch the console?
+        id: scope
+        env:
+          # Empty for a dispatch, all zeros for a new branch: both run everything.
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B scripts/merge_gates.py scope --gate ui --base "$BASE" --head HEAD >> "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        if: steps.scope.outputs.relevant == 'true'
+      - name: Use the Node.js of the pinned nixpkgs (the one the Nix build of the console uses)
+        if: steps.scope.outputs.relevant == 'true'
+        run: |
+          node=$(nix build --inputs-from . --no-link --print-out-paths nixpkgs#nodejs)
+          echo "$node/bin" >> "$GITHUB_PATH"
+      - name: npm ci
+        if: steps.scope.outputs.relevant == 'true'
+        working-directory: ui
+        run: |
+          echo "node $(node --version), npm $(npm --version)"
+          npm ci
+      - name: Typecheck
+        if: steps.scope.outputs.relevant == 'true'
+        working-directory: ui
+        run: npm run typecheck
+      - name: Formatting
+        if: steps.scope.outputs.relevant == 'true'
+        working-directory: ui
+        run: npm run format:check
+      - name: Unit tests
+        if: steps.scope.outputs.relevant == 'true'
+        working-directory: ui
+        run: npm test
+      # Before the build, which would overwrite the committed bundle: Cargo
+      # embeds ui/dist as committed, so a stale bundle ships stale code.
+      - name: The committed bundle is what the sources build
+        if: steps.scope.outputs.relevant == 'true'
+        working-directory: ui
+        run: npm run check:assets
+      - name: Production build
+        if: steps.scope.outputs.relevant == 'true'
+        working-directory: ui
+        run: npm run build
+      - name: The build changed no tracked file and left no new one
+        if: steps.scope.outputs.relevant == 'true'
+        run: |
+          git diff --exit-code
+          untracked=$(git status --porcelain)
+          if [ -n "$untracked" ]; then
+            echo "::error::the build left files git does not track: $untracked"
+            exit 1
+          fi

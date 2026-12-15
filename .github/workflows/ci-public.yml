@@ -257,6 +257,8 @@ jobs:
           python3 -B scripts/readme_release.py --check
       - name: Policy files agree and the CLA workflow cannot run pull request code
         run: python3 -B -m unittest discover -s tests -p 'test_policy_files.py' -v
+      - name: The merge gates fail closed on unknown paths and missing VM evidence
+        run: python3 -B -m unittest discover -s tests -p 'test_merge_gates.py' -v
 
   rust:
     runs-on: ubuntu-latest
