@@ -64,7 +64,7 @@ jobs:
             echo "::error::sha must be a full 40-character lowercase commit SHA"
             exit 1
           fi
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Mark the commit pending
@@ -74,12 +74,12 @@ jobs:
           SHA: ${{ inputs.sha }}
           SCOPE: ${{ inputs.scope }}
         run: python3 -B scripts/merge_gates.py status --repo "$REPO" --sha "$SHA" --state pending --description "VM regressions ($SCOPE) running"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.sha }}
           path: tested
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Read the tested commit's check catalog
         working-directory: tested
         run: python3 -B scripts/community_release.py checks > "$RUNNER_TEMP/catalog.json"
@@ -102,12 +102,12 @@ jobs:
     outputs:
       key: ${{ steps.result.outputs.key }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
         with:
           persist-credentials: false
           ref: ${{ inputs.sha }}
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         continue-on-error: true
       - name: Name the entry by the derivation it holds and the signing key
         id: key
@@ -151,7 +151,7 @@ jobs:
       max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.sha }}
@@ -160,7 +160,7 @@ jobs:
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           enable_kvm: true
       - name: Restore the CI binary cache
@@ -184,14 +184,14 @@ jobs:
             --output "$RUNNER_TEMP/receipt/$CHECK.json" 2>&1 | tee "$RUNNER_TEMP/log/$CHECK.log"
       - name: Keep the log, also of a failed check
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: log-${{ matrix.check }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/log
           if-no-files-found: warn
           retention-days: 30
       - name: Keep the receipt
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipt-${{ matrix.check }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipt/${{ matrix.check }}.json
@@ -211,12 +211,12 @@ jobs:
       # Re-runs the pull request's appliance-evidence check.
       actions: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Fetch every receipt of this run
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: receipt-*
           path: ${{ runner.temp }}/receipts
@@ -232,7 +232,7 @@ jobs:
             --dir "$RUNNER_TEMP/receipts" --output "$RUNNER_TEMP/evidence/appliance-evidence.json" >> "$GITHUB_OUTPUT"
       - name: Keep the evidence summary
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: appliance-evidence-${{ inputs.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/evidence/appliance-evidence.json
