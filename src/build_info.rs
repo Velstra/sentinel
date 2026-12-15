@@ -12,6 +12,16 @@ use std::sync::OnceLock;
 pub const UNKNOWN: &str = "unknown";
 const VARIABLE: &str = "SENTINEL_GIT_REVISION";
 
+/// Whether this binary is the Enterprise edition.
+///
+/// The Enterprise build pins its native update provider into the binary at
+/// compile time (`VELSTRA_ENTERPRISE_UPDATE_BIN`, the same pin
+/// `boot_entry::native_enabled` reads); the Community build has none. That pin
+/// is the edition: it is fixed when the binary is built, and no configuration,
+/// request or licence state can change it. What only the Enterprise edition
+/// offers — the console's subscription surfaces — is gated on this.
+pub const ENTERPRISE: bool = option_env!("VELSTRA_ENTERPRISE_UPDATE_BIN").is_some();
+
 /// A git revision as Nix reports it: 7-40 lowercase hex digits, optionally
 /// followed by `-dirty`. Anything else is reported as unknown.
 pub fn parse_revision(value: Option<&str>) -> &str {
