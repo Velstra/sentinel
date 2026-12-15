@@ -45,8 +45,11 @@ class DcoWorkflowTests(unittest.TestCase):
         self.assertRegex(self.workflow, r"(?m)^  dco:\n    name: DCO$")
         self.assertRegex(self.workflow, r"(?m)^    timeout-minutes: \d+$")
 
-    def test_maintainers_and_bots_are_skipped(self):
+    def test_same_repository_branches_maintainers_and_bots_are_skipped(self):
         condition = re.search(r"(?ms)^    if: >-\n(.*?)^    runs-on:", self.workflow).group(1)
+        # Only a branch of this repository proves write access; the event's
+        # author_association says CONTRIBUTOR for private org members.
+        self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", condition)
         for association in ("OWNER", "MEMBER", "COLLABORATOR"):
             self.assertIn(f'"{association}"', condition)
         self.assertIn("github.event.pull_request.author_association", condition)
