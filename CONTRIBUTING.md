@@ -2,7 +2,22 @@
 
 Open a pull request with a focused change, reproduction and regression test.
 Run `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`
-and `cargo test --workspace --locked` before requesting review.
+and `cargo test --workspace --locked` before requesting review. For a console
+change, also run in `ui/`: `npm ci`, `npm run typecheck`,
+`npm run format:check`, `npm test`, `npm run check:assets` and
+`npm run build`, and commit the rebuilt `ui/dist` bundle.
+
+## Merge gates
+
+Every pull request runs the Public CI checks, `console-ui` and
+`appliance-evidence` on its head commit. Public CI stays on GitHub's runners
+without secrets; it does not run the VM suite. A change to anything the
+appliance is built from therefore needs VM evidence for its exact head
+commit: after review, a maintainer runs the Appliance regressions workflow
+for that commit, which posts the `appliance/vm-regressions` status and
+re-runs `appliance-evidence`. Without that evidence the check fails; it never
+passes by default. The contract, the VM check set and its limits are in
+[Select a verification test](docs/src/reference/tests.md#merge-gates).
 
 ## Branches
 

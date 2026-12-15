@@ -1,0 +1,260 @@
+# VM evidence for one exact commit (docs/src/reference/tests.md, "Merge
+# gates"). A maintainer dispatches this for a pull request's head commit after
+# reviewing it: it runs that commit's own code, on GitHub's runners or on
+# self-hosted ephemeral runners. Public pull request CI stays VM-free and
+# secret-free; this is the on-demand half of the appliance gate.
+#
+# The gate logic (scripts/merge_gates.py) comes from the dispatched branch, the
+# checks and their catalog from the tested commit. The run posts the commit
+# status appliance/vm-regressions on exactly that commit, linked to this run:
+# pending when it starts, success only when every planned check passed and
+# left a receipt for that commit, failure otherwise. It keeps the logs, the
+# receipts and an evidence summary as artifacts, and re-runs the pull
+# request's appliance-evidence check so it sees the result.
+
+name: Appliance regressions
+# appliance-evidence requires the tested commit in the run's title.
+run-name: Appliance regressions (${{ inputs.scope }}) for ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Full 40-character commit SHA to test (a pull request head)'
+        type: string
+        required: true
+      scope:
+        description: 'merge: the merge-gate check set; full: every exported check'
+        type: choice
+        options: [merge, full]
+        default: merge
+      runner:
+        description: 'Runners for the VM checks: github, or the velstra-rel-* label of self-hosted ephemeral runners'
+        type: string
+        default: github
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appliance-regressions-${{ inputs.sha }}
+  cancel-in-progress: false
+
+env:
+  # No __pycache__ in a checkout that a Nix build reads.
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      statuses: write
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      max_parallel: ${{ steps.plan.outputs.max_parallel }}
+    steps:
+      - name: Require a full commit SHA
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a full 40-character lowercase commit SHA"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Mark the commit pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+          SCOPE: ${{ inputs.scope }}
+        run: python3 -B scripts/merge_gates.py status --repo "$REPO" --sha "$SHA" --state pending --description "VM regressions ($SCOPE) running"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.sha }}
+          path: tested
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Read the tested commit's check catalog
+        working-directory: tested
+        run: python3 -B scripts/community_release.py checks > "$RUNNER_TEMP/catalog.json"
+      - name: Plan the checks and their runners
+        id: plan
+        env:
+          SCOPE: ${{ inputs.scope }}
+          RUNNER: ${{ inputs.runner }}
+        run: python3 -B scripts/merge_gates.py plan --scope "$SCOPE" --runner "$RUNNER" --catalog "$(cat "$RUNNER_TEMP/catalog.json")" >> "$GITHUB_OUTPUT"
+
+  cache:
+    # Read-only use of the signed CI binary cache that Public CI writes
+    # (scripts/ci_cache.py): without it every check compiles the appliance
+    # kernel. A missing or bad entry costs time, never correctness.
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.result.outputs.key }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.sha }}
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        continue-on-error: true
+      - name: Name the entry by the derivation it holds and the signing key
+        id: key
+        continue-on-error: true
+        run: python3 -B scripts/ci_cache.py key >> "$GITHUB_OUTPUT"
+      - name: Restore the entry
+        id: restore
+        if: steps.key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Require a valid CI signature on every path of it
+        id: verify
+        if: steps.restore.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: python3 -B scripts/ci_cache.py verify
+      - name: Name the entry the checks restore (none unless it verified)
+        id: result
+        if: always()
+        continue-on-error: true
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+          VERIFIED: ${{ steps.verify.outcome }}
+        run: |
+          if [ "$VERIFIED" = success ]; then key=$KEY; else key=; fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+  vm-check:
+    name: vm-check (${{ matrix.check }})
+    needs: [plan, cache]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ${{ matrix.runs_on }}
+    # Holds no secret and writes nothing but its receipt and log.
+    permissions:
+      contents: read
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.sha }}
+      - name: Allow the unprivileged user namespaces image builds need
+        run: |
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        with:
+          enable_kvm: true
+      - name: Restore the CI binary cache
+        id: ci-cache
+        if: needs.cache.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/sentinel-ci-nix-cache
+          key: ${{ needs.cache.outputs.key }}
+      - name: Substitute from it, only paths with the CI signature (the rest builds)
+        if: steps.ci-cache.outputs.cache-hit == 'true'
+        run: python3 -B scripts/ci_cache.py use >> "$GITHUB_ENV"
+      - name: Run the check on the tested commit
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -o pipefail
+          test -r /dev/kvm && test -w /dev/kvm || { echo "::error::/dev/kvm is not usable on $RUNNER_NAME"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/receipt" "$RUNNER_TEMP/log"
+          python3 -B scripts/community_release.py checks --check "$CHECK" \
+            --output "$RUNNER_TEMP/receipt/$CHECK.json" 2>&1 | tee "$RUNNER_TEMP/log/$CHECK.log"
+      - name: Keep the log, also of a failed check
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: log-${{ matrix.check }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/log
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Keep the receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: receipt-${{ matrix.check }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt/${{ matrix.check }}.json
+          if-no-files-found: error
+          retention-days: 30
+
+  report:
+    needs: [plan, vm-check]
+    # Also after a failed or cancelled plan or check: a pending status must
+    # not outlive its run.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: write
+      # Re-runs the pull request's appliance-evidence check.
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch every receipt of this run
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: receipt-*
+          path: ${{ runner.temp }}/receipts
+          merge-multiple: true
+      - name: Judge the receipts (missing ones fail)
+        id: collect
+        env:
+          SHA: ${{ inputs.sha }}
+          CHECKS: ${{ needs.plan.outputs.checks }}
+          JOBS: ${{ needs.vm-check.result }}
+        run: |
+          python3 -B scripts/merge_gates.py collect --sha "$SHA" --checks "${CHECKS:-[]}" --jobs "$JOBS" \
+            --dir "$RUNNER_TEMP/receipts" --output "$RUNNER_TEMP/evidence/appliance-evidence.json" >> "$GITHUB_OUTPUT"
+      - name: Keep the evidence summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: appliance-evidence-${{ inputs.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/appliance-evidence.json
+          if-no-files-found: warn
+          retention-days: 90
+      - name: Post the result on the commit
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+          STATE: ${{ steps.collect.outputs.state || 'failure' }}
+          DESCRIPTION: ${{ steps.collect.outputs.description || 'no evidence collected; not a pass' }}
+        run: python3 -B scripts/merge_gates.py status --repo "$REPO" --sha "$SHA" --state "$STATE" --description "$DESCRIPTION"
+      - name: Re-run the pull request's appliance-evidence check
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+        run: python3 -B scripts/merge_gates.py recheck --repo "$REPO" --sha "$SHA"
+      - name: The run fails unless the evidence passed
+        env:
+          STATE: ${{ steps.collect.outputs.state }}
+        run: test "$STATE" = success
