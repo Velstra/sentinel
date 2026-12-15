@@ -106,12 +106,13 @@ edition's additions constitute mere aggregation with Wren (GPL-2.0-or-later) and
 with Fabric and Sentinel (AGPL-3.0-or-later)**, and **whether any contributor
 agreement covers relicensing Wren's GPL code**. Wren and the agent run as
 separate executables, which supports the aggregation reading, but that has been
-checked only at the Nix packaging level, not by code review. Fabric commit
-`0012f81` removed CLA enforcement and relicensing claims from that project, so
-relicensing rights should not be assumed.
+checked only at the Nix packaging level, not by code review. Sentinel, Fabric,
+Wren and Cloud accept contributions under the Developer Certificate of Origin,
+licensed under each project's own license and with no CLA, so relicensing
+rights should not be assumed.
 
-Sentinel's own terms are in [LICENSE](https://github.com/Velstra/sentinel/blob/main/LICENSE)
-and [CONTRIBUTING.md](https://github.com/Velstra/sentinel/blob/main/CONTRIBUTING.md).
-No separate CLA is administered. These documents neither establish ownership of
+Sentinel's own terms are in [LICENSE](https://github.com/Velstra/sentinel/blob/main/LICENSE),
+[CONTRIBUTING.md](https://github.com/Velstra/sentinel/blob/main/CONTRIBUTING.md)
+and [DCO](https://github.com/Velstra/sentinel/blob/main/DCO). These documents neither establish ownership of
 third-party contributions nor grant additional commercial relicensing rights;
 resolve rights questions with the actual rights holders before relying on them.
