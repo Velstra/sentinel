@@ -4780,6 +4780,11 @@
         '';
       };
 
+      # User groups follow VPN sessions: admitted on connect, revoked on
+      # disconnect, never inherited by the next holder of an address, and
+      # reconciled after missed events, an occtl failure and restarts.
+      vpn-identity = import ./nix/vpn-identity-test.nix { inherit pkgs self; };
+
       # L7 reverse proxy / load balancer (roadmap C22): a Sentinel `fw` terminates
       # TLS on :443 (a leaf from the on-box PKI) and forwards to a `backend` node
       # running two plain-HTTP servers (round-robin), with a `client` curling
