@@ -64,7 +64,8 @@ UI_PATHS = ("ui/", "src/management.js", ".github/workflows/console-ui.yml", "scr
 # never a pass without one.
 APPLIANCE_EXEMPT = (
     "docs/", ".github/",
-    "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "DCO",
+    # CLA.md no longer exists; it stays listed so its deletion is exempt too.
+    "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "DCO", "CLA.md",
     "SECURITY.md", "SUPPORT.md", "DESIGN.md", "UX-CONTRACT.md", "LICENSE",
     "scripts/merge_gates.py",
 )
