@@ -37,6 +37,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+Pull requests run these Rust checks, the eBPF kernel verifier and the console's npm checks (`ui/`, including the check that the committed bundle matches its sources) on GitHub's runners. VM and browser checks are not part of public pull request CI: for a change to the appliance, the `appliance-evidence` check fails until VM regression evidence is posted for its exact head commit. See the [merge gates](docs/src/reference/tests.md#merge-gates).
+
 [VM and browser test catalog](https://velstra.github.io/sentinel/reference/tests.html) · [Contribution terms](CONTRIBUTING.md) · [AGPL-3.0-or-later](LICENSE)
 
 ## Release status
