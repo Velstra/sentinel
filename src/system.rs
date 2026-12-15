@@ -2614,6 +2614,26 @@ pub fn cert_pubkey_pin(cert: &Path) -> Result<String> {
     pubkey_pin_from_cert_pem(&pem)
 }
 
+/// The SHA-256 fingerprint of a PEM certificate as browsers show it: the
+/// digest of the DER encoding, upper-case hex bytes joined by colons.
+pub fn cert_sha256_fingerprint(cert: &Path) -> Result<String> {
+    let pem = std::fs::read(cert).with_context(|| format!("reading {}", cert.display()))?;
+    let der = openssl_filter(&["x509", "-outform", "der"], &pem)?;
+    anyhow::ensure!(!der.is_empty(), "{} holds no certificate", cert.display());
+    Ok(colon_hex(
+        ring::digest::digest(&ring::digest::SHA256, &der).as_ref(),
+    ))
+}
+
+/// Bytes as upper-case hex pairs joined by colons (`AB:CD:…`).
+fn colon_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 /// Learn a peer's TLS public-key pin (H3 trust-on-first-use): connect once with
 /// `openssl s_client` to read the peer's certificate — a public value, no secret
 /// crosses the wire — and derive the same pin curl's `--pinnedpubkey` compares.
@@ -3069,6 +3089,12 @@ fn sudo_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fingerprint_is_upper_case_hex_pairs_joined_by_colons() {
+        assert_eq!(super::colon_hex(&[0x0a, 0xff, 0x00]), "0A:FF:00");
+        assert_eq!(super::colon_hex(&[]), "");
+    }
+
     #[test]
     fn an_escalated_session_runs_as_the_operator_sudo_authenticated() {
         assert_eq!(super::commit_caller_uid_from(0, Some("1001")), 1001);

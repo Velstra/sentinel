@@ -30,6 +30,7 @@ mod compile;
 mod config;
 mod configsync;
 mod confirm;
+mod console_setup;
 mod dhcp_leases;
 mod diff;
 mod domain;
@@ -157,6 +158,18 @@ enum Format {
 }
 
 /// RAID level for `sentinel install`.
+/// One unit command of the first-boot console setup.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum ConsoleSetupStep {
+    /// Before any getty: offer the setup on this console if the box is in the
+    /// factory state. Never fails.
+    Offer,
+    /// Ask, save, and say where to go next.
+    Run,
+    /// Give the console back to its getty once the box is set up.
+    Release,
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum RaidArg {
     /// Single disk, no array.
@@ -471,6 +484,25 @@ enum Command {
         /// `config-2`) and import what it offers, when there is nothing saved.
         #[arg(long)]
         import_datasource: bool,
+    },
+    /// First-boot setup on a local console (`tty1`, `ttyS0`) of a box still in
+    /// the factory state. Run by `sentinel-console-setup@<console>.service`,
+    /// one step per unit command.
+    #[command(hide = true)]
+    ConsoleSetup {
+        /// `offer` (the gate unit, before any getty), `run` (ExecStart) or
+        /// `release` (ExecStopPost).
+        #[arg(value_enum)]
+        step: ConsoleSetupStep,
+        /// The console, as a name under /dev.
+        #[arg(long)]
+        console: String,
+        /// The image's factory default configuration.
+        #[arg(long)]
+        factory: PathBuf,
+        /// The editable configuration.
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
     },
     /// Protect persisted revision credentials before management/login starts.
     #[command(hide = true)]
@@ -987,6 +1019,25 @@ async fn main() -> Result<()> {
             config,
             import_datasource,
         } => factory_seed::run(&factory, &config, import_datasource),
+        Command::ConsoleSetup {
+            step,
+            console,
+            factory,
+            config,
+        } => {
+            let console = console_setup::console_name(&console)?;
+            match step {
+                ConsoleSetupStep::Offer => {
+                    console_setup::offer(console, &config, &factory);
+                    Ok(())
+                }
+                ConsoleSetupStep::Run => console_setup::run(console, &config, &factory),
+                ConsoleSetupStep::Release => {
+                    console_setup::release(console, &config, &factory);
+                    Ok(())
+                }
+            }
+        }
         Command::ProtectArchives { config, create } => archive::protect_archives(&config, create),
         Command::OwnedFileProbe { path } => {
             print!("{}", system::owned_file_probe(&path)?);
