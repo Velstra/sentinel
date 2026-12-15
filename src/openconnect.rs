@@ -40,6 +40,11 @@ const OCPASSWD: &str = "/run/sentinel/ocserv/ocpasswd";
 /// The systemd unit that runs `ocserv` from the rendered config. Present but idle
 /// (`wantedBy = []`) until Sentinel (re)starts it here.
 const OCSERV_UNIT: &str = "ocserv.service";
+/// ocserv's connect and disconnect script: hands the session to
+/// `sentinel identity-event`, which puts the user's groups in force before a
+/// connect is admitted (and refuses it when it cannot). ocserv runs a script
+/// with no arguments, hence the wrapper.
+const IDENTITY_HOOK: &str = "/run/sentinel/ocserv/identity-event";
 const MAX_CREDENTIAL_FILE: usize = 1024 * 1024;
 
 /// Split a validated IPv4 CIDR pool (`10.99.0.0/24`) into its network address and
@@ -129,6 +134,13 @@ fn ocserv_conf_body(oc: &OpenConnectServer) -> String {
     // already do; leaving it off simply made occtl (which the image ships)
     // useless.
     s.push_str("use-occtl = true\n");
+    // Every session start and end updates the user groups a firewall rule can
+    // name, before ocserv hands a connecting client its tunnel: a failing
+    // connect script refuses the session. Rendered whether or not a user group
+    // exists today, so declaring one later does not restart the server and
+    // drop everybody connected.
+    s.push_str(&format!("connect-script = {IDENTITY_HOOK}\n"));
+    s.push_str(&format!("disconnect-script = {IDENTITY_HOOK}\n"));
     s.push_str("pid-file = /run/sentinel/ocserv/ocserv.pid\n");
     s.push_str("device = vpn0\n");
     s.push_str("predictable-ips = true\n");
@@ -148,6 +160,33 @@ fn ocserv_conf_body(oc: &OpenConnectServer) -> String {
         }
     }
     s
+}
+
+/// The script ocserv runs for [`IDENTITY_HOOK`]: `sentinel identity-event`,
+/// through the package's wrapper so the pinned tool paths come with it.
+fn identity_hook_body(sentinel: &str) -> Result<String> {
+    ensure!(
+        sentinel.starts_with('/') && !sentinel.bytes().any(|b| b == b'\'' || b.is_ascii_control()),
+        "cannot name the sentinel executable in a script: {sentinel:?}"
+    );
+    Ok(format!(
+        "#!/bin/sh\n# rendered by sentinel — ocserv connect/disconnect script\n\
+         exec '{sentinel}' identity-event\n"
+    ))
+}
+
+/// The sentinel entry point a script should call: the wrapper when this is the
+/// packaged binary, else this executable.
+fn sentinel_entry_point() -> Result<String> {
+    if let Ok(wrapper) = std::env::var("SENTINEL_PAIR_SELF_BIN")
+        && !wrapper.is_empty()
+    {
+        return Ok(wrapper);
+    }
+    let exe = std::env::current_exe().context("locating the sentinel executable")?;
+    exe.to_str()
+        .map(str::to_string)
+        .context("the sentinel executable's path is not UTF-8")
 }
 
 /// Parse only Sentinel's root-private credential file format. Corrupt or
@@ -245,12 +284,20 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
                 }
                 system::remove_file(conf_path)?;
                 system::remove_file(passwd_path)?;
+                system::remove_file(Path::new(IDENTITY_HOOK))?;
             }
             return Ok(());
         }
     };
 
     system::ensure_dir(Path::new(OCSERV_RUNTIME_DIR))?;
+    // The script before the config that names it. ocserv runs it afresh for
+    // each session, so a changed script (a new image) needs no restart.
+    let hook_path = Path::new(IDENTITY_HOOK);
+    let hook = identity_hook_body(&sentinel_entry_point()?)?;
+    if system::read_owned_regular(hook_path, MAX_CREDENTIAL_FILE)?.as_deref() != Some(&hook) {
+        system::install_executable(hook_path, &hook)?;
+    }
     let previous = system::read_owned_private(passwd_path, MAX_CREDENTIAL_FILE)?;
     let conf = ocserv_conf_body(oc);
     let passwd = ocpasswd_body(oc, previous.as_deref())?;
@@ -320,6 +367,37 @@ mod tests {
         // Split tunnel: one route line for the pushed CIDR, DNS not forced.
         assert!(body.contains("route = 10.100.0.0/24"), "{body}");
         assert!(body.contains("tunnel-all-dns = false"), "{body}");
+    }
+
+    /// Every session start and end reaches `sentinel identity-event` — the
+    /// connect before ocserv admits the client — whatever the configuration
+    /// says about user groups, so declaring one later restarts nothing.
+    #[test]
+    fn conf_runs_the_identity_script_on_connect_and_disconnect() {
+        let body = ocserv_conf_body(&server());
+        for line in [
+            "connect-script = /run/sentinel/ocserv/identity-event",
+            "disconnect-script = /run/sentinel/ocserv/identity-event",
+        ] {
+            assert!(body.lines().any(|l| l == line), "no {line:?} in {body}");
+        }
+        // The session list the reconciliation reads stays on.
+        assert!(body.contains("use-occtl = true"), "{body}");
+    }
+
+    #[test]
+    fn the_identity_script_execs_sentinel() {
+        let body = identity_hook_body("/nix/store/abc-sentinel/bin/sentinel").unwrap();
+        assert!(body.starts_with("#!/bin/sh\n"), "{body}");
+        assert!(
+            body.ends_with("exec '/nix/store/abc-sentinel/bin/sentinel' identity-event\n"),
+            "{body}"
+        );
+        // Nothing that would end the quoting or the line, and no relative path
+        // for ocserv to resolve against whatever its working directory is.
+        for bad in ["sentinel", "/x/it's/sentinel", "/x/sen\ntinel"] {
+            assert!(identity_hook_body(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
