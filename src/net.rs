@@ -1457,22 +1457,77 @@ fn fwdomain_timer_body(appliance: &Appliance) -> Option<String> {
 /// the same static `sentinel-fwsched.service` (a plain re-apply), so there is one
 /// re-apply unit rather than two that could drift apart.
 fn apply_fwdomain(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
-    let path = Path::new(FWDOMAIN_TIMER);
-    match fwdomain_timer_body(appliance) {
+    apply_dynamic_timer(
+        Path::new(FWDOMAIN_TIMER),
+        FWDOMAIN_UNIT,
+        fwdomain_timer_body(appliance),
+        mode,
+    )
+}
+
+/// User groups: the reconciliation that catches what ocserv's session scripts
+/// did not report — a crash, a restart, a disconnect script that never ran.
+/// The scripts are the fast path (a connect is not admitted before its groups
+/// are in force); this is the bound on how long a missed change can last.
+const IDENTITY_TIMER: &str = "/run/systemd/system/sentinel-identity.timer";
+const IDENTITY_TIMER_UNIT: &str = "sentinel-identity.timer";
+
+/// How often user groups are re-checked against occtl. Short, because what it
+/// bounds is how long access can outlive a session whose end was missed; one
+/// occtl query and an unchanged compile is all a tick costs.
+const IDENTITY_INTERVAL: &str = "30s";
+
+/// The static unit the identity timer triggers (`sentinel identity-reconcile`).
+const IDENTITY_SERVICE: &str = "sentinel-identity.service";
+
+/// Render the user-group reconciliation timer, or `None` when no user group is
+/// declared.
+fn identity_timer_body(appliance: &Appliance) -> Option<String> {
+    if appliance.firewall.group.user.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[Unit]\nDescription=reconcile firewall user groups with connected VPN sessions\n\n\
+         [Timer]\nUnit={IDENTITY_SERVICE}\nOnBootSec={IDENTITY_INTERVAL}\n\
+         OnUnitActiveSec={IDENTITY_INTERVAL}\nAccuracySec=1s\n\n\
+         [Install]\nWantedBy=timers.target\n"
+    ))
+}
+
+fn apply_identity_timer(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
+    apply_dynamic_timer(
+        Path::new(IDENTITY_TIMER),
+        IDENTITY_TIMER_UNIT,
+        identity_timer_body(appliance),
+        mode,
+    )
+}
+
+/// Install (and on a live apply, start) a timer rendered to `/run`, or stop and
+/// remove it when `body` is `None`. Writing under `/run/systemd/system` needs a
+/// `daemon-reload` before the unit can be (re)started; at boot systemd reads
+/// the freshly written unit on its own start.
+fn apply_dynamic_timer(
+    path: &Path,
+    unit: &str,
+    body: Option<String>,
+    mode: ApplyMode,
+) -> Result<()> {
+    match body {
         Some(body) => {
             let changed = file_changed(path, &body);
             system::install_file(path, &body)?;
             if mode == ApplyMode::Live && changed {
                 let _ = system::daemon_reload();
-                if let Err(e) = system::service_restart(FWDOMAIN_UNIT) {
-                    eprintln!("warning: starting {FWDOMAIN_UNIT} failed: {e}");
+                if let Err(e) = system::service_restart(unit) {
+                    eprintln!("warning: starting {unit} failed: {e}");
                 }
             }
         }
         None => {
             if path.exists() {
                 if mode == ApplyMode::Live {
-                    let _ = system::service_stop(FWDOMAIN_UNIT);
+                    let _ = system::service_stop(unit);
                 }
                 system::remove_file(path)?;
                 if mode == ApplyMode::Live {
@@ -1891,31 +1946,12 @@ fn apply_alerts(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
 /// `daemon-reload` before the unit can be (re)started. Live only touches units; at
 /// boot systemd reads the freshly written unit on its own start.
 fn apply_fwsched(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
-    let path = Path::new(FWSCHED_TIMER);
-    match fwsched_timer_body(appliance) {
-        Some(body) => {
-            let changed = file_changed(path, &body);
-            system::install_file(path, &body)?;
-            if mode == ApplyMode::Live && changed {
-                let _ = system::daemon_reload();
-                if let Err(e) = system::service_restart(FWSCHED_UNIT) {
-                    eprintln!("warning: starting {FWSCHED_UNIT} failed: {e}");
-                }
-            }
-        }
-        None => {
-            if path.exists() {
-                if mode == ApplyMode::Live {
-                    let _ = system::service_stop(FWSCHED_UNIT);
-                }
-                system::remove_file(path)?;
-                if mode == ApplyMode::Live {
-                    let _ = system::daemon_reload();
-                }
-            }
-        }
-    }
-    Ok(())
+    apply_dynamic_timer(
+        Path::new(FWSCHED_TIMER),
+        FWSCHED_UNIT,
+        fwsched_timer_body(appliance),
+        mode,
+    )
 }
 
 /// The sampler's two units, or `None` when no history is being kept.
@@ -4493,6 +4529,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     // timer that re-applies the config at each scheduled rule's window boundaries.
     apply_fwsched(appliance, mode)?;
     apply_fwdomain(appliance, mode)?;
+    apply_identity_timer(appliance, mode)?;
     // Alert notifications (roadmap C23): the OnFailure drop-ins on the units whose
     // failure means the appliance stopped working, plus the alert-mail config.
     apply_alerts(appliance, mode)?;
@@ -5397,6 +5434,27 @@ end = "17:00"
         assert!(body.contains("OnCalendar=Mon 09:00"), "{body}");
         assert!(body.contains("OnClockChange=true"), "{body}");
         assert!(body.contains("OnTimezoneChange=true"), "{body}");
+    }
+
+    #[test]
+    fn the_identity_timer_exists_only_when_a_user_group_does() {
+        let plain = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        assert!(identity_timer_body(&plain).is_none());
+
+        let with_group = Appliance::from_toml(
+            "[system]\nhostname = \"fw\"\n[firewall.group.user]\nadmins = [\"alice\"]\n",
+        )
+        .unwrap();
+        let body = identity_timer_body(&with_group).expect("a user group needs the timer");
+        // It bounds how long a missed disconnect keeps its grant, so it is
+        // seconds, not the domain refresh's quarter hour.
+        assert!(body.contains("OnUnitActiveSec=30s"), "{body}");
+        assert!(body.contains("OnBootSec=30s"), "{body}");
+        assert!(body.contains("[Install]"), "{body}");
+        assert!(
+            body.contains("Unit=sentinel-identity.service"),
+            "the timer must name the unit it triggers: {body}"
+        );
     }
 
     #[test]

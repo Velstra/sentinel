@@ -1639,6 +1639,21 @@
             };
           };
 
+          # User groups: reconcile the VPN session table with occtl and put it
+          # in force. ocserv's connect/disconnect scripts are the fast path; this
+          # catches what they missed. Triggered by a dynamic
+          # `sentinel-identity.timer` Sentinel renders while a user group exists,
+          # and by ocserv stopping (its ExecStopPost), so a VPN that is gone
+          # grants nobody anything.
+          systemd.services.sentinel-identity = {
+            description = "reconcile firewall user groups with VPN sessions (sentinel)";
+            after = [ "velstra.service" ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${sentinel}/bin/sentinel identity-reconcile";
+            };
+          };
+
           # L2TPv3 pseudowires (roadmap C14): networkd has no L2TPv3 device, so the
           # static Ethernet pseudowires are built imperatively via `ip l2tp`.
           # networkd then addresses the created links (their `.network`).
@@ -1917,6 +1932,10 @@
             serviceConfig = {
               Type = "exec";
               ExecStart = "${pkgs.ocserv}/bin/ocserv --foreground --config /run/sentinel/ocserv/ocserv.conf";
+              # Every session ended with the server, whether or not a disconnect
+              # script ran for it: reconcile user groups. Queued, not waited for —
+              # a commit restarting ocserv holds the lock the reconcile takes.
+              ExecStopPost = "-${pkgs.systemd}/bin/systemctl start --no-block sentinel-identity.service";
               Restart = "on-failure";
               RestartSec = "5s";
             };
@@ -4760,6 +4779,11 @@
           client.wait_until_succeeds("ping -c1 -W2 10.100.0.1", timeout=60)
         '';
       };
+
+      # User groups follow VPN sessions: admitted on connect, revoked on
+      # disconnect, never inherited by the next holder of an address, and
+      # reconciled after missed events, an occtl failure and restarts.
+      vpn-identity = import ./nix/vpn-identity-test.nix { inherit pkgs self; };
 
       # L7 reverse proxy / load balancer (roadmap C22): a Sentinel `fw` terminates
       # TLS on :443 (a leaf from the on-box PKI) and forwards to a `backend` node

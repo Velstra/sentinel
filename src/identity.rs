@@ -27,55 +27,77 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use anyhow::{Context, Result};
+
 use crate::config::Appliance;
+
+pub mod sessions;
+
+/// Who is connected: user name → the single-host prefixes their sessions hold.
+pub type Connected = BTreeMap<String, BTreeSet<String>>;
 
 /// Who is connected, and on which address.
 ///
 /// Parses `occtl --json show users`. The JSON is read with the appliance's own
 /// serde rather than by hand because the fields that matter — `Username` and
 /// `IPv4`/`IPv6` — sit among two dozen others that change between releases.
-pub fn connected() -> BTreeMap<String, BTreeSet<String>> {
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let Ok(text) = crate::system::occtl_json(&["show", "users"]) else {
-        return out;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return out;
-    };
-    let Some(rows) = value.as_array() else {
-        return out;
-    };
+///
+/// A VPN that cannot be asked reads as nobody connected. Callers deciding
+/// policy use [`query_connected`], which keeps the two apart.
+pub fn connected() -> Connected {
+    query_connected().unwrap_or_default()
+}
+
+/// [`connected`], with "the VPN could not be asked" kept apart from "nobody
+/// is connected": the first is an error here.
+pub fn query_connected() -> Result<Connected> {
+    let text = crate::system::occtl_json(&["show", "users"])?;
+    parse_users(&text)
+}
+
+/// Read `occtl --json show users` output.
+fn parse_users(text: &str) -> Result<Connected> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).context("occtl answered with something other than JSON")?;
+    let rows = value
+        .as_array()
+        .context("occtl's user list is not a list")?;
+    let mut out = Connected::new();
     for row in rows {
         let Some(user) = row.get("Username").and_then(|v| v.as_str()) else {
             continue;
         };
+        // A session that has not authenticated yet has no name, and nothing
+        // can be granted to nobody.
         if user.is_empty() {
             continue;
         }
         for key in ["IPv4", "IPv6"] {
-            if let Some(addr) = row.get(key).and_then(|v| v.as_str()) {
-                // occtl prints an empty string for the family a session does
-                // not have, and the appliance's validators would refuse it.
-                if crate::config::validate_cidr_or_ip(addr).is_ok() {
-                    out.entry(user.to_string())
-                        .or_default()
-                        .insert(host_prefix(addr));
-                }
+            // occtl prints an empty string for the family a session does not
+            // have, and the appliance's validators would refuse it.
+            if let Some(prefix) = row.get(key).and_then(|v| v.as_str()).and_then(host_prefix) {
+                out.entry(user.to_string()).or_default().insert(prefix);
             }
         }
     }
-    out
+    Ok(out)
 }
 
-/// One address as a single-host prefix, which is what an address group holds.
-fn host_prefix(addr: &str) -> String {
+/// One address as a single-host prefix, which is what an address group holds,
+/// or `None` for anything that is not an address.
+///
+/// The address is written the one canonical way, because the session table
+/// ([`sessions`]) compares what ocserv's scripts report with what occtl
+/// lists, and `fd00::0:7` and `fd00::7` must be the same holder.
+pub(crate) fn host_prefix(addr: &str) -> Option<String> {
     if addr.contains('/') {
-        return addr.to_string();
+        return crate::config::validate_cidr_or_ip(addr)
+            .is_ok()
+            .then(|| addr.to_string());
     }
-    if addr.contains(':') {
-        format!("{addr}/128")
-    } else {
-        format!("{addr}/32")
+    match addr.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(v4) => Some(format!("{v4}/32")),
+        std::net::IpAddr::V6(v6) => Some(format!("{v6}/128")),
     }
 }
 
@@ -89,7 +111,19 @@ pub fn with_resolved(appliance: &Appliance) -> Appliance {
     if appliance.firewall.group.user.is_empty() {
         return appliance.clone();
     }
-    let live = connected();
+    let live = query_connected().unwrap_or_else(|e| {
+        eprintln!(
+            "warning: the VPN could not be asked who is connected ({e:#}); \
+             user groups match nobody until it answers"
+        );
+        Connected::new()
+    });
+    resolve(appliance, &live)
+}
+
+/// [`with_resolved`] against a given set of sessions: what an event or a
+/// reconciliation decided ([`sessions`]) rather than a fresh occtl answer.
+pub fn resolve(appliance: &Appliance, live: &Connected) -> Appliance {
     let mut out = appliance.clone();
     for (name, users) in &appliance.firewall.group.user {
         let mut addrs: BTreeSet<String> = BTreeSet::new();
@@ -132,10 +166,16 @@ mod tests {
     /// explained by looking at the configuration.
     #[test]
     fn an_address_becomes_a_single_host_prefix() {
-        assert_eq!(host_prefix("10.9.0.7"), "10.9.0.7/32");
-        assert_eq!(host_prefix("fd00::7"), "fd00::7/128");
+        assert_eq!(host_prefix("10.9.0.7").as_deref(), Some("10.9.0.7/32"));
+        assert_eq!(host_prefix("fd00::7").as_deref(), Some("fd00::7/128"));
+        // One spelling per address, whoever reported it.
+        assert_eq!(host_prefix("fd00:0::0:7").as_deref(), Some("fd00::7/128"));
         // Already a prefix: left alone.
-        assert_eq!(host_prefix("10.9.0.0/24"), "10.9.0.0/24");
+        assert_eq!(host_prefix("10.9.0.0/24").as_deref(), Some("10.9.0.0/24"));
+        // Not an address at all: nothing, rather than a group entry nobody
+        // can explain.
+        assert_eq!(host_prefix(""), None);
+        assert_eq!(host_prefix("vpn0"), None);
     }
 
     /// A user group whose members are all disconnected contributes nothing — and
@@ -163,5 +203,78 @@ mod tests {
         let appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").expect("parses");
         let out = with_resolved(&appliance);
         assert!(out.firewall.group.address.is_empty());
+    }
+
+    fn admins_appliance() -> Appliance {
+        Appliance::from_toml(
+            "[system]\nhostname = \"fw\"\n\
+             [firewall.group.user]\nadmins = [\"alice\"]\n",
+        )
+        .expect("parses")
+    }
+
+    fn sessions(pairs: &[(&str, &str)]) -> Connected {
+        let mut out = Connected::new();
+        for (user, addr) in pairs {
+            out.entry((*user).to_string())
+                .or_default()
+                .insert(host_prefix(addr).expect("an address"));
+        }
+        out
+    }
+
+    /// A member's session becomes the group's address, and only a member's.
+    #[test]
+    fn a_connected_member_is_resolved_into_the_group() {
+        let out = resolve(
+            &admins_appliance(),
+            &sessions(&[("alice", "10.99.0.2"), ("bob", "10.99.0.3")]),
+        );
+        let group = out.firewall.group.address.get("admins").expect("resolved");
+        assert_eq!(group.iter().collect::<Vec<_>>(), ["10.99.0.2/32"]);
+    }
+
+    /// The address Alice held now belongs to Bob, who is in no group: the rule
+    /// written for Alice must not follow her old address to him.
+    #[test]
+    fn a_reused_address_is_not_granted_to_its_new_holder() {
+        let out = resolve(&admins_appliance(), &sessions(&[("bob", "10.99.0.2")]));
+        assert!(
+            !out.firewall.group.address.contains_key("admins"),
+            "Bob inherited Alice's grant: {:?}",
+            out.firewall.group.address
+        );
+    }
+
+    /// occtl's own output, trimmed: sessions without a name or address
+    /// contribute nothing, and both families of one session are kept.
+    #[test]
+    fn occtl_users_are_parsed_into_host_prefixes() {
+        let text = r#"[
+            {"ID": 1, "Username": "alice", "IPv4": "10.99.0.2", "IPv6": "fd00::2", "State": "connected"},
+            {"ID": 2, "Username": "bob", "IPv4": "10.99.0.3", "IPv6": "", "State": "connected"},
+            {"ID": 3, "Username": "", "IPv4": "", "IPv6": "", "State": "pre-auth"}
+        ]"#;
+        let live = parse_users(text).expect("parses");
+        assert_eq!(
+            live,
+            sessions(&[
+                ("alice", "10.99.0.2"),
+                ("alice", "fd00::2"),
+                ("bob", "10.99.0.3")
+            ])
+        );
+    }
+
+    /// An answer that is not occtl's is an error, not an empty list: the
+    /// caller must be able to tell "nobody" from "could not ask".
+    #[test]
+    fn an_unreadable_occtl_answer_is_an_error() {
+        assert!(parse_users("occtl: could not connect").is_err());
+        assert!(parse_users("{\"error\": 1}").is_err());
+        assert_eq!(
+            parse_users("[]").expect("an empty list is an answer"),
+            Connected::new()
+        );
     }
 }
