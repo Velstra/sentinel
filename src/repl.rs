@@ -2780,11 +2780,15 @@ const UPDATE_FIELDS: &[Cand] = &[
         "public-key",
         "pinned Ed25519 signing key (PEM or file:<path>)",
     ),
-    (
-        "channel",
-        "a named channel (per-channel key + subscription); bare = select the active one",
-    ),
+    ("channel", UPDATE_CHANNEL_HELP),
 ];
+// The console shows this line under its "Active channel" field, so it names a
+// subscription only where one exists: in the Enterprise edition.
+const UPDATE_CHANNEL_HELP: &str = if crate::build_info::ENTERPRISE {
+    "a named channel (per-channel key + subscription); bare = select the active one"
+} else {
+    "a named channel (its own URL + signing key); bare = select the active one"
+};
 // `update channel <name> <Tab>` — one named channel's fields.
 const UPDATE_CHANNEL_FIELDS: &[Cand] = &[
     ("url", "this channel's base URL (manifest.json + images)"),
