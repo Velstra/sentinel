@@ -1,0 +1,47 @@
+# Missing VM evidence is not a pass (docs/src/reference/tests.md, "Merge
+# gates"). This check runs no VM: it passes a pull request that changes
+# nothing the appliance is built from, and otherwise only once Appliance
+# regressions (appliance-regressions.yml) has run the VM checks on exactly the
+# pull request's head commit and posted a successful appliance/vm-regressions
+# status there. That run re-runs this check when it reports. No secrets; read
+# access to the commit statuses and runs only.
+
+name: Appliance evidence
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appliance-evidence-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  appliance-evidence:
+    name: appliance-evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Does the change touch what the appliance is built from?
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B scripts/merge_gates.py scope --gate appliance --base "$BASE" --head HEAD >> "$GITHUB_OUTPUT"
+      - name: Require passing VM regressions on exactly this commit
+        if: steps.scope.outputs.relevant == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B scripts/merge_gates.py evidence --repo "$REPO" --sha "$SHA"
