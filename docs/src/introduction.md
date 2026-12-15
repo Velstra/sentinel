@@ -36,6 +36,6 @@ Use the [configuration cookbook](handbook/cli.md) for the next change. The [test
 
 ## Release status
 
-This documentation describes Sentinel 1.0.0. Read the [release notes](release-notes-1.0.0.md) before upgrading. HA and extended routing features remain experimental; consult the [HA safety guide](handbook/ha.md), [routing qualification status](handbook/routing.md#qualification-status) and [dataplane support matrix](reference/dataplane-support.md). Source-build signing keys are demonstration identities. Source tests cannot replace acceptance and SBOM/CVE review of the final signed image.
+Each release has its own release notes, listed newest first at the top of the contents; `sentinel show version` names the release a box runs. Before upgrading, read the notes of every release after that one, up to the one you install. HA and extended routing features remain experimental; consult the [HA safety guide](handbook/ha.md), [routing qualification status](handbook/routing.md#qualification-status) and [dataplane support matrix](reference/dataplane-support.md). Source-build signing keys are demonstration identities. Source tests cannot replace acceptance and SBOM/CVE review of the final signed image.
 
 The source license is AGPL-3.0. Contributions are accepted under the same license with a Developer Certificate of Origin sign-off, not a CLA; see [CONTRIBUTING.md](https://github.com/Velstra/sentinel/blob/main/CONTRIBUTING.md) and the [redistribution notices](building/notices.md).
