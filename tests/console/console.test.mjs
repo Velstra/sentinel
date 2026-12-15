@@ -1817,8 +1817,15 @@ await test("the console exposes every inventoried CLI field (not a behavioral ce
   const { seen } = await collect(page);
   const reached = sectionFields(seen);
 
+  // The grammar is the same in both editions, so a saved configuration loads
+  // in either; the Community console leaves out what only the Enterprise
+  // edition sells. Those fields are measured on the console that offers them.
+  const edition = await page.evaluate("EDITION");
+  check(edition === "community" || edition === "enterprise", `unknown console edition ${edition}`);
+  const enterpriseOnly = new Set(["update subscription-key"]);
   const wanted = readFileSync(HERE + "cli-fields.txt", "utf8")
-    .split("\n").map((l) => l.trim()).filter(Boolean);
+    .split("\n").map((l) => l.trim()).filter(Boolean)
+    .filter((pair) => edition === "enterprise" || !enterpriseOnly.has(pair));
   check(wanted.length > 400, `the CLI inventory has only ${wanted.length} entries`);
 
   const bySection = new Map();
