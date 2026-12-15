@@ -549,7 +549,6 @@
 ["STP port priority","interfaces","interface <name> bridge-port priority"],
 ["Stub areas","routing:ospf","protocols ospf stub-area"],
 ["Stub default cost","routing:ospf","protocols ospf stub-default-cost"],
-["Subscription key","system","update channel <name> subscription-key"],
 ["Successes to recover","wan","multiwan uplink <name> check rise"],
 ["Suppress more specifics","routing:bgp","protocols bgp aggregate <name> summary-only"],
 ["Synthesise DNS answers","nat","nat nat64 dns64"],

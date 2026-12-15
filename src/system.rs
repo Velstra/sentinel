@@ -813,7 +813,25 @@ pub fn apply_lock() -> Result<ApplyLock> {
     lock_config_at(Path::new(APPLY_LOCK_PATH))
 }
 
+/// [`apply_lock`], giving up after `wait`. For a caller that must not wait
+/// behind an arbitrarily long transaction: ocserv's connect script, which
+/// keeps a client (and, in one case, ocserv itself) waiting while it runs.
+pub fn apply_lock_within(wait: std::time::Duration) -> Result<ApplyLock> {
+    if !Path::new("/run/sentinel").is_dir() {
+        return Ok(ApplyLock { _file: None });
+    }
+    lock_config_until(
+        Path::new(APPLY_LOCK_PATH),
+        Some(std::time::Instant::now() + wait),
+    )
+}
+
 pub(crate) fn lock_config_at(path: &Path) -> Result<ApplyLock> {
+    lock_config_until(path, None)
+}
+
+/// Take the lock at `path`, waiting until `deadline` (forever with `None`).
+fn lock_config_until(path: &Path, deadline: Option<std::time::Instant>) -> Result<ApplyLock> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::AsRawFd;
@@ -846,13 +864,28 @@ pub(crate) fn lock_config_at(path: &Path) -> Result<ApplyLock> {
         }
         file.set_permissions(std::fs::Permissions::from_mode(0o660))?;
     }
+    let operation = if deadline.is_some() {
+        libc::LOCK_EX | libc::LOCK_NB
+    } else {
+        libc::LOCK_EX
+    };
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
             break;
         }
         let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(error).context("locking configuration transaction");
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        match deadline {
+            Some(deadline) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                anyhow::ensure!(
+                    std::time::Instant::now() < deadline,
+                    "another configuration change is still running"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => return Err(error).context("locking configuration transaction"),
         }
     }
     let file = std::rc::Rc::new(file);
@@ -1243,6 +1276,11 @@ fn read_regular_policy(path: &Path, limit: usize, private: bool) -> Result<Optio
 /// never a truncated one.
 pub fn install_file(path: &Path, contents: &str) -> Result<()> {
     install_runtime_atomic(path, contents, "0644", None)
+}
+
+/// [`install_file`] for a script something else executes (0755).
+pub fn install_executable(path: &Path, contents: &str) -> Result<()> {
+    install_runtime_atomic(path, contents, "0755", None)
 }
 
 /// Write `contents` beside `path`, flush it, and rename it into place. A caller
@@ -2087,27 +2125,38 @@ fn add_pin_args(args: &mut Vec<String>, pin: Option<&str>) {
     }
 }
 
+/// How long occtl may take to answer before the VPN counts as unaskable.
+const OCCTL_TIMEOUT: &str = "10s";
+
 /// Ask the road-warrior VPN something, as JSON.
 ///
 /// `occtl` talks to ocserv over a root-owned control socket, so this runs
 /// privileged like the other operational queries. An error means the VPN could
 /// not be asked — which the caller must not confuse with "nobody is connected".
+///
+/// Bounded by [`OCCTL_TIMEOUT`]. ocserv's main process stops answering while it
+/// waits for a connect script of a session that went away mid-script, and that
+/// script (`sentinel identity-event`) waits for the configuration lock — which
+/// a commit asking occtl holds. Without the bound the two wait for each other
+/// for good; with it the commit treats the VPN as unaskable (user groups match
+/// nobody) and lets go.
 pub fn occtl_json(args: &[&str]) -> Result<String> {
     let mut all = vec!["--json"];
     all.extend_from_slice(args);
     let is_root = unsafe { libc::geteuid() } == 0;
     let occtl = bin("occtl");
-    let output = if is_root {
-        Command::new(&occtl).args(&all).output()
+    let mut command = Command::new(bin("timeout"));
+    command.arg(OCCTL_TIMEOUT);
+    if is_root {
+        command.arg(&occtl);
     } else {
         // `-n`: never prompt. This runs on every commit that has a user group,
         // and a password prompt there would hang the commit on a box where the
         // operator is not sitting at the terminal — including the API's. If the
         // VPN cannot be asked without a password, it cannot be asked.
-        let mut sudoed = vec!["-n", occtl.as_str()];
-        sudoed.extend_from_slice(&all);
-        Command::new("sudo").args(&sudoed).output()
-    };
+        command.arg(bin("sudo")).args(["-n", occtl.as_str()]);
+    }
+    let output = command.args(&all).stdin(Stdio::null()).output();
     let out = output.context("running occtl")?;
     if !out.status.success() {
         bail!("occtl did not answer");
@@ -4260,6 +4309,25 @@ mod tests {
         ));
         assert!(policy_identity_changed(None, old));
         assert!(policy_identity_changed(Some(b"invalid TOML"), old));
+    }
+
+    /// A bounded wait gives up while somebody else holds the lock, and takes
+    /// it once they let go — ocserv's connect script must not wait forever.
+    #[test]
+    fn a_bounded_configuration_lock_gives_up_and_then_succeeds() {
+        use std::os::fd::AsRawFd;
+        let scratch = crate::update::Scratch::new().unwrap();
+        let path = scratch.join("apply.lock");
+        let holder = std::fs::File::create(&path).unwrap();
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let started = std::time::Instant::now();
+        let deadline = Some(started + std::time::Duration::from_millis(200));
+        let refused = lock_config_until(&path, deadline);
+        assert!(refused.is_err(), "took a lock somebody else holds");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+        drop(holder);
+        let deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(lock_config_until(&path, deadline).is_ok());
     }
 
     #[test]
