@@ -4,18 +4,8 @@
 
 ### Security
 
-- **Secret prompts turn echo off before they are shown, not after** (1.0.0
-  to 1.0.5). The installer's password and disk-passphrase prompts, `sentinel
-  install --encrypt` and the HA pair-token prompt printed the prompt first and
-  only then turned off terminal echo, so an answer that arrived in between
-  (typed ahead, pasted, or sent by a script the moment the prompt appeared)
-  was echoed in clear onto the console and its scrollback. Echo now goes off
-  first, as getpass(3) does it, and the terminal is restored on every path out,
-  including a failed prompt or read. If echo cannot be turned off on a
-  terminal, the prompt now refuses instead of reading the secret in clear.
-
 - **VPN user groups follow sessions as they start and end** (1.0.0 to
-  1.0.5). A `user-group` was resolved only when a configuration was applied,
+  1.0.6). A `user-group` was resolved only when a configuration was applied,
   so a member who connected was not admitted until the next commit, and a
   member who disconnected kept the grant on an address the OpenConnect pool
   would hand to the next user. ocserv now runs `sentinel identity-event` as
@@ -28,6 +18,23 @@
   nobody. occtl queries now time out after 10 seconds instead of holding a
   commit. Upgrading restarts the OpenConnect server once, which disconnects
   connected clients, because its configuration gains the two scripts.
+
+## [1.0.6]
+
+See the [1.0.6 release notes](docs/src/release-notes-1.0.6.md) for what to do before upgrading.
+
+### Security
+
+- **Secret prompts turn echo off before they are shown, not after** (1.0.0
+  to 1.0.5). The installer's password and disk-passphrase prompts, `sentinel
+  install --encrypt` and the HA pair-token prompt printed the prompt first and
+  only then turned off terminal echo, so an answer that arrived in between
+  (typed ahead, pasted, or sent by a script the moment the prompt appeared)
+  was echoed in clear onto the console and its scrollback. Echo now goes off
+  first, as getpass(3) does it, and the terminal is restored on every path out,
+  including a failed prompt or read. If echo cannot be turned off on a
+  terminal, the prompt now refuses instead of reading the secret in clear.
+
 - **NixOS 26.11** (nixos-26.05 support ends 2026-12-31). nixpkgs moves to
   the nixos-26.11 head of 2026-12-05 (`c8885d2`). Security backports the new
   package set already contains are dropped. glibc carries the 2.44 stable
@@ -35,13 +42,22 @@
   Kept for compatibility with saved 1.0 configurations: lego stays at 4.35.2,
   because lego 5 changes the command line and the state layout the boxes'
   ACME state was written with, and strongSwan is built with IKEv1, which 6.1
-  leaves out upstream and `ike-version 1` connections need. The kernel stays
-  at 6.18.66. On RAID1 installs, which keep two ESPs and mount neither at
-  `/boot`, systemd-boot's random-seed step is now skipped instead of failing
-  on every boot.
+  leaves out upstream and `ike-version 1` connections need. On RAID1
+  installs, which keep two ESPs and mount neither at `/boot`, systemd-boot's
+  random-seed step is now skipped instead of failing on every boot.
 - **serde_json 1.0.157** (RUSTSEC-2026-0649, -0650 and -0659). Sentinel and
   the fabric agent it builds both had 1.0.150. The fabric pin moves to its
   main, which since the previous pin carries only that bump (fabric PR #72).
+- **Linux 6.18.67**, which fixes 68 CVEs the release scan found in 6.18.66.
+  `nix/kernel.nix` builds the pinned 6.18 recipe from kernel.org's 6.18.67
+  source, the release nixos-26.11 carries too, and the kernel floor requires
+  it.
+- **OpenSSL 3.5.9 with the fixes of 3.5.10.** The thirteen CVEs 3.5.10 fixes
+  are applied to the pinned 3.5.9, one patch per CVE from the OpenSSL 3.5
+  branch (`nix/security-patches/openssl-3.5.9-CVE-*.patch`); 3.5.10 itself
+  cannot replace 3.5.9 in the closure, whose store paths keep their length.
+- **CPython 3.14.10 with the fix for CVE-2026-119170** (gh-160923), which
+  only 3.14.11 has.
 
 ### Fixed
 
@@ -141,18 +157,18 @@
 
 ### Tested
 
+- `checks.install-partuuid-collision` installs onto three blank disks and
+  re-installs onto them, and asserts that no partition carrying the medium's
+  identity is removed and that the verity service keeps running.
+  `checks.conntrack-reuse` reproduces the TIME_WAIT answer deterministically
+  and asserts it reaches the client.
+
 - The installer checks that type a password or passphrase
   (`checks.install-wizard-ssh-key`, `checks.wizard` and
   `checks.wizard-encrypted`) now also assert that the terminal has stopped
   echoing by the time the secret prompt is visible, and still answer at once.
   A pty unit test answers the instant the prompt is flushed and fails on the
   old order.
-
-- `checks.install-partuuid-collision` installs onto three blank disks and
-  re-installs onto them, and asserts that no partition carrying the medium's
-  identity is removed and that the verity service keeps running.
-  `checks.conntrack-reuse` reproduces the TIME_WAIT answer deterministically
-  and asserts it reaches the client.
 
 - `checks.state-growth-install` re-installs onto the disk it installed before
   and asserts the running box keeps its state mounted.
@@ -161,7 +177,9 @@
   MAC and hostname.
 
 - The full VM suite ran on the new base. The checks it failed were fixed and
-  re-run together with every install, boot, state and DHCP check.
+  re-run together with every install, boot, state and DHCP check. The whole
+  suite (245 checks) then passed again with Linux 6.18.67 and the OpenSSL and
+  CPython fixes.
 
 ### Release pipeline
 
@@ -180,6 +198,23 @@
   Waivers and the kernel baseline are judged on the day the gate runs, never
   earlier than the snapshot's, so a waiver that expired before a re-attempt
   is no longer honoured (`waivers-judged-on` in the verdict).
+- **Every CVE waiver was reviewed again for 1.0.6.** The kernel baseline names
+  exactly the unresolved kernel matches of 6.18.67 (15 open without a 6.18
+  fix, 26 not built, 18 without a CNA record, 46 fixed on the branch). glibc
+  CVE-2026-5435 is not fixed upstream; the earlier waiver had taken the
+  advisory's text in the branch patch for a fix. It is waived because no
+  program in the image imports the affected functions. expat CVE-2026-141595
+  and CVE-2026-141596 have no release and are waived because only
+  root-owned configuration reaches expat. Seven waivers that matched nothing
+  any more are removed.
+- **A scanner download whose connection drops is retried.** The grype
+  database and NVD feed downloads retried timeouts and refused connections,
+  but not a connection cut short mid-transfer (`IncompleteRead`), which ended
+  the plan job.
+- **The exact-disk boot gate reads the Secure Boot variables where the VM
+  keeps them.** nixos-26.11's test driver gives every VM its own vars file and
+  overrides the one the gate named, so the gate failed after the first boot
+  and no release could pass `package`.
 
 ## [1.0.5]
 
