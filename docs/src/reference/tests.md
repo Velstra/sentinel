@@ -228,6 +228,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `wireguard` | a WireGuard interface and tunnel render to a `Kind=wireguard` netdev with a 0640 key |
 | `ipsec` | an IKEv2 site-to-site tunnel establishes and carries traffic between protected subnets |
 | `openconnect` | a road-warrior client dials in and reaches a host behind the box |
+| `vpn-identity` | a user group admits a member on connect and revokes on disconnect without a commit, never passes a reused address to the next user, and recovers after missed events, occtl failure and restarts |
 
 ## Services
 
