@@ -152,6 +152,58 @@ pub const GRAPHS: &[(&str, &str)] = &[
     ("synproxy_challenged", "SYNs challenged"),
 ];
 
+/// The update-channel field only the Enterprise console offers: the channel's
+/// entitlement, as `[label, page, CLI path]` the way the settings catalogue
+/// records it. A Community appliance has no subscription to enter, so its
+/// console neither builds this field nor lists it, and says nothing else about
+/// subscriptions either (see `page`). The CLI still accepts the setting in
+/// both editions: a saved configuration must keep loading.
+const ENTITLEMENT_SETTING: [&str; 3] = [
+    "Subscription key",
+    "system",
+    "update channel <name> subscription-key",
+];
+
+/// The settings catalogue this edition's console builds, as the file holds it:
+/// a JSON array with one `[label, page, path]` row per line.
+///
+/// `settings-index.json` is generated from the Community console, the one a
+/// plain `cargo build` serves. The Enterprise console builds one field more —
+/// the entitlement — so its row is merged in here, in label order, rather than
+/// kept in a second generated file that could drift from the first.
+fn settings_catalogue() -> String {
+    catalogue_for(crate::build_info::ENTERPRISE)
+}
+
+fn catalogue_for(enterprise: bool) -> String {
+    let generated = include_str!("settings-index.json").trim();
+    if !enterprise {
+        return generated.to_string();
+    }
+    let body = generated
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or_default();
+    let mut rows: Vec<&str> = body
+        .lines()
+        .map(|line| line.trim().trim_end_matches(','))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let added = serde_json::to_string(&ENTITLEMENT_SETTING).unwrap_or_default();
+    if !rows.contains(&added.as_str()) {
+        let label = ENTITLEMENT_SETTING[0].to_ascii_lowercase();
+        let at = rows
+            .iter()
+            .position(|row| {
+                serde_json::from_str::<[String; 3]>(row)
+                    .is_ok_and(|[l, _, _]| l.to_ascii_lowercase() > label)
+            })
+            .unwrap_or(rows.len());
+        rows.insert(at, &added);
+    }
+    format!("[\n{}\n]", rows.join(",\n"))
+}
+
 /// What each console field is for, in the CLI's own words.
 ///
 /// Every keyword the grammar offers carries the one-line description the CLI
@@ -164,8 +216,7 @@ pub const GRAPHS: &[(&str, &str)] = &[
 /// neighbour's address, a rule's sequence) replaced by `*`, which is how the
 /// page finds the entry for whatever object it happens to be editing.
 fn field_help() -> std::collections::BTreeMap<String, String> {
-    let entries: Vec<[String; 3]> =
-        serde_json::from_str(include_str!("settings-index.json")).unwrap_or_default();
+    let entries: Vec<[String; 3]> = serde_json::from_str(&settings_catalogue()).unwrap_or_default();
     let mut help = std::collections::BTreeMap::new();
     for [_label, _place, path] in &entries {
         let words: Vec<&str> = path.split_whitespace().collect();
@@ -285,8 +336,36 @@ pub fn page() -> String {
     // lets "mtu" or "hostname" be found by name. Generated from the masks the
     // console really builds (`tests/console/settings-index.mjs`), never typed —
     // a hand-kept list beside the forms is a list that drifts from them.
-    let settings_index = include_str!("settings-index.json").trim();
+    let settings_index = settings_catalogue();
     let field_help = script_literal(&field_help());
+    // Subscriptions exist only in the Enterprise edition. The Community console
+    // carries none of their surfaces — not the card, the explanation, the
+    // channel field, nor the word in a hint or a placeholder — instead of
+    // showing an operator controls for something the edition does not sell.
+    let enterprise = crate::build_info::ENTERPRISE;
+    let edition = if enterprise {
+        "enterprise"
+    } else {
+        "community"
+    };
+    let (subscription_details, subscription_card, subscription_show) = if enterprise {
+        (
+            "\n      <details class=\"ledemore\"><summary>Details</summary><p>Subscriptions gate updates, not features; expiry stops new downloads without changing the running appliance.</p></details>",
+            "\n      <div class=\"card\"><h3>Subscription</h3><pre class=\"out\" id=\"subshow\">…</pre></div>",
+            "\n  await showInto(\"subshow\", \"/api/v1/show/subscription\");",
+        )
+    } else {
+        ("", "", "")
+    };
+    // Its catalogue row is `ENTITLEMENT_SETTING`; the browser suite's catalogue
+    // check (`workflow.mjs`) fails if the mask and the row disagree. The key
+    // stays in SECRETS in both editions: the CLI accepts it in both, so a
+    // Community operator can still type one, and it must never be echoed.
+    let entitlement_field = if enterprise {
+        "\n  [\"subscription-key\", \"Subscription key\"],"
+    } else {
+        ""
+    };
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -311,7 +390,7 @@ pub fn page() -> String {
      designed; everywhere else the palette, scale and rhythm still carry it.
 
      The dark ramp is the system's and is the default. A light one is derived
-     below, because an enterprise console is used in daylight beside other
+     below, because an operations console is used in daylight beside other
      documents and most operators' systems ask for one — it re-points the
      semantic tokens only, never the components.
      ====================================================================== */
@@ -440,7 +519,7 @@ pub fn page() -> String {
   }}
 
   /* ======================================================================
-     A light ramp, because an enterprise console is used in daylight and
+     A light ramp, because an operations console is used in daylight and
      alongside documents, and most operators' systems ask for one. The dark
      ramp above stays the default and the identity; this re-points the
      semantic tokens only, so every component below is written once and both
@@ -2457,11 +2536,9 @@ pub fn page() -> String {
         <span class="spacer"></span>
         <button class="btn" id="toggleupchan" disabled data-config-loading aria-busy="true" title="Loading configuration…">New channel</button>
       </div>
-      <p class="lede inset" style="margin:0 0 var(--space-4)">Each channel has its own signing key.</p>
-      <details class="ledemore"><summary>Details</summary><p>Subscriptions gate updates, not features; expiry stops new downloads without changing the running appliance.</p></details>
+      <p class="lede inset" style="margin:0 0 var(--space-4)">Each channel has its own signing key.</p>{subscription_details}
       <div class="card addpanel hidden" id="addupchanpanel"></div>
-      <div id="upchanlist"></div>
-      <div class="card"><h3>Subscription</h3><pre class="out" id="subshow">…</pre></div>
+      <div id="upchanlist"></div>{subscription_card}
       <div class="card"><h3>Version</h3><pre class="out" id="sysshow">…</pre></div>
     </div>
 
@@ -8582,11 +8659,9 @@ const SYS_UPDATE = [
   ["channel", "Active channel"],
 ];
 // One named update channel. Each carries its OWN signing key — a channel is
-// only as trustworthy as the key that vouches for it — and, for a subscription
-// channel, the entitlement (a secret: listed as "set", never as its value).
+// only as trustworthy as the key that vouches for it.
 const UPDATE_CHANNEL = [
-  ["url", "Channel URL"], ["public-key", "Signing key"],
-  ["subscription-key", "Subscription key"],
+  ["url", "Channel URL"], ["public-key", "Signing key"],{entitlement_field}
 ];
 
 
@@ -8807,17 +8882,16 @@ async function refreshSystem() {{
   renderObjects({{
     listId: "upchanlist", required: "url", toggleId: "toggleupchan",
     toggleLabel: "New channel", addId: "addupchanpanel", noun: "Channel",
-    fields: UPDATE_CHANNEL, nameHint: "enterprise",
+    fields: UPDATE_CHANNEL, nameHint: "{edition}",
     path: (n) => `update channel ${{n}}`,
     rows: entriesUnder(ls, ["update", "channel"]),
     // What matters at a glance: whether this channel is the active one, and
-    // whether it can work at all. The subscription key is never a badge.
+    // whether it can work at all. A key is never a badge.
     badge: (r) => !r.url ? {{ text: "no URL", cls: "warn" }}
       : (fieldsOf(ls, "update").channel === r.name ? {{ text: "active" }}
                                                    : {{ text: "available" }}),
     empty: "No named channels — the default URL above is the channel.",
-  }});
-  await showInto("subshow", "/api/v1/show/subscription");
+  }});{subscription_show}
   await showInto("sysshow", "/api/v1/show/version");
 }}
 
@@ -9818,6 +9892,11 @@ function renderPalette() {{
 // exactly two script blocks, and a third element to carry data would be one
 // more thing that policy has to count.
 const SETTINGS = {settings_index};
+
+// The edition that served this page, fixed when the binary was built. The
+// masks already differ where the editions do; this lets the browser suite
+// measure each console against the settings its edition offers.
+const EDITION = "{edition}";
 
 // What a field is for, in the CLI's own words: the description the grammar
 // prints at `?`, keyed by the setting's path with every freeform word replaced
@@ -12121,6 +12200,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Subscriptions belong to the Enterprise edition. The Community console
+    /// must not mention them anywhere a browser receives — card, explanation,
+    /// channel field, hint, placeholder or catalogue row — while the Enterprise
+    /// console keeps every one of them.
+    #[test]
+    fn only_the_enterprise_console_mentions_subscriptions() {
+        let html = page();
+        // The one mention both editions keep: the key is a secret, so a key
+        // typed into the command box is masked in the change dock.
+        let secret = r#""macsec-key", "subscription-key", "enrollment-token","#;
+        assert_eq!(
+            html.matches(secret).count(),
+            1,
+            "subscription-key left SECRETS"
+        );
+        let lower = html.replacen(secret, "", 1).to_ascii_lowercase();
+        let near = |word: &str| -> Vec<String> {
+            lower
+                .match_indices(word)
+                .map(|(i, _)| {
+                    let span = &lower.as_bytes()[i.saturating_sub(50)..(i + 50).min(lower.len())];
+                    String::from_utf8_lossy(span).replace('\n', " ")
+                })
+                .collect()
+        };
+        if crate::build_info::ENTERPRISE {
+            assert!(html.contains(r#"id="subshow""#));
+            assert!(html.contains(r#"["subscription-key", "Subscription key"],"#));
+            assert!(html.contains(r#"await showInto("subshow", "/api/v1/show/subscription");"#));
+            assert!(html.contains(r#"const EDITION = "enterprise";"#));
+            // Field help is escaped for the script guards: `(` is `\u0028`.
+            assert!(html.contains("per-channel key + subscription)"));
+        } else {
+            for word in ["subscription", "entitlement", "enterprise"] {
+                let hits = near(word);
+                assert!(
+                    hits.is_empty(),
+                    "the Community console says {word:?}: {hits:#?}"
+                );
+            }
+            assert!(html.contains(r#"const EDITION = "community";"#));
+            assert!(html.contains(r#"nameHint: "community","#));
+            // The plain update channel stays: URL and signing key.
+            assert!(html.contains(
+                r#"const UPDATE_CHANNEL = [
+  ["url", "Channel URL"], ["public-key", "Signing key"],
+];"#
+            ));
+            assert!(html.contains(r#"id="sys-update""#) && html.contains(r#"id="upchanlist""#));
+        }
+    }
+
+    /// The catalogue file is the Community console's. The Enterprise one adds
+    /// exactly the entitlement row, once, in label order, and stays the shape
+    /// the page embeds.
+    #[test]
+    fn the_enterprise_catalogue_adds_only_the_entitlement() {
+        let community: Vec<[String; 3]> = serde_json::from_str(&catalogue_for(false)).unwrap();
+        let enterprise_raw = catalogue_for(true);
+        let enterprise: Vec<[String; 3]> = serde_json::from_str(&enterprise_raw).unwrap();
+        let entitlement = ENTITLEMENT_SETTING.map(String::from);
+        assert!(!community.contains(&entitlement));
+        assert!(
+            !include_str!("settings-index.json").contains("subscription"),
+            "settings-index.json was regenerated from an Enterprise console"
+        );
+        assert_eq!(enterprise.len(), community.len() + 1);
+        assert_eq!(enterprise.iter().filter(|r| **r == entitlement).count(), 1);
+        let rest: Vec<_> = enterprise
+            .iter()
+            .filter(|r| **r != entitlement)
+            .cloned()
+            .collect();
+        assert_eq!(rest, community);
+        let at = enterprise.iter().position(|r| *r == entitlement).unwrap();
+        let label = |r: &[String; 3]| r[0].to_ascii_lowercase();
+        assert!(at == 0 || label(&enterprise[at - 1]) <= label(&entitlement));
+        assert!(at + 1 == enterprise.len() || label(&enterprise[at + 1]) > label(&entitlement));
+        assert!(enterprise_raw.starts_with("[\n[\"") && enterprise_raw.ends_with("]\n]"));
+        assert_eq!(enterprise_raw.lines().count(), enterprise.len() + 2);
     }
 
     /// An empty list offers the page's own creation control, pressed on the

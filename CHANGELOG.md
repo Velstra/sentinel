@@ -25,6 +25,18 @@
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.
 
+### Fixed
+
+- **The Community web console no longer shows subscription controls**
+  (1.0.0 to 1.0.6). Subscriptions exist only in the Enterprise edition, yet
+  the Community console's System page showed a Subscription card, a
+  "Subscriptions gate updates" note, a Subscription key field on every update
+  channel and "subscription" in the active channel's hint, and the settings
+  search listed the key. The Community console now shows the update channels
+  with their URL and signing key only. The Enterprise console is unchanged,
+  and the CLI still accepts `update channel <name> subscription-key` in both
+  editions, so saved configurations keep loading.
+
 ## [1.0.6]
 
 See the [1.0.6 release notes](docs/src/release-notes-1.0.6.md) for what to do before upgrading.
