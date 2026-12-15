@@ -98,18 +98,14 @@ distributes all of the above and must meet each licence's terms. At least:
 4. Because Sentinel and Fabric are AGPL, users who interact with a modified
    version over a network must be offered its corresponding source.
 
-## Open legal question (needs counsel)
+## Contributions and relicensing
 
-This page states licence facts, not legal advice. One question is unresolved and
-needs a lawyer before a proprietary edition ships: **whether a proprietary
-edition's additions constitute mere aggregation with Wren (GPL-2.0-or-later) and
-with Fabric and Sentinel (AGPL-3.0-or-later)**, and **whether any contributor
-agreement covers relicensing Wren's GPL code**. Wren and the agent run as
-separate executables, which supports the aggregation reading, but that has been
-checked only at the Nix packaging level, not by code review. Sentinel, Fabric,
-Wren and Cloud accept contributions under the Developer Certificate of Origin,
-licensed under each project's own license and with no CLA, so relicensing
-rights should not be assumed.
+This page states licence facts, not legal advice. Sentinel, Fabric, Wren and
+Cloud accept contributions under the Developer Certificate of Origin, licensed
+under each project's own licence and with no CLA. Contributions grant no
+relicensing rights: the code in these repositories is available under the
+licences listed above and under no other terms. Wren runs as a separate
+executable next to the Sentinel agent and is shipped in the same image.
 
 Sentinel's own terms are in [LICENSE](https://github.com/Velstra/sentinel/blob/main/LICENSE),
 [CONTRIBUTING.md](https://github.com/Velstra/sentinel/blob/main/CONTRIBUTING.md)
