@@ -20,6 +20,11 @@ See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do be
   nobody. occtl queries now time out after 10 seconds instead of holding a
   commit. Upgrading restarts the OpenConnect server once, which disconnects
   connected clients, because its configuration gains the two scripts.
+- **nixpkgs moves to the nixos-26.11 head of 2026-12-12.** Linux stays at
+  6.18.67: the new package set ships the same 6.18.67 source, so the
+  appliance kernel builds to the same store path as in 1.0.6. `nix/kernel.nix`
+  now takes the kernel from nixpkgs and pins its version to 6.18.67 instead
+  of overriding the source.
 
 ### Added
 
