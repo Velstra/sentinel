@@ -44,10 +44,15 @@ pkgs.testers.runNixOSTest {
       };
       boot.kernel.sysctl."net.ipv4.ip_local_port_range" = "1024 65000";
       # The port-forward target: one inbound connection is enough to make
-      # the datapath publish a destination-NAT entry.
+      # the datapath publish a destination-NAT entry. `after` alone does not
+      # pull network-online.target in, so the bind could run before
+      # 198.18.20.50 existed (EADDRNOTAVAIL); retry until the address is up.
       systemd.services.pf-target = {
         wantedBy = [ "multi-user.target" ];
+        wants = [ "network-online.target" ];
         after = [ "network-online.target" ];
+        unitConfig.StartLimitIntervalSec = 0;
+        serviceConfig = { Restart = "on-failure"; RestartSec = 1; };
         script = ''
           mkdir -p /srv/pf && echo pf-target > /srv/pf/index.html
           exec ${python} -m http.server 8080 --bind 198.18.20.50 --directory /srv/pf
