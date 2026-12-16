@@ -6,8 +6,8 @@
 # appliance module's boot.kernelPackages. 6.18 is a longterm series
 # (kernel.org EOL Dec 2028, like 6.12).
 #
-# The pin carries the release the appliance ships (6.18.67, in nixos-26.11
-# since 2026-12-12), so the recipe builds the pin's own source. Between
+# The pin carries the release the appliance ships (6.18.68, in nixos-26.11
+# since 2026-12-15), so the recipe builds the pin's own source. Between
 # nixpkgs bumps a newer 6.18.y can be built from it by putting `version`,
 # `modDirVersion` and a kernel.org `src` back into argsOverride, as 1.0.1
 # (6.18.65 over 6.18.63) and 1.0.6 (6.18.67 over 6.18.66) did. The assertion
@@ -17,7 +17,7 @@ pkgs:
 let
   inherit (pkgs) lib;
   inherit (lib.kernel) no unset;
-  pinVersion = "6.18.67";
+  pinVersion = "6.18.68";
   base = pkgs.linux_6_18;
   # Dropped after the 1.0.0 CVE triage: no Sentinel feature or check uses
   # them, and their code carried open High/Critical CVEs (nix/kernel-config.json

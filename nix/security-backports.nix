@@ -29,20 +29,43 @@ let
   # Go dependencies of the ACME client and the encrypted-DNS forwarder. lego
   # 4.35.2 (kept for the 1.0 line, nix/pkgs/lego-4.nix) pins
   # golang.org/x/crypto 0.50.0, x/net 0.53.0, x/text 0.36.0, grpc 1.80.0 and
-  # go-jose 4.1.4; its patch moves them to x/crypto 0.59.0, x/net 0.63.0,
+  # go-jose 4.1.4; its patch moves them to x/crypto 0.60.0, x/net 0.64.0,
   # x/text 0.44.0, grpc 1.85.0 and go-jose 4.1.9. dnsproxy 0.86.0 pins
   # x/crypto 0.54.0, x/net 0.57.0, x/text 0.40.0 and grpc 1.82.0; its patch
-  # moves them to x/crypto 0.60.0, x/net 0.63.0, x/text 0.44.0 and grpc
+  # moves them to x/crypto 0.60.0, x/net 0.64.0, x/text 0.44.0 and grpc
   # 1.85.0. Each patch is the go.mod/go.sum change of `go get` to the newest
   # releases plus `go mod tidy`; no source file changes. The versions stay,
   # so the store names keep their length.
+  #
+  # Go 1.27.5. A Go program carries its own copy of the standard library, and
+  # 1.27.4's has four High advisories (GO-2026-7037, GO-2026-7038,
+  # GO-2026-7051, GO-2026-7052; fixed in 1.27.5) in the three Go programs the
+  # image ships: lego, dnsproxy and libcap's captree. A dependency rewrite
+  # cannot reach a statically linked library, so only those three are built
+  # with this toolchain (the assertions below hold them to it); replacing Go
+  # in the package set would rebuild every Go package. Drop it when the pin
+  # ships 1.27.5; the version assertion fails evaluation then.
+  go = assert pkgs.go_1_27.version == "1.27.4";
+    pkgs.go_1_27.overrideAttrs {
+      version = "1.27.5";
+      src = pkgs.fetchurl {
+        url = "https://go.dev/dl/go1.27.5.src.tar.gz";
+        hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
+      };
+    };
+  buildGoModule = pkgs.buildGo127Module.override { inherit go; };
   goDeps = name: patch: hash: assert lib.elem pkgs.${name}.version [ "4.35.2" "0.86.0" ];
-    pkgs.${name}.overrideAttrs (old: {
+    (pkgs.${name}.override { inherit buildGoModule; }).overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [ patch ];
       vendorHash = hash;
     });
-  lego = goDeps "lego" ./security-patches/lego-deps.patch "sha256-XIdb2zwdjXKEpOzYiP2qQ3Yh4u6+lw23uAmwmNl7NIo=";
-  dnsproxy = goDeps "dnsproxy" ./security-patches/dnsproxy-deps.patch "sha256-riU7nU0aTw7co0Y+jrNDWBIFkIZogkVJiDiDk3Dw2X0=";
+  lego = goDeps "lego" ./security-patches/lego-deps.patch "sha256-toVj414IjS99/MbBLqHn4jxIfFjNfSL5ph0RayHbCL8=";
+  dnsproxy = goDeps "dnsproxy" ./security-patches/dnsproxy-deps.patch "sha256-TQ+rWVmmPlbGaORXXBfCkGngszsaI/6+pjHT4AUI6HU=";
+
+  # libcap builds captree with its `go` input; the C library and tools are the
+  # pin's. Same version, so every output is replaced like for like.
+  libcap = assert pkgs.libcap.version == "2.78";
+    pkgs.libcap.override { inherit go; };
 
   # Linux-PAM without Berkeley DB: db 4.8 (15 High advisories, fixed only in
   # releases nixpkgs does not ship) is linked solely for pam_userdb, which no
@@ -200,7 +223,7 @@ in
     type = lib.types.bool;
     default = true;
     description = ''
-      Rewrite the system closure to the backported Net-SNMP, lego,
+      Rewrite the system closure to the backported Net-SNMP, libcap, lego,
       dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc,
       nsncd, OpenSSL and CPython builds.
       Disable only to compare against the unpatched pin.
@@ -211,6 +234,7 @@ in
     system.replaceDependencies.replacements =
       replace pkgs.net-snmp net-snmp
       ++ replace pkgs.libxcrypt libxcrypt
+      ++ replace pkgs.libcap libcap
       ++ replace pkgs.lego lego
       ++ replace pkgs.dnsproxy dnsproxy
       ++ replace pkgs.linux-pam linux-pam
@@ -224,10 +248,16 @@ in
       ++ replace pkgs.openssl openssl
       ++ replace pkgs.python3 python3;
     system.build.securityBackports = {
-      inherit net-snmp libxcrypt lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
+      inherit net-snmp libxcrypt libcap lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
         glibcLocales nsncd openssl python3;
     };
-    assertions = [ {
+    assertions = map (program: {
+      assertion = program.passthru.go.version or null == go.version;
+      message = "${program.name} is not built with the backported Go ${go.version}";
+    }) [ lego dnsproxy ] ++ [ {
+      assertion = lib.elem go libcap.nativeBuildInputs;
+      message = "libcap's captree is not built with the backported Go ${go.version}";
+    } {
       # The upstream base-name rewrite leaves GLib's original, and with it
       # the replaced glibc, in the closure (nix/replace-direct-dependencies.nix).
       assertion = pkgs.replaceDirectDependencies.rewritesStoreHashes or false;
