@@ -62,7 +62,34 @@ mkfs.vfat -n CIDATA -C cidata.img 4096
 mcopy -i cidata.img my-appliance.toml ::/appliance.toml
 ```
 
-A box seeded offline (below) already has a configuration and never imports. An image builder can turn the import off with the NixOS option `services.velstra.importDatasource = false`. Serial-console setup of an unseeded box is not available yet.
+A box seeded offline (below) already has a configuration and never imports. An image builder can turn the import off with the NixOS option `services.velstra.importDatasource = false`. A box with neither offers the [first-boot setup](#first-boot-console-setup) on its local consoles.
+
+<a id="first-boot-console-setup"></a>
+
+## Set up an unseeded box on its console
+
+An image that boots with no seed medium and was not seeded offline has no account to log in with. Instead of a login prompt, its local consoles (the screen, `tty1`, and the serial port, `ttyS0`) show a short setup. It asks for:
+
+1. the administrator's username (default `admin`);
+2. the password, twice: at least 8 characters, not shown, the installer's rule;
+3. the management interface, from a list with each NIC's MAC address and link state;
+4. its address: `dhcp`, or a static address with its prefix length (`192.0.2.10/24`) and, optionally, a default gateway.
+
+Every answer is checked when it is typed. After a review, the setup commits and saves the configuration the installer writes for the same answers:
+
+- the administrator in a read-write group, with password login over SSH;
+- the NIC bound to its MAC (`hw-id`) in zone `mgmt`, whose default action is drop;
+- rules that admit SSH (TCP 22) and the web console (HTTPS, TCP 8443) to the box from `mgmt` only, and with DHCP the DHCP replies;
+- the web console on port 8443 of the static address, or of every address for DHCP; the firewall, not the bind, keeps other zones out.
+
+It then prints the URL to open, the SSH command, and the SHA-256 fingerprint of the web console's self-signed certificate. Check that the browser shows the same fingerprint before you sign in.
+
+- **When it runs:** only while the saved configuration is still, byte for byte, the factory default the first boot copied, and that default has no account. A seeded, imported, installed or saved configuration never matches, so the setup never appears on such a box and never again once it has saved. A seed document that was refused leaves the factory default, so the setup is offered.
+- **Nothing happens until you confirm.** Until then nothing is written, no interface has an address and nothing is reachable. Ctrl-C at any question starts again with nothing saved. The checked configuration is committed and saved with interrupts held back; a save that fails after the commit puts the factory configuration back.
+- **Two consoles, one setup:** both consoles show it. The first to confirm saves; the other stops asking, says so, and shows a login prompt. A console that closes (Ctrl-D, a serial line that drops) starts the setup again.
+- **Who can use it:** anyone at the console, like any first boot. Where someone who must not administer the box can reach its serial console, seed the box (above) instead.
+
+An image builder can turn the setup off with `services.velstra.consoleSetup.enable = false`, or choose the consoles with `services.velstra.consoleSetup.consoles` (default `[ "tty1" "ttyS0" ]`). An image whose factory default already defines an account never offers it.
 
 <a id="seeding-a-cloud-import"></a>
 

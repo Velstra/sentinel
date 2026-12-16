@@ -14,6 +14,28 @@ nix run .#vm
 
 At the appliance console, run `sentinel show version` and `sentinel show interfaces`. Use the next procedure when evaluating boot, disk installation, or A/B updates.
 
+## Run the release QCOW2 without the installer
+
+The quickest way to a running appliance needs no Nix and no installer: boot the QCOW2 from a [GitHub release](https://github.com/Velstra/sentinel/releases) and answer the [first-boot setup](../building/images.md#first-boot-console-setup) on its serial console. You need QEMU and UEFI firmware (OVMF, for example the distribution's `ovmf` or `edk2-ovmf` package). Replace `VERSION` with the release you downloaded and the firmware paths with your distribution's:
+
+```sh
+cp velstra-sentinel_VERSION_x86_64.qcow2 sentinel.qcow2
+qemu-img resize sentinel.qcow2 32G
+cp /usr/share/OVMF/OVMF_VARS.fd sentinel-vars.fd
+chmod u+w sentinel-vars.fd
+qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 2 -m 4096 \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
+  -drive if=pflash,format=raw,file=sentinel-vars.fd \
+  -drive file=sentinel.qcow2,if=virtio,format=qcow2 \
+  -netdev user,id=lan,net=192.168.50.0/24,host=192.168.50.2,hostfwd=tcp:127.0.0.1:8443-192.168.50.1:8443,hostfwd=tcp:127.0.0.1:2222-192.168.50.1:22 \
+  -device virtio-net-pci,netdev=lan,mac=52:54:00:10:00:02 \
+  -nographic
+```
+
+The terminal is the box's serial console. When the setup appears, create the administrator, choose the NIC with MAC `52:54:00:10:00:02`, and give it `192.168.50.1/24` (gateway `192.168.50.2`, if the box should reach the internet). The setup ends with the web console's URL and certificate fingerprint. Through QEMU's forwarding, open `https://localhost:8443/` and check that the browser shows that fingerprint, or log in with `ssh -p 2222 admin@127.0.0.1`. Nothing is reachable over the network until you confirm the setup, and it never appears again once a configuration is saved. Press Ctrl-A X to stop QEMU.
+
+To configure WAN and LAN next, add a second NIC as in the installer route below and continue with [Configure WAN, LAN and management](#configure-wan-lan-and-management).
+
 ## Build and boot
 
 Run these commands at the root of a fresh checkout with QEMU installed. Check that neither the VM disk nor the firmware variables file already exists.

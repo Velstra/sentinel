@@ -85,7 +85,12 @@ pkgs.testers.runNixOSTest {
             # newline, which the driver's line-based serial reader only hands
             # over once the VM has ended. Only agetty expands the issue's \l
             # to the terminal it runs on, so this line proves the serial getty.
-            "login-prompt": r"sentinel-fw login:|<<< Welcome to Velstra Sentinel \S+ \(\S+\) - ttyS0 >>>",
+            # The release disk boots unseeded, in the factory state, where the
+            # serial console offers the first-boot setup instead of a getty;
+            # its banner names the console its unit runs on, so it proves the
+            # serial console the same way.
+            "login-prompt": r"sentinel-fw login:|<<< Welcome to Velstra Sentinel \S+ \(\S+\) - ttyS0 >>>"
+                            r"|^Sentinel first-boot setup \(console ttyS0\)$",
             "multi-user": re.escape("Reached target Multi-User System"),
         }
         for name, marker in markers.items():

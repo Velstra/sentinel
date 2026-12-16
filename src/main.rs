@@ -30,6 +30,7 @@ mod compile;
 mod config;
 mod configsync;
 mod confirm;
+mod console_setup;
 mod dhcp_leases;
 mod diff;
 mod domain;
@@ -69,6 +70,7 @@ mod passwd;
 mod pki;
 mod portal;
 mod portmap;
+mod prompt;
 mod proxy;
 #[cfg(test)]
 mod quickstart;
@@ -96,6 +98,7 @@ mod verified_image;
 mod webui;
 mod wgkey;
 mod wireless;
+mod wizard;
 mod wren;
 mod wwan;
 
@@ -155,6 +158,18 @@ enum Format {
 }
 
 /// RAID level for `sentinel install`.
+/// One unit command of the first-boot console setup.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum ConsoleSetupStep {
+    /// Before any getty: offer the setup on this console if the box is in the
+    /// factory state. Never fails.
+    Offer,
+    /// Ask, save, and say where to go next.
+    Run,
+    /// Give the console back to its getty once the box is set up.
+    Release,
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum RaidArg {
     /// Single disk, no array.
@@ -469,6 +484,25 @@ enum Command {
         /// `config-2`) and import what it offers, when there is nothing saved.
         #[arg(long)]
         import_datasource: bool,
+    },
+    /// First-boot setup on a local console (`tty1`, `ttyS0`) of a box still in
+    /// the factory state. Run by `sentinel-console-setup@<console>.service`,
+    /// one step per unit command.
+    #[command(hide = true)]
+    ConsoleSetup {
+        /// `offer` (the gate unit, before any getty), `run` (ExecStart) or
+        /// `release` (ExecStopPost).
+        #[arg(value_enum)]
+        step: ConsoleSetupStep,
+        /// The console, as a name under /dev.
+        #[arg(long)]
+        console: String,
+        /// The image's factory default configuration.
+        #[arg(long)]
+        factory: PathBuf,
+        /// The editable configuration.
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
     },
     /// Protect persisted revision credentials before management/login starts.
     #[command(hide = true)]
@@ -985,6 +1019,25 @@ async fn main() -> Result<()> {
             config,
             import_datasource,
         } => factory_seed::run(&factory, &config, import_datasource),
+        Command::ConsoleSetup {
+            step,
+            console,
+            factory,
+            config,
+        } => {
+            let console = console_setup::console_name(&console)?;
+            match step {
+                ConsoleSetupStep::Offer => {
+                    console_setup::offer(console, &config, &factory);
+                    Ok(())
+                }
+                ConsoleSetupStep::Run => console_setup::run(console, &config, &factory),
+                ConsoleSetupStep::Release => {
+                    console_setup::release(console, &config, &factory);
+                    Ok(())
+                }
+            }
+        }
         Command::ProtectArchives { config, create } => archive::protect_archives(&config, create),
         Command::OwnedFileProbe { path } => {
             print!("{}", system::owned_file_probe(&path)?);
@@ -1205,12 +1258,10 @@ fn bind_to_device(_sock: &std::net::UdpSocket, _dev: &str) -> Result<()> {
 /// runtime config paths + units. `enabled` off (off-box / `--no-apply`)
 /// validates + saves only, touching no running service.
 fn live_apply(enabled: bool) -> repl::Apply {
-    repl::Apply {
-        velstra_out: PathBuf::from(repl::DEFAULT_VELSTRA_OUT),
-        unit: repl::DEFAULT_UNIT.to_string(),
-        wren_out: PathBuf::from(repl::DEFAULT_WREN_OUT),
-        wren_unit: repl::DEFAULT_WREN_UNIT.to_string(),
-        enabled,
+    if enabled {
+        repl::Apply::on()
+    } else {
+        repl::Apply::off()
     }
 }
 
@@ -2246,18 +2297,7 @@ fn print_plan(chosen: &[&install::Disk], raid: install::Raid) {
 
 /// Ask a question with a default; an empty answer takes the default.
 fn ask(msg: &str, default: &str) -> Result<String> {
-    let shown = if default.is_empty() {
-        format!("{msg}: ")
-    } else {
-        format!("{msg} [{default}]: ")
-    };
-    let got = prompt(&shown)?;
-    let got = got.trim();
-    Ok(if got.is_empty() {
-        default.to_string()
-    } else {
-        got.to_string()
-    })
+    prompt::stdio().ask(msg, default)
 }
 
 /// Ask for a secret: prompt, read one line, but do not echo what is typed.
@@ -2279,118 +2319,7 @@ fn prompt_secret(msg: &str) -> Result<String> {
 
 /// Ask a yes/no question.
 fn ask_yes(msg: &str, default_yes: bool) -> Result<bool> {
-    let d = if default_yes { "Y/n" } else { "y/N" };
-    let got = prompt(&format!("{msg} [{d}]: "))?;
-    Ok(match got.trim().to_ascii_lowercase().as_str() {
-        "" => default_yes,
-        "y" | "yes" | "j" | "ja" => true,
-        _ => false,
-    })
-}
-
-/// Preserve a collected value as exactly one word in the real CLI lexer.
-fn wizard_word(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|c| !c.is_whitespace() && !matches!(c, '"' | '\\' | '#'))
-    {
-        value.to_string()
-    } else {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    }
-}
-
-fn wizard_review_line(line: &str) -> String {
-    match line.split_once(" password ") {
-        Some((head, _)) => format!("{head} password ********"),
-        None => line.to_string(),
-    }
-}
-
-/// The settings collected by both installer front ends, replayed through the
-/// real CLI grammar and configuration validation rather than a second schema.
-fn wizard_lines_from(a: &installer_tui::Answers) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    out.push(format!("set system keyboard {}", wizard_word(&a.keyboard)));
-    out.push(format!("set system locale {}", wizard_word(&a.locale)));
-    out.push(format!("set system timezone {}", wizard_word(&a.timezone)));
-    out.push(format!("set system hostname {}", wizard_word(&a.hostname)));
-    out.push(format!(
-        "set system login {} password {}",
-        wizard_word(&a.username),
-        wizard_word(&a.password)
-    ));
-    if !a.ssh_key.is_empty() {
-        out.push(format!(
-            "set system login {} ssh-key {}",
-            wizard_word(&a.username),
-            wizard_word(&a.ssh_key)
-        ));
-    }
-    // Without a permission group the account can log in and can do nothing in
-    // the web console — it is refused with "no management access". The installer
-    // creates the box's only account; leaving it unable to manage the box is not
-    // a decision anyone made on purpose.
-    out.push("set system group operators permission read-write".into());
-    out.push(format!(
-        "set system login {} group operators",
-        wizard_word(&a.username)
-    ));
-    out.push("set services ssh port 22".into());
-    // The appliance is key-only by design, which is right — but the wizard asks
-    // for a password and only *offers* a key. An operator who has no key to
-    // paste at an install console (the common case: they are standing at the
-    // machine) would get a box that refuses the very password it just made them
-    // choose, and no way in but the console. So: a key was given, keep key-only;
-    // no key, the password has to work or the account is decorative.
-    if a.ssh_key.is_empty() {
-        out.push("set services ssh password-authentication true".into());
-    }
-
-    // The network step is optional. Left alone, the installer writes no
-    // interface at all and the box is set up from the console.
-    let configured: Vec<&installer_tui::NicPlan> = a.nics.iter().filter(|n| n.configure).collect();
-    for nic in &configured {
-        out.push(format!(
-            "set interface {} zone {}",
-            wizard_word(&nic.name),
-            wizard_word(&nic.zone)
-        ));
-        out.push(format!(
-            "set interface {} address {}",
-            wizard_word(&nic.name),
-            wizard_word(&nic.address)
-        ));
-        if nic.address != "dhcp" && !nic.gateway.is_empty() {
-            out.push(format!(
-                "set protocols static 0.0.0.0/0 via {}",
-                wizard_word(&nic.gateway)
-            ));
-        }
-    }
-
-    // The installer sets no firewall policy — that is the operator's to decide,
-    // and a firewall appliance that ships wide open because of its own installer
-    // would be the worst possible default. The one exception is asked for
-    // explicitly: the appliance denies inbound by default, so an address
-    // configured above would otherwise leave the box installed and unreachable.
-    // One rule, one port, one zone.
-    if a.permit_ssh {
-        let mut zones: Vec<&str> = configured.iter().map(|n| n.zone.as_str()).collect();
-        zones.sort_unstable();
-        zones.dedup();
-        for zone in zones {
-            let rule = format!("install-ssh-{zone}");
-            let rule = wizard_word(&rule);
-            let zone = wizard_word(zone);
-            out.push(format!("set firewall rule {rule} from {zone}"));
-            out.push(format!("set firewall rule {rule} proto tcp"));
-            out.push(format!("set firewall rule {rule} port 22"));
-            out.push(format!("set firewall rule {rule} action accept"));
-        }
-    }
-    out
+    prompt::stdio().ask_yes(msg, default_yes)
 }
 
 /// The line-by-line front end: the same questions, asked one at a time.
@@ -2482,8 +2411,8 @@ fn collect_text(
     let username = ask("Username", "admin")?;
     let password = prompt_secret("Password: ")?;
     let password = password.trim().to_string();
-    if password.len() < 8 {
-        anyhow::bail!("the password must be at least 8 characters");
+    if let Some(problem) = wizard::password_problem(&password, &password) {
+        anyhow::bail!(problem);
     }
     let ssh_key = ask("SSH public key (Enter for none)", "")?;
 
@@ -2544,33 +2473,6 @@ fn collect_text(
     }))
 }
 
-/// Turn the collected lines into a validated appliance document.
-fn wizard_config(lines: &[String]) -> Result<String> {
-    // A fresh in-memory draft cannot inherit a stale or attacker-prepared
-    // PID-named temporary config. The interactive REPL prints command errors
-    // and returns only an exit flag: it is not a transactional parser result.
-    let mut session = session::Session::empty();
-    for (index, line) in lines.iter().enumerate() {
-        // Never include the generated line in an error: it may carry a password.
-        let words = repl::split_line(line)
-            .with_context(|| format!("invalid installer command at step {}", index + 1))?;
-        let args: Vec<&str> = words.iter().map(String::as_str).collect();
-        anyhow::ensure!(
-            args.first() == Some(&"set"),
-            "invalid installer command at step {}",
-            index + 1
-        );
-        session.set(&args[1..]).with_context(|| {
-            // Never include the generated line: it may carry a password.
-            format!("invalid installer configuration at step {}", index + 1)
-        })?;
-    }
-    // `commit` is what runs `validate()`. A wizard that wrote an invalid
-    // document would produce a box that will not boot into its own config.
-    let appliance = session.commit()?;
-    appliance.to_toml()
-}
-
 /// The guided installer: collect the first settings, pick the disks, confirm,
 /// install, and seed the configuration so the box comes up reachable.
 ///
@@ -2625,8 +2527,8 @@ fn interactive_install(
 
     // Everything above chose *where* and *what*; this is the last point before
     // anything is erased.
-    let lines = wizard_lines_from(&answers);
-    let toml = wizard_config(&lines)?;
+    let lines = wizard::lines_from(&answers);
+    let toml = wizard::config(&lines)?;
 
     println!();
     print_plan(&chosen, answers.raid);
@@ -2638,7 +2540,7 @@ fn interactive_install(
         // The password is the one answer that must not be echoed back at the
         // end of an install, where it would sit in the scrollback of whatever
         // terminal or IPMI session did the install.
-        println!("  {}", wizard_review_line(line));
+        println!("  {}", wizard::review_line(line));
     }
 
     if !confirmed {
@@ -2804,14 +2706,7 @@ fn show_zones() -> Result<()> {
 
 /// Print a prompt and read one line from stdin.
 fn prompt(msg: &str) -> Result<String> {
-    use std::io::Write;
-    print!("{msg}");
-    std::io::stdout().flush().ok();
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .context("reading input")?;
-    Ok(line)
+    prompt::stdio().line(msg)
 }
 
 /// Operational-mode `show`: live system state, VyOS-style. `target` optionally
@@ -4521,135 +4416,6 @@ mod tests {
         assert!(
             super::Cli::try_parse_from(["sentinel", "owned-file-probe", "/one", "/two"]).is_err()
         );
-    }
-
-    fn wizard_answers() -> super::installer_tui::Answers {
-        super::installer_tui::Answers {
-            raid: super::install::Raid::None,
-            picks: vec![0],
-            keyboard: "us".into(),
-            locale: "en_US.UTF-8".into(),
-            timezone: "UTC".into(),
-            hostname: "wizard-regression".into(),
-            username: "admin".into(),
-            password: "installer-test-password".into(),
-            ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc qa@example".into(),
-            encrypt: false,
-            passphrase: String::new(),
-            nics: vec![super::installer_tui::NicPlan {
-                name: "eth0".into(),
-                configure: true,
-                zone: "wan".into(),
-                address: "dhcp".into(),
-                gateway: String::new(),
-            }],
-            permit_ssh: true,
-        }
-    }
-
-    #[test]
-    fn wizard_preserves_the_supplied_ssh_key_and_keeps_key_only_authentication() {
-        let answers = wizard_answers();
-        let lines = super::wizard_lines_from(&answers);
-        let document = super::wizard_config(&lines).unwrap();
-        let appliance = super::config::Appliance::from_toml(&document).unwrap();
-        assert_eq!(appliance.system.logins[0].ssh_keys, [answers.ssh_key]);
-        assert!(!appliance.services.ssh.password_authentication);
-    }
-
-    #[test]
-    fn wizard_without_a_key_permits_the_password_it_collected() {
-        let mut answers = wizard_answers();
-        answers.ssh_key.clear();
-        let document = super::wizard_config(&super::wizard_lines_from(&answers)).unwrap();
-        let appliance = super::config::Appliance::from_toml(&document).unwrap();
-        assert!(appliance.system.logins[0].ssh_keys.is_empty());
-        assert!(appliance.services.ssh.password_authentication);
-        assert!(
-            super::passwd::verify(
-                &answers.password,
-                appliance.system.logins[0]
-                    .hashed_password
-                    .as_deref()
-                    .unwrap()
-            )
-            .unwrap()
-        );
-    }
-
-    #[test]
-    fn wizard_rejects_an_unknown_generated_path_instead_of_printing_and_continuing() {
-        let lines = vec![
-            "set system hostname wizard-regression".into(),
-            "set system login admin public-key wrong-old-generator-path".into(),
-        ];
-        assert!(super::wizard_config(&lines).is_err());
-    }
-
-    #[test]
-    fn wizard_preserves_password_spaces_quotes_hash_and_backslash_exactly() {
-        let mut answers = wizard_answers();
-        answers.ssh_key.clear();
-        answers.password = "#with  repeated spaces \"quoted\" \\ tail".into();
-        let document = super::wizard_config(&super::wizard_lines_from(&answers)).unwrap();
-        let appliance = super::config::Appliance::from_toml(&document).unwrap();
-        assert!(
-            super::passwd::verify(
-                &answers.password,
-                appliance.system.logins[0]
-                    .hashed_password
-                    .as_deref()
-                    .unwrap()
-            )
-            .unwrap()
-        );
-    }
-
-    #[test]
-    fn wizard_words_round_trip_through_the_real_cli_lexer() {
-        for word in [
-            "",
-            "simple",
-            "two  spaces",
-            "#comment",
-            "a\\b",
-            "\"quoted\"",
-            "wide 文字",
-        ] {
-            assert_eq!(
-                super::repl::split_line(&super::wizard_word(word)).unwrap(),
-                [word]
-            );
-        }
-        // No value may hold a control character (audit 8b6181, CTRL-08), so a
-        // tab collected by the installer is refused rather than smuggled.
-        assert!(super::repl::split_line(&super::wizard_word("tab\t")).is_err());
-    }
-
-    #[test]
-    fn wizard_review_never_reveals_a_partial_multiword_password() {
-        for secret in [
-            "simple-secret",
-            "secret first last",
-            "#first  \"middle\" \\last",
-        ] {
-            let line = format!(
-                "set system login admin password {}",
-                super::wizard_word(secret)
-            );
-            assert_eq!(
-                super::wizard_review_line(&line),
-                "set system login admin password ********"
-            );
-        }
-        let public = "set system hostname wizard-regression";
-        assert_eq!(super::wizard_review_line(public), public);
-    }
-
-    #[test]
-    fn wizard_rejects_operational_or_non_set_lines() {
-        assert!(super::wizard_config(&["show".into()]).is_err());
-        assert!(super::wizard_config(&["exit".into()]).is_err());
     }
 
     #[test]

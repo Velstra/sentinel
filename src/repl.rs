@@ -55,6 +55,15 @@ impl Apply {
             enabled: false,
         }
     }
+
+    /// Apply enabled: the box's own runtime paths and units, as `configure`
+    /// on the appliance commits.
+    pub fn on() -> Self {
+        Self {
+            enabled: true,
+            ..Self::off()
+        }
+    }
 }
 
 /// Run one command line against the session. Returns `true` when the session
