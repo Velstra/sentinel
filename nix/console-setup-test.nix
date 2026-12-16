@@ -107,6 +107,12 @@ pkgs.testers.runNixOSTest {
       # The driver keeps agetty off its serial line; the setup must hand
       # ttyS0 to its getty once it is done, so this check wants it back.
       systemd.services."serial-getty@ttyS0".enable = lib.mkForce true;
+      # A test VM leaves ttyS0 to the driver (nix/console-setup.nix); this
+      # check drives the setup there, as the shipped image offers it.
+      services.velstra.consoleSetup.consoles = [
+        "tty1"
+        "ttyS0"
+      ];
       virtualisation = {
         vlans = [
           1
