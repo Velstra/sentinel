@@ -19,6 +19,25 @@
   commit. Upgrading restarts the OpenConnect server once, which disconnects
   connected clients, because its configuration gains the two scripts.
 
+### Added
+
+- **First-boot setup on the console of an unseeded image.** The raw and
+  QCOW2 images have no account and no address, so a box booted from them
+  without a seed medium ended at a login prompt nobody could use. Such a box
+  now shows a short setup on its screen (`tty1`) and serial console (`ttyS0`):
+  an administrator and password, the management interface (listed with MAC
+  and link state) and its address, by DHCP or static. It saves what the
+  installer writes for the same answers, a zone `mgmt` that admits SSH and the
+  web console (HTTPS, port 8443) from that zone only, and prints the URL and
+  the certificate's SHA-256 fingerprint. It runs only while the saved
+  configuration is still the factory default, so a seeded, imported,
+  installed or configured box never shows it, and it never runs again once
+  it has saved. Nothing is written until the operator confirms; Ctrl-C starts
+  again. The first console to confirm wins and the other returns to its login
+  prompt. Image builders can turn it off with
+  `services.velstra.consoleSetup.enable = false`. The release boot gate now
+  accepts the setup on the serial console as the console's prompt.
+
 ### Fixed
 
 - **The Community web console no longer shows subscription controls**

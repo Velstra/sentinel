@@ -2230,6 +2230,10 @@
         legacy-hash-login = import ./nix/legacy-hash-login-test.nix { inherit pkgs self; };
         image-first-boot = import ./nix/image-first-boot-test.nix { inherit pkgs self; seedImage = seedImage; };
         image-first-boot-mke2fs = import ./nix/image-first-boot-test.nix { inherit pkgs self; seeding = "mke2fs"; };
+        # An unseeded image asks for an administrator and a management address
+        # on its local consoles; a seeded, saved or rebooted one never does.
+        console-setup = import ./nix/console-setup-test.nix { inherit pkgs self; };
+        console-setup-dhcp = import ./nix/console-setup-test.nix { inherit pkgs self; addressing = "dhcp"; };
         # P0-1 (audit 2026-11-27): hw-id names on Q35/UEFI, 4 NICs, across a reboot.
         hwid-boot = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; };
         hwid-boot-kernel-names = import ./nix/hwid-boot-test.nix { inherit pkgs self seedImage; naming = "kernel"; };

@@ -688,13 +688,8 @@ impl<'a> App<'a> {
                 None
             }
             Page::Account => {
-                if self.password.value.len() < 8 {
-                    return Some("the password must be at least 8 characters".into());
-                }
-                if self.password.value != self.confirm.value {
-                    return Some("the two passwords do not match".into());
-                }
-                None
+                crate::wizard::password_problem(&self.password.value, &self.confirm.value)
+                    .map(str::to_string)
             }
             // Nothing is required here: leaving every interface off is a valid
             // answer, and means the network is set up from the console later.
