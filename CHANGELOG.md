@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.7]
+
+See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do before upgrading.
 
 ### Security
 
