@@ -705,7 +705,7 @@
     "compiled": "c60e637e0c771f0f76791afab2d925f04016cdbed09ec2658c8515fd8d2bedbe"
   },
   {
-    "source": "nix/nat-cps-test.nix:88",
+    "source": "nix/nat-cps-test.nix:93",
     "toml": "[system]\nhostname=\"fw\"\n# Logs the packets the data plane refuses, and only those (a pass\n# is logged by a rule's own `log` alone): each refusal below is named\n# by its WAN port. Under this load it is also the regression guard\n# for the log flood, where `log` logged every reverse-NAT packet.\n[zone.wan]\nlog=true\n[zone.lan]\ndefault_action=\"accept\"\n[[interface]]\nname=\"eth0\"\naddress=\"dhcp\"\nzone=\"management\"\n[[interface]]\nname=\"eth1\"\naddress=\"198.18.10.100/24\"\nzone=\"wan\"\n[[interface]]\nname=\"eth2\"\naddress=\"198.18.20.1/24\"\nzone=\"lan\"\n[[nat.source]]\nname=\"wan-masq\"\nzone=\"wan\"\n[[nat.destination]]\nname=\"pf\"\nzone=\"wan\"\nproto=\"tcp\"\nport=8080\nto=\"198.18.20.50:8080\"\n",
     "compiled": "aa09a965b0ace39ddf9e0c3fe27ded4583dc934b2a9835e85b0ee2fdc162b424"
   },
