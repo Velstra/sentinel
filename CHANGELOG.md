@@ -20,11 +20,18 @@ See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do be
   nobody. occtl queries now time out after 10 seconds instead of holding a
   commit. Upgrading restarts the OpenConnect server once, which disconnects
   connected clients, because its configuration gains the two scripts.
-- **nixpkgs moves to the nixos-26.11 head of 2026-12-12.** Linux stays at
-  6.18.67: the new package set ships the same 6.18.67 source, so the
-  appliance kernel builds to the same store path as in 1.0.6. `nix/kernel.nix`
-  now takes the kernel from nixpkgs and pins its version to 6.18.67 instead
-  of overriding the source.
+- **Linux 6.18.68; lego, dnsproxy and captree built with Go 1.27.5.**
+  nixpkgs moves to the nixos-26.11 head of 2026-12-15, which ships Linux
+  6.18.68: it fixes CVE-2026-80725 (Critical), CVE-2026-89805 and
+  CVE-2026-98376. `nix/kernel.nix` now takes the kernel from nixpkgs instead
+  of overriding the source and pins its version to 6.18.68; the security
+  floor requires it. The Go programs the image ships, the ACME client
+  (lego), the encrypted-DNS forwarder (dnsproxy) and libcap's `captree`, are
+  now compiled with Go 1.27.5, and lego and dnsproxy with golang.org/x/net
+  0.64.0 (lego also x/crypto 0.60.0). This fixes GO-2026-7037, GO-2026-7038,
+  GO-2026-7051 and GO-2026-7052, denial of service through excessive CPU or
+  memory use. nixpkgs still ships Go 1.27.4; only these three programs are
+  built with the newer one.
 
 ### Added
 
