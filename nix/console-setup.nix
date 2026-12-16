@@ -55,10 +55,15 @@ in
     };
     consoles = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9]+");
-      default = [
-        "tty1"
-        "ttyS0"
-      ];
+      # In a NixOS test VM ttyS0 belongs to the test driver: its backdoor
+      # shell sends every command's stderr there, which is why nixpkgs' test
+      # instrumentation keeps agetty off that line. A setup holding ttyS0 as
+      # its controlling terminal hangs the line up when it exits (the box got
+      # a configuration), and every later stderr write of a test command then
+      # fails with EIO. Such a VM offers the setup on tty1 only, unless a
+      # check asks for ttyS0 itself; a real image offers it on both.
+      default = [ "tty1" ] ++ lib.optional (!(config.testing.backdoor or false)) "ttyS0";
+      defaultText = lib.literalExpression ''[ "tty1" "ttyS0" ]'';
       description = ''
         The consoles the setup is offered on, as names under /dev. One that
         cannot be opened as a terminal (a serial port with no UART) is skipped.
