@@ -199,6 +199,13 @@ pub async fn serve(listen: &str, config: &Path, apply: Apply, token_file: &Path)
         });
     }
     let app = router(state);
+    // Bound here, not inside the server: a start at boot can come before the
+    // address is configured (#160), and systemd must hear "ready" only once
+    // the listener exists.
+    let listener =
+        crate::api_listener::bind_when_configured(addr, crate::api_listener::ADDRESS_WAIT)
+            .await
+            .with_context(|| format!("binding the management API to {addr}"))?;
 
     match tls_files {
         // HTTPS (H3, the default): the console/API terminate TLS so passwords,
@@ -233,16 +240,12 @@ pub async fn serve(listen: &str, config: &Path, apply: Apply, token_file: &Path)
                 served_pin,
                 hangups,
             );
+            crate::api_listener::notify_ready();
             // The connection budget (CTRL-05) and the peer address the sign-in
             // and bearer budgets count both come from the limited listener.
-            crate::api_listener::serve(
-                crate::api_listener::Listen::Bind(addr),
-                app,
-                Some(tls),
-                crate::api_listener::LIMITS,
-            )
-            .await
-            .context("serving the management API over HTTPS")?;
+            crate::api_listener::serve(listener, app, Some(tls), crate::api_listener::LIMITS)
+                .await
+                .context("serving the management API over HTTPS")?;
         }
         // Opt-in plaintext (`[services.web] tls = false`): loopback/dev, or behind
         // an external TLS terminator. Say plainly that it is unencrypted.
@@ -252,14 +255,10 @@ pub async fn serve(listen: &str, config: &Path, apply: Apply, token_file: &Path)
                  PLAINTEXT: tls is disabled, so use this only on a trusted or loopback network",
                 token_file.display()
             );
-            crate::api_listener::serve(
-                crate::api_listener::Listen::Bind(addr),
-                app,
-                None,
-                crate::api_listener::LIMITS,
-            )
-            .await
-            .with_context(|| format!("serving the REST API on {addr}"))?;
+            crate::api_listener::notify_ready();
+            crate::api_listener::serve(listener, app, None, crate::api_listener::LIMITS)
+                .await
+                .with_context(|| format!("serving the REST API on {addr}"))?;
         }
     }
     Ok(())

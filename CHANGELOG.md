@@ -94,6 +94,18 @@ See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do be
   with their URL and signing key only. The Enterprise console is unchanged,
   and the CLI still accepts `update channel <name> subscription-key` in both
   editions, so saved configurations keep loading.
+- **The management API no longer fails its first start after a reboot when
+  the web console listens on a static address** (1.0.0 to 1.0.6). The API
+  is started before networkd configures that address: a zoned link is held
+  down until the data plane has hooked it and only then gets its addresses.
+  The bind failed ("serving the management API over HTTPS"), and systemd
+  started the API again five seconds later, so every boot logged a failure.
+  The API now waits up to 60 seconds for its listen address and tells
+  systemd it is ready only once it listens. Until then `sentinel-api` is
+  activating, not active, so boot health does not count a waiting API as
+  serving. An address the box never holds still fails the start, and a
+  `commit` that sets one now prints a warning about `sentinel-api.service`
+  after that wait instead of returning silently.
 
 ## [1.0.6]
 

@@ -2587,11 +2587,16 @@ const AGENT_UNIT: &str = "velstra.service";
 const WREN_SOCKET: &str = "/run/wren/wren.sock";
 const API_UNIT: &str = "sentinel-api.service";
 const API_LISTENER: &str = "/run/sentinel/api-listener.json";
+/// A restart the API is owed: its env file changed in a commit that has not
+/// restarted it yet ([`start_api_live`]). A file, so an apply that fails before
+/// its end leaves the debt to the next one rather than a stale listener.
+const API_RESTART_OWED: &str = "/run/sentinel/api.restart-owed";
 
 /// Reconcile the receiving side of HA config sync to `[system.config-sync]`: a
 /// configured `secret` starts the API at its configured management bind (the
-/// API accepts it as the peer credential); it never widens an address. Live only
-/// touches the unit; at boot the API starts on its own with the files in place.
+/// API accepts it as the peer credential); it never widens an address. A commit
+/// (re)starts the API at the end of its apply ([`start_api_live`]); at boot it
+/// is started without waiting for it.
 ///
 /// The secret is **not** written into the machine token file any more
 /// (CTRL-01): the API reads it from the active configuration and accepts it as
@@ -2735,25 +2740,20 @@ fn apply_api(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
             let env = format!(
                 "SENTINEL_API_LISTEN={addr}\nSENTINEL_API_TLS_REVISION={revision}\nSENTINEL_API_LISTENER_CONFIG={API_LISTENER}\n"
             );
-            let changed = file_changed(Path::new(API_ENV), &env);
+            // EnvironmentFile is read at start, so a changed one needs a
+            // restart rather than a start. Recorded before the env is written.
+            if mode == ApplyMode::Live && file_changed(Path::new(API_ENV), &env) {
+                system::install_file(Path::new(API_RESTART_OWED), "")?;
+            }
             system::install_file(Path::new(API_ENV), &env)?;
             // Started at boot as well, not only on a commit: the unit carries no
             // `wantedBy`, so nothing else brings it up, and a console that
             // disappears on the first reboot is worse than one that was never
-            // offered.
-            let r = if mode == ApplyMode::Live {
-                // EnvironmentFile is read at start, so a changed address needs a
-                // restart rather than a start.
-                if changed {
-                    system::service_restart(API_UNIT)
-                } else {
-                    system::service_start(API_UNIT)
-                }
-            } else {
-                system::service_start_nowait(API_UNIT)
-            };
-            if let Err(e) = r {
-                eprintln!("warning: (re)starting {API_UNIT} failed: {e}");
+            // offered. A commit (re)starts it at the end of [`apply`] instead.
+            if mode == ApplyMode::Boot
+                && let Err(e) = system::service_start_nowait(API_UNIT)
+            {
+                eprintln!("warning: starting {API_UNIT} failed: {e}");
             }
         }
         None => {
@@ -2765,6 +2765,7 @@ fn apply_api(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
             if Path::new(API_ENV).exists() {
                 system::remove_file(Path::new(API_ENV))?;
                 system::remove_file(Path::new(API_LISTENER))?;
+                system::remove_file(Path::new(API_RESTART_OWED))?;
                 if mode == ApplyMode::Live {
                     let _ = system::service_stop(API_UNIT);
                 }
@@ -2772,6 +2773,32 @@ fn apply_api(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The live half of [`apply_api`]: (re)start the API once the network it
+/// listens on is in place (#160). The API is ready only once it listens, and
+/// a static address on a newly zoned link is configured only after the data
+/// plane has raised that link — later in the same [`apply`] than the API's
+/// files, which is how the first-boot setup moves the console onto its
+/// management interface.
+fn start_api_live(appliance: &Appliance) {
+    if api_listen_address(appliance).is_none() {
+        return;
+    }
+    let owed = Path::new(API_RESTART_OWED).exists();
+    // Settled once asked for: systemd reads the env file at every start,
+    // its own restarts after a failed one included.
+    if owed && let Err(e) = system::remove_file(Path::new(API_RESTART_OWED)) {
+        eprintln!("warning: could not clear {API_RESTART_OWED}: {e:#}");
+    }
+    let r = if owed {
+        system::service_restart(API_UNIT)
+    } else {
+        system::service_start(API_UNIT)
+    };
+    if let Err(e) = r {
+        eprintln!("warning: (re)starting {API_UNIT} failed: {e}");
+    }
 }
 
 /// Build the URL authority (`host[:port]`) for a config-sync peer, defaulting the
@@ -4781,6 +4808,7 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
             .context("verifying packet hooks after network reconciliation")?;
         judge_reconcile_reply(&reply, verify)?;
     }
+    start_api_live(appliance);
     Ok(())
 }
 
