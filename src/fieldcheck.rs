@@ -230,6 +230,15 @@ fn dyndns_ok(d: &Dyndns) -> Result<()> {
 
 const RULES: &[Rule] = &[
     Rule {
+        fallback: "the appliance does not register with the fabric controller",
+        find: |a| errors([crate::fabric::validate(a)]),
+        neutralise: |a| {
+            if crate::fabric::validate(a).is_err() {
+                a.fabric = None;
+            }
+        },
+    },
+    Rule {
         fallback: "sshd keeps its default LogLevel",
         find: |a| errors(a.services.ssh.loglevel.as_deref().map(ssh_loglevel)),
         neutralise: |a| {

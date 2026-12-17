@@ -2860,6 +2860,7 @@ pub(crate) fn push_config_peer_with_secret(
     let cs = &credential;
     let mut shared = appliance.clone();
     shared.fleet = None; // Enrollment credentials belong only to this member.
+    shared.fabric = None; // So does the fabric host identity.
     let json = serde_json::to_string(&shared).context("serializing config for sync")?;
     let mut staged = system::PrivateStage::create(Path::new("/run/sentinel"), 0o600)?;
     staged.file.write_all(json.as_bytes())?;
@@ -4736,6 +4737,7 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     // (LLDP/mDNS/relay) see their interfaces up.
     apply_box_services(appliance)?;
     crate::fleet::reconcile(appliance, ApplyMode::Live)?;
+    crate::fabric::reconcile(appliance, ApplyMode::Live)?;
     // NAT64 + DNS64 (roadmap C10) — tayga's tun/routes need the up links, and the
     // DNS64 unbound binds the serving interface's address, so reconcile them here
     // (after networkd) too.

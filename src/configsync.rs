@@ -169,6 +169,7 @@ fn shared_view(a: &Appliance) -> Result<Appliance> {
     let mut a = a.clone();
     // Never pushed, always the receiver's own.
     a.fleet = None;
+    a.fabric = None;
     let view = match a.system.ha.as_ref() {
         Some(ha) if ha.peer_identity.is_some() => {
             let node1 = if ha.node() == 1 {

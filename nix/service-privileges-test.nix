@@ -140,7 +140,7 @@ pkgs.testers.runNixOSTest {
     # Units that are oneshots, or that this fixture cannot start; their
     # declared sandbox is still read.
     DECLARED = [
-        "sentinel-acme", "sentinel-apply-recovery", "sentinel-fleet",
+        "sentinel-acme", "sentinel-apply-recovery", "sentinel-fleet", "sentinel-fabric",
         "sentinel-configsync", "sentinel-fwsched", "sentinel-dnsproxy",
         "sentinel-ddclient", "sentinel-dhcp6", "sentinel-nat64", "sentinel-dns64",
         "sentinel-multiwan", "sentinel-pppoe-server", "sentinel-witness",
@@ -226,6 +226,7 @@ pkgs.testers.runNixOSTest {
         "sentinel-acme": ["cap_net_bind_service"],
         "sentinel-dns64": ["cap_net_bind_service"],
         "sentinel-ddclient": [],
+        "sentinel-fabric": [],
         "sentinel-dhcp6": [c.lower() for c in DNSMASQ],
     }
     wrong = []

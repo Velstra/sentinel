@@ -1703,6 +1703,12 @@ pub fn service_start_nowait(unit: &str) -> Result<()> {
     run_priv("systemctl", &["--no-block", "start", unit])
 }
 
+/// [`service_restart`] without waiting for the job, for the same reason as
+/// [`service_start_nowait`].
+pub fn service_restart_nowait(unit: &str) -> Result<()> {
+    run_priv("systemctl", &["--no-block", "restart", unit])
+}
+
 pub fn service_start(unit: &str) -> Result<()> {
     run_priv("systemctl", &["start", unit])
 }

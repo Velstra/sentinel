@@ -2557,6 +2557,10 @@ const OP_SHOW_TOP: &[Cand] = &[
         "each uplink's measured quality, and where steering is sending traffic",
     ),
     (
+        "fabric",
+        "registration with the fabric controller: state, last success, last error",
+    ),
+    (
         "multicast",
         "the multicast forwarding cache / joined groups",
     ),
@@ -2671,6 +2675,10 @@ const TOP: &[Cand] = &[
         "update",
         "signed update channel: URL + pinned release signing key",
     ),
+    (
+        "fabric",
+        "register this box as a host with a fabric controller (AddHost)",
+    ),
     ("fleet", "optional authenticated fleet management"),
 ];
 // `policy <Tab>` reveals the two object kinds (VyOS-style, roadmap policy).
@@ -2755,6 +2763,29 @@ const ROUTE_MAP_SET_FIELDS: &[Cand] = &[
 const PERMIT_DENY: &[Cand] = &[
     ("permit", "permit the route"),
     ("deny", "deny (drop) the route"),
+];
+// `fabric <Tab>`: whom to register with, as whom, and how often to ask again.
+// What is registered (VTEP, underlay, encapsulation) comes from `evpn`.
+const FABRIC_FIELDS: &[Cand] = &[
+    (
+        "controller",
+        "orchestrator endpoint https://host:port (repeat for a cluster)",
+    ),
+    (
+        "host-id",
+        "this box's fabric host id (= client certificate CN)",
+    ),
+    ("ca-certificate", "controller TLS CA certificate path"),
+    ("client-certificate", "mTLS client certificate path"),
+    ("client-key", "private mTLS client key path (0600)"),
+    (
+        "server-name",
+        "name to verify the controller certificate against",
+    ),
+    (
+        "reassert-interval",
+        "seconds between re-registrations (10–86400, default 600)",
+    ),
 ];
 // `update <Tab>` reveals the signed-update-channel fields (roadmap C13).
 const FLEET_FIELDS: &[Cand] = &[
@@ -5595,6 +5626,7 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         // The pki (certificate authority + ACME) sub-tree.
         ["set" | "delete", "pki"] => PKI_NODES,
         ["set" | "delete", "fleet"] => FLEET_FIELDS,
+        ["set" | "delete", "fabric"] => FABRIC_FIELDS,
         ["set" | "delete", "update"] => UPDATE_FIELDS,
         ["set" | "delete", "update", "channel", _name] => UPDATE_CHANNEL_FIELDS,
         ["set" | "delete", "pki", "ca", _name] => PKI_CA_FIELDS,
@@ -6384,6 +6416,17 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
             "set",
             _attr,
         ] => own_cands(&[("<asn:value>", "a community value")]),
+        ["set", "fabric", "controller"] => {
+            own_cands(&[("<https://host:port>", "a controller orchestrator endpoint")])
+        }
+        ["set", "fabric", "host-id"] => own_cands(&[PH_NAME]),
+        [
+            "set",
+            "fabric",
+            "ca-certificate" | "client-certificate" | "client-key",
+        ] => own_cands(&[("<absolute-path>", "absolute file path")]),
+        ["set", "fabric", "server-name"] => own_cands(&[("<fqdn>", "a DNS name")]),
+        ["set", "fabric", "reassert-interval"] => own_cands(&[("<seconds>", "10–86400 seconds")]),
         ["set", "fleet", "controller-url"] => own_cands(&[PH_URL]),
         ["set", "fleet", "node-id"] => own_cands(&[PH_NAME]),
         ["set", "fleet", "enrollment-token"] => own_cands(&[(
@@ -7960,6 +8003,7 @@ mod tests {
                 "policy",
                 "evpn",
                 "update",
+                "fabric",
                 "fleet"
             ]
         );
@@ -8558,6 +8602,7 @@ mod tests {
                 "policy",
                 "evpn",
                 "update",
+                "fabric",
                 "fleet"
             ]
         );

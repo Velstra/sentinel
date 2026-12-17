@@ -526,6 +526,48 @@ pub struct Appliance {
     /// Optional outbound fleet management. No controller is contacted when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet: Option<Fleet>,
+    /// Optional registration with a Velstra fabric controller as a fabric host
+    /// (a VTEP). Outbound only; no controller is contacted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabric: Option<Fabric>,
+}
+
+/// `[fabric]`: register this appliance with a Velstra fabric controller as a
+/// fabric host, so controller-managed hosts can reach the MACs EVPN learns
+/// behind it. What is registered (VTEP address, underlay link, encapsulation)
+/// comes from `[evpn]` and is not configured twice. The controller never
+/// configures this box: registration is the only thing sent.
+///
+/// No `deny_unknown_fields`: strictness about unknown keys lives with the
+/// caller (`account_for_unknown`), so an older image booting a configuration
+/// written by a newer one warns about the extra key and keeps the rest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Fabric {
+    /// The controller's orchestrator endpoints (`https://host:port`), tried in
+    /// order. Several for a Raft cluster: a follower refuses the write and the
+    /// next endpoint is asked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub controller: Vec<String>,
+    /// This box's fabric host id. With an mTLS controller it must equal the
+    /// Common Name of the client certificate: a node may only register itself.
+    pub host_id: String,
+    /// The CA that signed the controller's certificate (a file path).
+    pub ca_certificate: String,
+    /// This box's client certificate (a file path).
+    pub client_certificate: String,
+    /// The client certificate's private key (a file path; the key itself stays
+    /// in the file, which must be owned by root and mode 0600).
+    pub client_key: String,
+    /// The name to verify the controller's certificate against, when the
+    /// endpoint is an address the certificate does not carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    /// Seconds between re-registrations once registered (default 600). A
+    /// controller without persistence forgets its hosts on restart; asking
+    /// again is how it learns this one back. Registration is idempotent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reassert_interval: Option<u32>,
 }
 
 /// Provisioned fleet identity. Private key material stays in private files.
@@ -12119,6 +12161,7 @@ impl Appliance {
         let mut out = Vec::new();
         out.extend(crate::redact::stored_marker_warning(self));
         out.extend(crate::ha::witness_warnings(self));
+        out.extend(crate::fabric::credential_warnings(self));
         out.extend(crate::compile::destination_zone_warnings(self));
         out.extend(crate::compile::rule_key_warnings(self));
         out.extend(self.compile_contract_warnings());

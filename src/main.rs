@@ -35,6 +35,7 @@ mod dhcp_leases;
 mod diff;
 mod domain;
 mod escalate;
+mod fabric;
 mod factory_seed;
 mod feed;
 mod fieldcheck;
@@ -398,6 +399,14 @@ enum Command {
     /// once a minute; not something to type, but not hidden either — a timer
     /// whose command cannot be run by hand is a timer nobody can debug.
     RecordMetrics,
+    /// Register this box with the fabric controller named in `[fabric]`, and
+    /// keep it registered. Run by `sentinel-fabric.service`, which every apply
+    /// starts or stops; exits at once when nothing is configured.
+    FabricRegister {
+        /// Make one attempt now and exit: zero when the controller accepted it.
+        #[arg(long)]
+        once: bool,
+    },
     /// Perform one authenticated fleet check-in, or exit without networking in standalone mode.
     FleetPoll {
         #[arg(long, default_value = DEFAULT_CONFIG)]
@@ -944,6 +953,14 @@ async fn main() -> Result<()> {
                 print!("{}", answer.render());
             }
             Ok(())
+        }
+        Command::FabricRegister { once } => {
+            fabric::run(
+                std::path::Path::new(fabric::INTENT),
+                std::path::Path::new(fabric::STATUS),
+                once,
+            )
+            .await
         }
         Command::FleetPoll { config, no_apply } => {
             let mut act = repl::Apply::off();
@@ -3030,6 +3047,13 @@ fn show_op(args: &[String]) -> Result<()> {
         // than a fresh measurement — which is the honest thing to show, since a
         // fresh one would say nothing about the trend that moved the traffic.
         ["multiwan"] | ["wan"] => show_multiwan(),
+        // Registration with the fabric controller: what is sent, whether it
+        // was accepted, and when it is asked again. Written by the service
+        // after each attempt; nothing here contacts the controller.
+        ["fabric"] => {
+            print!("{}", fabric::show());
+            Ok(())
+        }
         // The history. `show history` alone lists what is being kept; naming a
         // series prints it, newest last, at the resolution asked for.
         ["history"] => show_history_list(),

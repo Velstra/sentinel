@@ -110,6 +110,21 @@ const CONTEXT: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "fabric",
+        &[
+            "set protocols bgp local-as 65001",
+            "set protocols bgp neighbor 10.0.0.2 remote-as 65001",
+            "set protocols bgp neighbor 10.0.0.2 evpn true",
+            "set evpn vtep-ip 10.0.0.1",
+            "set evpn underlay-interface eth1",
+            "set fabric controller https://10.0.0.5:50052",
+            "set fabric host-id sentinel-test",
+            "set fabric ca-certificate /etc/fabric/ca.pem",
+            "set fabric client-certificate /etc/fabric/client.pem",
+            "set fabric client-key /etc/fabric/client.key",
+        ],
+    ),
+    (
         "protocols bgp",
         &[
             "set protocols bgp local-as 65001",
@@ -363,6 +378,7 @@ fn from_hint(ph: &str) -> &'static str {
         "<email>" => "ops@example.com",
         "<fqdn>" => "host.example.com",
         "<url>" => "https://example.com/hook",
+        "<https://host:port>" => "https://10.20.30.40:50052",
         "<enrollment-token>" => "test-enrollment-credential",
         "<ed25519-base64>" => "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         "<absolute-path>" => "/etc/fleet/client.pem",

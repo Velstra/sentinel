@@ -1491,6 +1491,7 @@ pub fn pair(
         crate::admission::check(Some(&current), &local)?;
         let mut adjusted = project_peer(local.clone(), None)?;
         adjusted.fleet = secondary.fleet.clone();
+        adjusted.fabric = secondary.fabric.clone();
         crate::admission::check(Some(&remote_baseline), &adjusted)?;
         // Generate/preflight the SAME persistent TLS identity the local API uses.
         let mut staged = system::PrivateStage::create(Path::new("/run/sentinel"), 0o600)?;
@@ -1515,6 +1516,7 @@ pub fn pair(
         local.validate()?;
         let mut adjusted = materialize_peer(local.clone())?;
         adjusted.fleet = secondary.fleet.clone();
+        adjusted.fabric = secondary.fabric.clone();
         adjusted.validate()?;
         let plan = PairPlan {
             peer: peer.clone(),
