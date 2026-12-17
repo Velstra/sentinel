@@ -1364,6 +1364,9 @@ struct Draft {
     /// unconfigured; a singleton created on the first `set update …`.
     update: Option<UpdateDraft>,
     fleet: Option<crate::config::Fleet>,
+    /// `[fabric]`: registration with a fabric controller. Stored as the model
+    /// struct, like fleet: commit's `validate()` says what is missing.
+    fabric: Option<crate::config::Fabric>,
     /// L7 reverse-proxy / load-balancer frontends (roadmap C22), keyed by name in
     /// sorted order (a `BTreeMap`, so materialise/show are name-ordered). Each
     /// terminates a listen port (optionally TLS via a PKI cert) and forwards to
@@ -2729,6 +2732,7 @@ impl Draft {
                     .collect(),
             }),
             fleet: a.fleet.clone(),
+            fabric: a.fabric.clone(),
             update: a.update.as_ref().map(|u| UpdateDraft {
                 url: u.url.clone(),
                 public_key: u.public_key.clone(),
@@ -6242,6 +6246,29 @@ impl Session {
                     _ => bail!("unknown fleet field {field}"),
                 }
             }
+            // fabric: registration with a fabric controller. `controller`
+            // appends (a Raft cluster has several); the rest are single values.
+            ["fabric", "controller", v] => {
+                let fabric = self.draft.fabric.get_or_insert_with(Default::default);
+                append_csv(&mut fabric.controller, v);
+            }
+            ["fabric", field, v] => {
+                let fabric = self.draft.fabric.get_or_insert_with(Default::default);
+                match *field {
+                    "host-id" => fabric.host_id = (*v).into(),
+                    "ca-certificate" => fabric.ca_certificate = (*v).into(),
+                    "client-certificate" => fabric.client_certificate = (*v).into(),
+                    "client-key" => fabric.client_key = (*v).into(),
+                    "server-name" => fabric.server_name = Some((*v).into()),
+                    "reassert-interval" => {
+                        fabric.reassert_interval = Some(
+                            v.parse()
+                                .context("fabric reassert-interval must be seconds")?,
+                        )
+                    }
+                    _ => bail!("unknown fabric field {field}"),
+                }
+            }
             ["update", "url", v] => {
                 self.draft.update_mut().url = Some((*v).to_string());
             }
@@ -8727,6 +8754,31 @@ impl Session {
                     }
                 }
             }
+            ["fabric"] => self.draft.fabric = None,
+            ["fabric", "controller", v] => {
+                let removed = self
+                    .draft
+                    .fabric
+                    .as_mut()
+                    .is_some_and(|f| remove_item(&mut f.controller, v));
+                if !removed {
+                    bail!("fabric controller {v:?} is not configured");
+                }
+            }
+            ["fabric", field] => {
+                if let Some(fabric) = &mut self.draft.fabric {
+                    match *field {
+                        "controller" => fabric.controller.clear(),
+                        "host-id" => fabric.host_id.clear(),
+                        "ca-certificate" => fabric.ca_certificate.clear(),
+                        "client-certificate" => fabric.client_certificate.clear(),
+                        "client-key" => fabric.client_key.clear(),
+                        "server-name" => fabric.server_name = None,
+                        "reassert-interval" => fabric.reassert_interval = None,
+                        _ => bail!("unknown fabric field {field}"),
+                    }
+                }
+            }
             ["update"] => self.draft.update = None,
             ["update", "channel"] => {
                 let Some(d) = self.draft.update.as_mut() else {
@@ -8922,7 +8974,7 @@ impl Session {
             // which reads like the feature does not exist.
             "system" | "interface" | "interfaces" | "firewall" | "nat" | "protocols" | "policy"
             | "services" | "multiwan" | "vpn" | "pki" | "update" | "load-balancer" | "evpn"
-            | "fleet" => {
+            | "fleet" | "fabric" => {
                 let out = render_draft_only(&self.draft, false, Some(section));
                 if out.is_empty() {
                     Ok(format!("(no {section} configuration)\n"))
@@ -8933,7 +8985,7 @@ impl Session {
             other => bail!(
                 "unknown section {other:?} (system | interfaces | firewall | nat | \
                  load-balancer | protocols | policy | services | multiwan | vpn | pki | evpn | \
-                 update | fleet). Use `show` for the candidate or `run show config` for operational configuration"
+                 fabric | update | fleet). Use `show` for the candidate or `run show config` for operational configuration"
             ),
         }
     }
@@ -9861,6 +9913,7 @@ impl Session {
             // required" rather than silently dropping a half-specified channel;
             // a section with nothing in it materialises to None.
             fleet: self.draft.fleet.clone(),
+            fabric: self.draft.fabric.clone(),
             update: self.draft.update.as_ref().and_then(|u| {
                 if u.url.is_none()
                     && u.public_key.is_none()
@@ -12754,6 +12807,37 @@ fn render_draft_masked(
         }
         if fleet.flow_telemetry {
             out.push_str("    flow-telemetry true\n");
+        }
+        out.push_str("}\n");
+    }
+
+    if want("fabric")
+        && let Some(fabric) = &draft.fabric
+    {
+        out.push_str("fabric {\n");
+        if !fabric.controller.is_empty() {
+            out.push_str(&format!("    controller {}\n", fabric.controller.join(",")));
+        }
+        for (key, value) in [
+            ("host-id", &fabric.host_id),
+            ("ca-certificate", &fabric.ca_certificate),
+            ("client-certificate", &fabric.client_certificate),
+            ("client-key", &fabric.client_key),
+        ] {
+            if value.is_empty() {
+                continue;
+            }
+            if value.chars().any(char::is_whitespace) || value.starts_with('"') {
+                out.push_str(&format!("    {key} {value:?}\n"));
+            } else {
+                out.push_str(&format!("    {key} {value}\n"));
+            }
+        }
+        if let Some(name) = &fabric.server_name {
+            out.push_str(&format!("    server-name {name}\n"));
+        }
+        if let Some(seconds) = fabric.reassert_interval {
+            out.push_str(&format!("    reassert-interval {seconds}\n"));
         }
         out.push_str("}\n");
     }

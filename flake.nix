@@ -1174,6 +1174,26 @@
             };
           };
 
+          # Optional fabric-host registration ([fabric]): no wantedBy. Every
+          # apply starts, restarts or stops it, so a controller that is down
+          # never delays a commit or the boot; the service itself retries with
+          # backoff and re-registers at an interval. Outbound gRPC only.
+          systemd.services.sentinel-fabric = {
+            description = "Register Sentinel as a host with the fabric controller";
+            after = [ "network.target" ];
+            unitConfig.StartLimitIntervalSec = 0;
+            # Reads its intent and the TLS files, reads the underlay MAC from
+            # sysfs, writes its status; root only for the root-private key.
+            serviceConfig = sandboxStrict [ ] // {
+              Type = "simple";
+              ExecStart = "${sentinel}/bin/sentinel fabric-register";
+              Restart = "on-failure";
+              RestartSec = "5s";
+              UMask = "0022";
+              ReadWritePaths = [ "/run/sentinel" ];
+            };
+          };
+
           # HA config-sync delivery: one worker for as long as the durable
           # outbox holds a push a peer has not taken. The commit that queues a
           # push starts it; it retries every second and exits when the outbox
@@ -14184,6 +14204,21 @@
         #   nix build .#checks.x86_64-linux.l2 -L
         management = import ./nix/management-test.nix { inherit pkgs self; };
         fleet = import ./nix/fleet-test.nix { inherit pkgs self; };
+        # `[fabric]` registration (AddHost) against the pinned fabric's own
+        # controller, over mTLS with the controller's per-host authorization.
+        fabric-register = import ./nix/fabric-register-test.nix {
+          inherit pkgs self;
+          controller = pkgs.rustPlatform.buildRustPackage {
+            pname = "velstra-controller";
+            version = (builtins.fromTOML (builtins.readFile "${fabric}/velstra-controller/Cargo.toml")).package.version;
+            src = fabric;
+            cargoLock = { lockFile = "${fabric}/Cargo.lock"; outputHashes = ayaOutputHashes; };
+            cargoBuildFlags = [ "-p" "velstra-controller" ];
+            nativeBuildInputs = [ pkgs.protobuf ];
+            PROTOC = "${pkgs.protobuf}/bin/protoc";
+            doCheck = false;
+          };
+        };
         quickstart = import ./nix/quickstart-test.nix { inherit pkgs self; };
         reconciliation = import ./nix/reconciliation-test.nix { inherit pkgs self; };
         phase2-dataplane = import ./nix/phase2-dataplane-test.nix { inherit pkgs self; };

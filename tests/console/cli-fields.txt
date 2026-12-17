@@ -14,6 +14,13 @@ evpn udp-port
 evpn underlay-interface
 evpn vni
 evpn vtep-ip
+fabric ca-certificate
+fabric client-certificate
+fabric client-key
+fabric controller
+fabric host-id
+fabric reassert-interval
+fabric server-name
 firewall action
 firewall address
 firewall block

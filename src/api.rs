@@ -402,7 +402,7 @@ fn web_settings(config: &Path, listener: Option<&Path>) -> Result<crate::config:
 /// Install the ring crypto provider as the process default. rustls 0.23 requires
 /// a default provider before a server config can be built; ring is the one
 /// already in the dependency tree, and a repeat install is a harmless no-op.
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     // rustls 0.23.48 deprecates the ring provider for lacking post-quantum key
     // exchange; ring stays until aws-lc-rs is decided on separately.
     #[allow(deprecated)]
@@ -1782,6 +1782,11 @@ fn receive_pairing(
             "HA enrollment cannot replace the member's fleet identity"
         )));
     }
+    if request.appliance.fabric != local.fabric {
+        return Err(ApiError::bad_request(anyhow!(
+            "HA enrollment cannot replace the member's fabric host identity"
+        )));
+    }
     let desired = crate::ha::revision(&request.appliance).map_err(ApiError::internal)?;
     let current = crate::ha::revision(&local).map_err(ApiError::internal)?;
     if desired == current {
@@ -2422,6 +2427,7 @@ fn synchronized_marker(state: &ApiState) -> PathBuf {
 /// Keep facts that identify one member of an HA pair on that member.
 fn merge_synced_config(mut incoming: Appliance, local: &Appliance) -> Result<Appliance> {
     incoming.fleet = local.fleet.clone();
+    incoming.fabric = local.fabric.clone();
     if let Some(source) = &incoming.system.ha {
         anyhow::ensure!(
             source.peer_identity.is_some(),
@@ -4587,6 +4593,41 @@ mod tests {
         redact_secrets(&mut value);
         assert_eq!(value["fleet"]["enrollment-token"], REDACTED);
         assert_eq!(value["fleet"]["client-key"], "/etc/fleet/client.key");
+    }
+
+    /// Each member registers with the fabric controller as itself: its own
+    /// host id and certificate. A push from the other member keeps them.
+    #[test]
+    fn config_sync_preserves_receiver_fabric_identity() {
+        let mut primary = crate::ha::paired_fixture();
+        primary.protocols.bgp = Some(serde_json::from_value(json!({"local-as": 65001})).unwrap());
+        primary.evpn.vtep_ip = Some("10.10.0.1".into());
+        primary.evpn.underlay_interface = Some("wan0".into());
+        let secondary_base = crate::ha::materialize_peer(primary.clone()).unwrap();
+        let fabric = |host: &str| crate::config::Fabric {
+            controller: vec!["https://192.0.2.10:50052".into()],
+            host_id: host.into(),
+            ca_certificate: "/var/lib/sentinel/fabric/ca.pem".into(),
+            client_certificate: format!("/var/lib/sentinel/fabric/{host}.pem"),
+            client_key: format!("/var/lib/sentinel/fabric/{host}.key"),
+            ..Default::default()
+        };
+        let mut secondary = secondary_base.clone();
+        secondary.fabric = Some(fabric("edge-b"));
+        primary.fabric = Some(fabric("edge-a"));
+        assert_eq!(
+            merge_synced_config(primary.clone(), &secondary)
+                .unwrap()
+                .fabric,
+            Some(fabric("edge-b"))
+        );
+        // A receiver without one is not given the sender's.
+        assert_eq!(
+            merge_synced_config(primary, &secondary_base)
+                .unwrap()
+                .fabric,
+            None
+        );
     }
 
     #[test]

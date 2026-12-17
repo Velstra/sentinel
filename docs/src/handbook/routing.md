@@ -217,6 +217,8 @@ set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 
 </details>
 
+To make this box known to a Velstra fabric controller as a fabric host, so the controller's hosts can reach what EVPN learns behind it, see [Register with a fabric controller](../operations/fabric.md).
+
 ## Check the result
 
 ```sh

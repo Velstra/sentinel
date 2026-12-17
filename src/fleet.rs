@@ -368,6 +368,9 @@ fn execute(path: &Path, f: &Fleet, command: FleetCommand, digest: &str, act: &Ap
 ///   operator reaches the box (listen addresses, ports, TLS material, password
 ///   authentication, the serial console). A controller that can close them can
 ///   lock the operator out of the one place these settings can be repaired.
+/// * `fabric` — this box's identity toward a fabric controller and the CA it
+///   trusts there. Like fleet enrollment, it is which controller the box
+///   believes, chosen on the box.
 ///
 /// Deliberately NOT in the set — the policy a fleet exists to manage: rules,
 /// zones, NAT, interfaces, routing, VPN tunnels (their keys authorize data
@@ -375,10 +378,11 @@ fn execute(path: &Path, f: &Fleet, command: FleetCommand, digest: &str, act: &Ap
 /// and the console's certificate is pinned through `services.web`), services
 /// such as DNS/DHCP/syslog/alerts, metrics and sysctl. A policy change that cuts
 /// the controller's own reachability is what the commit-confirm watchdog is for.
-fn local_only_sections(a: &Appliance) -> Result<[(&'static str, Value); 12]> {
+fn local_only_sections(a: &Appliance) -> Result<[(&'static str, Value); 13]> {
     use serde_json::to_value;
     Ok([
         ("fleet", to_value(&a.fleet)?),
+        ("fabric", to_value(&a.fabric)?),
         ("system.login", to_value(&a.system.logins)?),
         ("system.group", to_value(&a.system.groups)?),
         ("system.aaa", to_value(&a.system.aaa)?),
@@ -966,13 +970,43 @@ mod tests {
         assert!(error.to_string().contains("(fleet)"), "{error:#}");
         assert_eq!(Appliance::load(&path).unwrap().system.hostname, "working");
 
+        // Registering the box with a fabric controller of the controller's
+        // choosing, beside an otherwise legitimate EVPN change.
+        let vtep = Appliance::from_toml(
+            "[system]\nhostname = \"working\"\n\
+             [[interface]]\nname = \"eth1\"\naddress = \"192.0.2.1/24\"\n\
+             [protocols.bgp]\nlocal-as = 65001\n\
+             [evpn]\nvtep-ip = \"192.0.2.1\"\nunderlay-interface = \"eth1\"\n\
+             [fabric]\ncontroller = [\"https://192.0.2.12:50052\"]\nhost-id = \"edge-x\"\n\
+             ca-certificate = \"/var/lib/sentinel/fabric/ca.pem\"\n\
+             client-certificate = \"/var/lib/sentinel/fabric/client.pem\"\n\
+             client-key = \"/var/lib/sentinel/fabric/client.key\"\n",
+        )
+        .unwrap();
+        let mut registered = a.clone();
+        registered.interfaces = vtep.interfaces;
+        registered.protocols = vtep.protocols;
+        registered.evpn = vtep.evpn;
+        registered.fabric = vtep.fabric;
+        let error = deliver(
+            &path,
+            f,
+            101,
+            Operation::Apply {
+                expected_revision: crate::ha::revision(&a).unwrap(),
+                toml: registered.to_toml().unwrap(),
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("(fabric)"), "{error:#}");
+
         let mut policy = a.clone();
         policy.system.hostname = "edge-policy".into();
         policy.system.timezone = Some("Europe/Berlin".into());
         deliver(
             &path,
             f,
-            101,
+            102,
             Operation::Apply {
                 expected_revision: crate::ha::revision(&a).unwrap(),
                 toml: policy.to_toml().unwrap(),

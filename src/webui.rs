@@ -2347,6 +2347,16 @@ pub fn page() -> String {
       </p>
       <div class="card addpanel hidden" id="addipvrfpanel"></div>
       <div id="ipvrflist"></div>
+      <div class="card">
+        <h3>Fabric controller</h3>
+        <p class="lede" style="margin:0 0 var(--space-4)">
+          Register this box with a Velstra fabric controller as a fabric host,
+          so its hosts can reach what EVPN learns behind it.
+        </p>
+        <details class="ledemore"><summary>Details</summary><p>The address, link and encapsulation registered are the ones above. The client certificate's name must equal the host id. Registration only: the controller never configures this box, and removing the section does not remove the host from the controller.</p></details>
+        <div class="grid" id="evpn-fabric"></div>
+        <pre class="out" id="fabricshow">…</pre>
+      </div>
     </div>
 
     <div id="view-ha" class="hidden">
@@ -4824,6 +4834,7 @@ const PATH_DEFAULTS = {{
   // Which one it is follows from the encapsulation above it, so the field says
   // both rather than naming the one that happens to be commoner.
   evpn: {{ "udp-port": "4789 with VXLAN, 6081 with Geneve" }},
+  fabric: {{ "reassert-interval": "600" }},
   // The posture, from the Firewall struct's own serde defaults. A zone's is
   // not a constant at all — it is whatever the global posture says — and one
   // table saying "off by default" beside both is the console answering a
@@ -7536,6 +7547,7 @@ const FORMS = {{
   haWitness: {{ essential: ["listen", "key", "member"] }},
   identity: {{ essential: ["hostname", "timezone"] }},
   fleet: {{ essential: ["controller-url", "node-id", "enrollment-token"] }},
+  fabric: {{ essential: ["controller", "host-id", "ca-certificate", "client-certificate", "client-key"] }},
   posture: {{ essential: ["default-action", "stateful", "log", "block-icmp"] }},
   webConsole: {{ essential: ["enable", "port", "listen-address", "tls"] }},
   bgpNeighbour: {{ essential: ["remote-as", "description", "update-source"] }},
@@ -9117,9 +9129,23 @@ const EVPN_IPVRF = [
   ["router-mac", "Router MAC"],
 ];
 
+// Registration with a fabric controller. Whom to ask and as whom; what is
+// registered is the box identity above.
+const EVPN_FABRIC = [
+  ["controller", "Controller endpoints", null, "each"],
+  ["host-id", "Fabric host id"],
+  ["ca-certificate", "Controller CA file"],
+  ["client-certificate", "Client certificate file"],
+  ["client-key", "Private client key file"],
+  ["server-name", "Controller certificate name"],
+  ["reassert-interval", "Re-register every (seconds)"],
+];
+
 async function refreshEvpn() {{
   const ls = await leaves();
   settingsPanel("evpnform", EVPN, fieldsOf(ls, "evpn"), "evpn", "This box");
+  settingsPanel("evpn-fabric", EVPN_FABRIC, fieldsOf(ls, "fabric"), "fabric", "Fabric controller", FORMS.fabric);
+  void showInto("fabricshow", "/api/v1/show/fabric");
   renderObjects({{
     listId: "evilist", toggleId: "toggleevi", toggleLabel: "New segment",
     addId: "addevipanel", noun: "Segment", fields: EVPN_INSTANCE, nameHint: "tenant-a",
@@ -9811,6 +9837,7 @@ const OWNERS = [
   [["system", "conntrack-sync"], "ha"],
   [["system"], "system"],
   [["fleet"], "system"],
+  [["fabric"], "evpn"],
   [["update"], "system"],
 ];
 

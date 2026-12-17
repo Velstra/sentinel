@@ -21,6 +21,7 @@
   - [HA configuration reference](operations/ha-reference.md)
 - [Inspect management transactions](operations/management-api.md)
 - [Enroll in fleet management](operations/fleet.md)
+- [Register with a fabric controller](operations/fabric.md)
 
 # Configuration cookbook
 - [Use the configuration CLI](handbook/cli.md)

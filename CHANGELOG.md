@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Register with a fabric controller as a fabric host** (`[fabric]`,
+  Velstra/sentinel#2). A fabric controller programs an EVPN-learned MAC only
+  when its VTEP is a host it knows. The appliance now registers itself
+  (`AddHost`) over mutual TLS: the VTEP address, underlay link and
+  encapsulation come from `[evpn]`, and the underlay MAC is read from the
+  link before each attempt. Registration runs in `sentinel-fabric.service`,
+  never on the commit path. It retries an unreachable controller with
+  backoff (5 s to 300 s), asks again every 300 s after a refusal, registers
+  again at once when what it sends changes, and re-registers every
+  `reassert-interval` (default 600 s) so a controller that restarted without
+  persistence learns the host back. `sentinel show fabric` and the console's
+  EVPN page show the state, the last success and the last error. Commit
+  warns about an identity file the service could not use. Endpoints must be
+  `https://`. An SRv6 EVPN transport is refused for now, and so is a VTEP
+  that is a VRRP virtual address: each HA member registers its own host and
+  needs a VTEP of its own. `[fabric]` stays on each HA member and is out of
+  a fleet controller's reach. Taking configuration from the controller
+  (`WatchConfig`) is not part of this, by maintainer decision:
+  controller-driven changes stay with fleet management. Deleting `[fabric]`
+  does not remove the host from the controller.
+
 ### Changed
 
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
