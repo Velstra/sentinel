@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Contributions now use the Developer Certificate of Origin (DCO) instead of
+  a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
+  workflow are removed; a `DCO` check verifies sign-offs on pull requests.
+
+## [1.0.7]
+
+See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do before upgrading.
+
 ### Security
 
 - **VPN user groups follow sessions as they start and end** (1.0.0 to
@@ -21,14 +31,15 @@
 - **Linux 6.18.68; lego, dnsproxy and captree built with Go 1.27.5.**
   nixpkgs moves to the nixos-26.11 head of 2026-12-15, which ships Linux
   6.18.68: it fixes CVE-2026-80725 (Critical), CVE-2026-89805 and
-  CVE-2026-98376. `nix/kernel.nix` pins the version to 6.18.68 and the
-  security floor requires it. The Go programs the image ships, the ACME
-  client (lego), the encrypted-DNS forwarder (dnsproxy) and libcap's
-  `captree`, are now compiled with Go 1.27.5, and lego and dnsproxy with
-  golang.org/x/net 0.64.0 (lego also x/crypto 0.60.0). This fixes
-  GO-2026-7037, GO-2026-7038, GO-2026-7051 and GO-2026-7052, denial of
-  service through excessive CPU or memory use. nixpkgs still ships Go
-  1.27.4; only these three programs are built with the newer one.
+  CVE-2026-98376. `nix/kernel.nix` now takes the kernel from nixpkgs instead
+  of overriding the source and pins its version to 6.18.68; the security
+  floor requires it. The Go programs the image ships, the ACME client
+  (lego), the encrypted-DNS forwarder (dnsproxy) and libcap's `captree`, are
+  now compiled with Go 1.27.5, and lego and dnsproxy with golang.org/x/net
+  0.64.0 (lego also x/crypto 0.60.0). This fixes GO-2026-7037, GO-2026-7038,
+  GO-2026-7051 and GO-2026-7052, denial of service through excessive CPU or
+  memory use. nixpkgs still ships Go 1.27.4; only these three programs are
+  built with the newer one.
 
 ### Added
 
@@ -48,12 +59,6 @@
   prompt. Image builders can turn it off with
   `services.velstra.consoleSetup.enable = false`. The release boot gate now
   accepts the setup on the serial console as the console's prompt.
-
-### Changed
-
-- Contributions now use the Developer Certificate of Origin (DCO) instead of
-  a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
-  workflow are removed; a `DCO` check verifies sign-offs on pull requests.
 
 ### Fixed
 
