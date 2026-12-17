@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/9f866a7b9a3e85afbf618a4e35511848ad6bacdf";
+      url = "github:Velstra/fabric/54db70306c1d975d8c33e17f51ee709e610d030b";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -40,7 +40,7 @@
     # The Wren routing daemon (BGP/OSPF/IS-IS/RIP/Babel/VRRP control plane).
     # Source only — stable Rust, built with nixpkgs' rustc (no flake of its own).
     wren = {
-      url = "github:Velstra/wren/24f0aa409baf3717bada5e767deeb742c9197777";
+      url = "github:Velstra/wren/53510761c9d0c6c629da9fd4e47174944d9fa020";
       flake = false;
     };
   };
@@ -445,7 +445,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-Eu0wGX5mjpNzV5XZHKnqilpc8Yg5CGdbw4KSfEWJG9Q=";
+      ebpfHash = "sha256-AwZEGD/ipPwis/9hrRwPEK6yATvinyv0ehMMgBvMFZ8=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
