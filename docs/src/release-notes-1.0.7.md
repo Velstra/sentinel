@@ -5,7 +5,7 @@ images usable without an installer or a seed medium: a box that boots with no
 configuration offers a short setup on its local console. It also fixes VPN
 user groups, which followed a session only at the next commit, removes
 Enterprise-only subscription controls from the Community console, and moves
-nixpkgs to a newer nixos-26.11 head with the same kernel.
+to Linux 6.18.68 and Go 1.27.5 for security fixes.
 
 The configuration language does not change. Everything that changed is listed
 in the [changelog](https://github.com/Velstra/sentinel/blob/release/1.0/CHANGELOG.md);
@@ -48,8 +48,16 @@ update as usual. One thing to know:
   that user's groups and nobody else's, and is refused if the firewall cannot
   be updated. A 30-second re-check against occtl corrects a missed disconnect
   or a restart; if occtl cannot be asked, user groups match nobody.
-- **nixpkgs moves to the nixos-26.11 head of 2026-12-12.** Linux stays at
-  6.18.67, built identically to 1.0.6.
+- **Linux 6.18.68.** nixpkgs moves to the nixos-26.11 head of 2026-12-15,
+  which ships Linux 6.18.68. It fixes CVE-2026-80725 (Critical),
+  CVE-2026-89805 and CVE-2026-98376.
+- **The Go programs are built with Go 1.27.5.** The ACME client (lego), the
+  encrypted-DNS forwarder (dnsproxy) and libcap's `captree` were built with
+  Go 1.27.4, and lego and dnsproxy with golang.org/x/net 0.63.0, where
+  crafted input (HTTP headers, JSON, long hostnames, a backend's trailers)
+  could cause excessive CPU or memory use (GO-2026-7037, GO-2026-7038,
+  GO-2026-7051, GO-2026-7052). They now use Go 1.27.5, and lego and dnsproxy
+  golang.org/x/net 0.64.0.
 
 ## Fixed
 
