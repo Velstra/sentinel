@@ -202,12 +202,44 @@ in pkgs.testers.runNixOSTest {
         assert len(owners) == len(set(owners)), (label + ": two members forwarded at once", switches[:12])
         return switches
 
+    # Data-plane ownership, the thing the probes measure: the witness-granted
+    # owner with a live lease and a data plane forwarding at that term. The VIP
+    # on eth2 alone is not it.
+    owns = py('import json,time; r=json.load(open("/run/velstra/ha/role.json")); a=json.load(open("/run/velstra/ha/agent.json")); assert r["authority"]["owner"]==r["node"] and r["deadline_ns"]>time.clock_gettime_ns(time.CLOCK_BOOTTIME) and a["forwarding_term"]==r["authority"]["term"]>0, (r, a)')
+    stands_by = py('import json; a=json.load(open("/run/velstra/ha/agent.json")); assert a["forwarding_term"]==0, a')
+
+    def master_owns(label):
+        """Precondition of a window: the master owns (lease, data plane and
+        VIP), the backup forwards nothing and holds no VIP, and both are caught
+        up. Waited for right before each window: at start the pair can still
+        be settling (the first grant may go to the backup, and the master only
+        preempts after the witness's 10 s hold), and a handover before the
+        fault would leave the check nothing to judge (#165)."""
+        for node in (master, backup):
+            node.wait_until_succeeds(caught_up, timeout=180)
+        master.wait_until_succeeds(owns, timeout=120)
+        master.wait_until_succeeds("ip -o address show eth2 | grep -q 10.2.0.100", timeout=30)
+        backup.wait_until_succeeds(stands_by, timeout=30)
+        backup.wait_until_succeeds("! ip -o address show eth2 | grep -q 10.2.0.100", timeout=30)
+        print(label + ": precondition met: master owns the lease, data plane and 10.2.0.100; backup stands by")
+
+    def owned_from_the_start(label, switches):
+        """The master forwarded the window's first probes, i.e. still owned
+        when the window opened. Asserted after the safety check, so a pair that
+        moved before the fault fails as a precondition, never as a handover."""
+        assert switches and switches[0][1] == "master", (
+            label + ": precondition failed: the master did not own when the window opened "
+            "(ownership moved before the fault was injected; the check cannot judge a handover)",
+            switches[:12])
+
     partition = lambda: master.succeed("tc qdisc add dev eth3 root netem loss 100%")
     healed = lambda: master.succeed("tc qdisc del dev eth3 root")
 
     with subtest("the owner cut off from the witness is fenced before its standby is granted"):
+        master_owns("partition")
         rows, intervals = window("partition", partition, healed)
         switches = one_owner("partition", rows)
+        owned_from_the_start("partition", switches)
         # Positive control: the fault moved ownership, so the check judged a
         # real handover, not a quiet pair.
         assert [name for _, name in switches] == ["master", "backup"], switches
@@ -219,10 +251,7 @@ in pkgs.testers.runNixOSTest {
     with subtest("the witness restarting with the longer lease grants nobody early"):
         # Healed, the master imports the backup's state and, preempting, takes
         # back ownership after the witness's 10 s hold: let that settle first.
-        for node in (master, backup):
-            node.wait_until_succeeds(caught_up, timeout=180)
-        master.wait_until_succeeds("ip -o address show eth2 | grep -q 10.2.0.100", timeout=120)
-        backup.wait_until_succeeds("! ip -o address show eth2 | grep -q 10.2.0.100", timeout=30)
+        master_owns("witness restart")
         restart = lambda: witness.succeed("printf '%s\\n' 'set system ha-witness lease-ms 1000' commit save exit | sentinel configure")
         rows, intervals = window("witness restart", restart)
         one_owner("witness restart", rows)
