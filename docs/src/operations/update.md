@@ -53,9 +53,11 @@ Obtain the raw image and its matching signed proof, validate the expected releas
 
 The Community writer is refused on native Enterprise images, including with `--allow-unsigned`. Signed and unsigned local writes keep bootloader and active-GUID safeguards. A digest proof signs a small file containing the image's 64 hex digest, not a filename; an invalid selected proof never falls back to another format. Unplug a USB donor before reboot because it shares the staged slot's GUIDs.
 
-## Named channels and subscriptions
+<a id="named-channels-and-subscriptions"></a>
 
-A configured channel specifies a base URL and trusted public key; licensed channels may also require a subscription credential. Inspect the selected channel with `sentinel show subscription`. Do not share a full configuration dump, which can include secrets. An expired entitlement prevents new downloads from the licensed channel; the installed appliance keeps forwarding.
+## Named channels
+
+A configured channel specifies a base URL and the public key its releases are signed with; `set update channel <name>` selects the one that checks ask. Review the channels in `sentinel show configuration`, and do not share a full configuration dump, which can include secrets. A channel that is unreachable or refuses a request only stops new offers; the installed appliance keeps forwarding. The [trust reference](../reference/update-trust.md#named-channels) has the details.
 
 ## Reboot to activate
 

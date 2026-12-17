@@ -98,8 +98,8 @@ sudo sentinel update /dev/sdX --commit --signature /mnt/release/manifest.json.si
 
 Community RAW-image writer only: native Enterprise images refuse it, also with
 `--allow-unsigned`. An offline proof authenticates operator-selected bytes, not
-their online freshness or subscription entitlement. Without `--commit` the plan
-is printed and nothing is written.
+their online freshness. Without `--commit` the plan is printed and nothing is
+written.
 
 | Step | A signed Community local update |
 | --- | --- |
@@ -231,47 +231,37 @@ workflow; do not use it as an unattended replacement.
 
 </details>
 
-## Named channels and subscriptions
+<a id="named-channels-and-subscriptions"></a><a id="what-an-expired-subscription-does--and-does-not--do"></a><a id="show-subscription"></a>
+
+## Named channels
 
 ```shell
 configure
 set update channel community url https://updates.velstra.example/community
 set update channel community public-key file:/etc/sentinel/community.pem
-set update channel enterprise url https://updates.velstra.example/enterprise
-set update channel enterprise public-key file:/etc/sentinel/enterprise.pem
-set update channel enterprise subscription-key <key>
-set update channel enterprise        # ← selects the active channel
+set update channel mirror url https://mirror.example.net/velstra/community
+set update channel mirror public-key file:/etc/sentinel/community.pem
+set update channel mirror        # ← selects the active channel
 commit
 save
 ```
 
-Each named channel pins its own `url`, `public-key` and optional subscription
-credential. `set update channel <name>` selects an existing channel; the single-channel
-configuration above is the unnamed `default` channel. A channel name is neither
-a separate trust identity (reusing a signing key shares that trust) nor proof
-of certification; review the release's verification evidence.
+Each named channel pins its own `url` and `public-key`. `set update channel
+<name>` selects an existing channel; the single-channel configuration above is
+the unnamed `default` channel. A channel name is neither a separate trust
+identity (the mirror above reuses the community signing key, so it shares that
+key's trust and sequence) nor proof of certification; review the release's
+verification evidence.
 
-`subscription-key` is a bearer secret. The read API redacts it and
-`show subscription` masks all but its last four characters, but saved
-configuration and local `show configuration` hold the full credential: protect
-them.
+A channel that is unreachable or refuses a request stops new offers from that
+channel and nothing else: routing, filtering, saved configuration and the
+console keep working. An HTTP refusal is reported as such, never treated as an
+unsigned offer, and a **metadata expiry** refusal does not disable the running
+data plane either. `sentinel system status` shows the worker's offers and
+jobs.
 
-### What an expired subscription does — and does not — do
-
-It stops fetching new images from that channel. It does not disable routing,
-filtering, saved configuration or the console. Authentication failures are
-reported, not treated as unsigned offers. Subscription expiry is not signed
-**metadata expiry**: an entitled customer still needs a fresh, scoped offer, and
-a metadata refusal never disables the running data plane either.
-
-### `show subscription`
-
-This legacy view reads saved configuration and the legacy adapter's last-check
-record, without a network request; `sentinel system status` shows the durable
-worker's offers and jobs. `expiry: not reported` means **this view does not
-provide subscription entitlement expiry**. It says nothing about the mandatory
-expiry in signed metadata; do not infer a license expiry date from a release's
-validity window.
+The CLI still accepts `set update channel <name> subscription-key <key>` so
+that older saved configurations keep loading; a Community channel needs none.
 
 ## The rollback guarantee
 
@@ -387,11 +377,6 @@ is verified before any inactive-slot payload is overwritten.
 The update lock covers signed local and deliberately unsigned local writes
 too. It does not block ordinary configuration commits or metadata checks while
 a download is in progress.
-
-The persistent subscription identity is published only after its private
-contents are complete and synced. Concurrent first use converges on one
-identity; corrupt or insecure existing files are refused rather than silently
-replaced with a new subscription seat.
 
 </details>
 
