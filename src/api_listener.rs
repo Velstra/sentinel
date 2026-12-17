@@ -271,30 +271,100 @@ where
     }
 }
 
-/// Where to listen: an address to bind (production — tokio sets
-/// `SO_REUSEADDR`, so a restart rebinds past TIME_WAIT), or a bound listener
-/// (tests, which need port 0).
-pub(crate) enum Listen {
-    Bind(SocketAddr),
-    #[cfg_attr(not(test), allow(dead_code))]
-    Bound(std::net::TcpListener),
+/// How long a start waits for its listen address to appear on an interface
+/// before it fails (#160). At boot the API is started before networkd has
+/// configured a static address on a zoned link: such a link is held down until
+/// the data plane has hooked it, and only then gets its addresses. A minute
+/// covers a slow data-plane start or DHCP lease; an address that never comes
+/// still fails the start, and systemd starts it again.
+pub(crate) const ADDRESS_WAIT: Duration = Duration::from_secs(60);
+const ADDRESS_POLL: Duration = Duration::from_millis(250);
+
+/// Bind and listen on `addr`, waiting up to `wait` for the address to be
+/// configured on an interface (`EADDRNOTAVAIL`, which is also what a still
+/// tentative IPv6 address answers). Any other error, a taken port among them,
+/// is returned at once.
+///
+/// Not `IP_FREEBIND`: that would bind an address the box does not hold and
+/// leave the unit reporting a server nobody can reach — a mistyped address
+/// included — while boot health takes an active unit for a serving one.
+pub(crate) async fn bind_when_configured(
+    addr: SocketAddr,
+    wait: Duration,
+) -> io::Result<std::net::TcpListener> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut announced = false;
+    loop {
+        match bind(addr) {
+            Err(e)
+                if e.kind() == io::ErrorKind::AddrNotAvailable
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                if !announced {
+                    eprintln!(
+                        "sentinel api: {} is not configured on any interface yet; waiting up to \
+                         {} s for it before listening",
+                        addr.ip(),
+                        wait.as_secs()
+                    );
+                    announced = true;
+                }
+                tokio::time::sleep(ADDRESS_POLL).await;
+            }
+            other => return other,
+        }
+    }
 }
 
-/// Serve `app` on `listen`, over TLS when `tls` is set, inside `limits`.
+/// What `axum_server::bind` did: `SO_REUSEADDR` (a restart rebinds past
+/// TIME_WAIT) and tokio's backlog of 1024.
+fn bind(addr: SocketAddr) -> io::Result<std::net::TcpListener> {
+    let socket = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(1024)?.into_std()
+}
+
+/// Tell systemd the API is serving (`Type=notify`), so the unit is active
+/// only once it listens: a start still waiting for its address is
+/// `activating`, which boot health and `systemctl start` both see.
+pub(crate) fn notify_ready() {
+    if let Err(e) = notify(std::env::var_os("NOTIFY_SOCKET").as_deref(), "READY=1") {
+        eprintln!("warning: could not tell systemd the management API is ready: {e}");
+    }
+}
+
+/// Send `state` to the notify socket `socket` (a path, or `@name` in the
+/// abstract namespace); nothing when there is none.
+fn notify(socket: Option<&std::ffi::OsStr>, state: &str) -> io::Result<()> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::{SocketAddr as UnixAddr, UnixDatagram};
+    let Some(socket) = socket.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let target = match socket.as_bytes().strip_prefix(b"@") {
+        Some(name) => UnixAddr::from_abstract_name(name)?,
+        None => UnixAddr::from_pathname(socket)?,
+    };
+    UnixDatagram::unbound()?.send_to_addr(state.as_bytes(), &target)?;
+    Ok(())
+}
+
+/// Serve `app` on `listener`, over TLS when `tls` is set, inside `limits`.
 pub(crate) async fn serve(
-    listen: Listen,
+    listener: std::net::TcpListener,
     app: Router,
     tls: Option<axum_server::tls_rustls::RustlsConfig>,
     limits: Limits,
 ) -> io::Result<()> {
     let slots = Slots::new(limits);
-    let server = match listen {
-        Listen::Bind(addr) => axum_server::bind(addr),
-        Listen::Bound(listener) => {
-            listener.set_nonblocking(true)?;
-            axum_server::from_tcp(listener)
-        }
-    };
+    listener.set_nonblocking(true)?;
+    let server = axum_server::from_tcp(listener);
     // `SocketAddr` connect info so the sign-in and bearer budgets see the peer
     // address; without it every request would look like it came from nowhere.
     let make = app.into_make_service_with_connect_info::<SocketAddr>();
@@ -382,7 +452,7 @@ mod tests {
     async fn start(limits: Limits) -> SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(serve(Listen::Bound(listener), app(), None, limits));
+        tokio::spawn(serve(listener, app(), None, limits));
         addr
     }
 
@@ -534,7 +604,7 @@ mod tests {
                 },
                 bounded_body,
             ));
-        tokio::spawn(serve(Listen::Bound(listener), app, None, LIMITS));
+        tokio::spawn(serve(listener, app, None, LIMITS));
         let mut slow = TcpStream::connect(addr).await.unwrap();
         slow.write_all(b"POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 100\r\n\r\nx")
             .await
@@ -594,5 +664,93 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let mut again = connect_from("127.0.0.9", addr).await;
         assert!(health(&mut again).await.starts_with("HTTP/1.1 200"));
+    }
+
+    /// An address the host holds is bound at once, with nothing waited for.
+    #[tokio::test]
+    async fn a_present_address_is_bound_at_once() {
+        let started = Instant::now();
+        let listener =
+            bind_when_configured("127.0.0.1:0".parse().unwrap(), Duration::from_secs(10))
+                .await
+                .unwrap();
+        assert_eq!(
+            listener.local_addr().unwrap().ip(),
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// An address no interface holds (TEST-NET-1) is waited for until the
+    /// deadline, and then the bind's own error is returned.
+    #[tokio::test]
+    async fn an_absent_address_is_waited_for_until_the_deadline() {
+        let wait = Duration::from_millis(600);
+        let started = Instant::now();
+        let error = bind_when_configured("192.0.2.1:0".parse().unwrap(), wait)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable, "{error}");
+        assert!(started.elapsed() >= wait, "{:?}", started.elapsed());
+        assert!(started.elapsed() < wait + Duration::from_secs(2));
+    }
+
+    /// Only a missing address is waited for: a port somebody else holds is a
+    /// different fault and is reported at once.
+    #[tokio::test]
+    async fn a_taken_port_is_not_waited_for() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let started = Instant::now();
+        let error = bind_when_configured(taken.local_addr().unwrap(), Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{error}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// The bound listener serves, like the one `axum_server::bind` made.
+    #[tokio::test]
+    async fn the_waited_for_listener_serves() {
+        let listener = bind_when_configured("127.0.0.1:0".parse().unwrap(), Duration::from_secs(1))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, app(), None, LIMITS));
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        assert!(health(&mut client).await.starts_with("HTTP/1.1 200"));
+    }
+
+    /// systemd's notify socket, at a path or in the abstract namespace, gets
+    /// exactly the state sent.
+    #[test]
+    fn readiness_reaches_the_notify_socket() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr as UnixAddr, UnixDatagram};
+        let unique = format!(
+            "sentinel-notify-{}-{:?}",
+            std::process::id(),
+            Instant::now()
+        );
+        let path = std::env::temp_dir().join(format!("{}.sock", unique.replace(' ', "")));
+        let at_path = UnixDatagram::bind(&path).unwrap();
+        notify(Some(path.as_os_str()), "READY=1").unwrap();
+        let mut buf = [0u8; 64];
+        let n = at_path.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
+        let _ = std::fs::remove_file(&path);
+
+        let name = unique.replace(' ', "");
+        let abstract_ =
+            UnixDatagram::bind_addr(&UnixAddr::from_abstract_name(name.as_bytes()).unwrap())
+                .unwrap();
+        notify(Some(std::ffi::OsStr::new(&format!("@{name}"))), "READY=1").unwrap();
+        let n = abstract_.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
+    }
+
+    /// Outside systemd (an off-box `sentinel api`) there is no one to tell.
+    #[test]
+    fn readiness_without_a_notify_socket_is_a_no_op() {
+        notify(None, "READY=1").unwrap();
     }
 }

@@ -1109,7 +1109,16 @@
             # after Environment, overrides the default when present.
             environment.SENTINEL_API_LISTEN = "127.0.0.1:8080";
             serviceConfig = {
-              Type = "exec";
+              # Active only once it listens (#160). At boot it is started
+              # before networkd has configured a static listen address on a
+              # zoned link (held down until the data plane hooks it); it waits
+              # up to 60 s for the address (`api_listener::ADDRESS_WAIT`) as
+              # `activating`, so boot health never takes a waiting API for a
+              # serving one, and a commit's restart reports whether it came up.
+              # The start timeout stays above that wait.
+              Type = "notify";
+              NotifyAccess = "main";
+              TimeoutStartSec = "90s";
               EnvironmentFile = "-/run/sentinel/api.env";
               ExecStart = "${sentinel}/bin/sentinel api --listen $SENTINEL_API_LISTEN --config /var/lib/sentinel/appliance.toml --token-file /var/lib/sentinel/api-token";
               # Renews the management certificate in place (it also renews
@@ -2268,6 +2277,8 @@
         api-management-bind = import ./nix/api-management-bind-test.nix { inherit pkgs self; };
         management-ingress = import ./nix/management-ingress-test.nix { inherit pkgs self; };
         ssh-listen-boot = import ./nix/ssh-listen-boot-test.nix { inherit pkgs self; };
+        # #160: the API's first start at boot, on a static address on a held-down zoned link.
+        api-listen-boot = import ./nix/api-listen-boot-test.nix { inherit pkgs self; };
         radius-interop = import ./nix/radius-interop-test.nix { inherit pkgs self; };
         commit-confirm = import ./nix/commit-confirm-test.nix { inherit pkgs self; };
         confirm-boot-journal = import ./nix/confirm-boot-journal-test.nix { inherit pkgs self; };
