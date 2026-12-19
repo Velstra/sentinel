@@ -89,7 +89,7 @@ fn area_ok(text: &str) -> bool {
     let hex: String = text.chars().filter(|c| *c != '.').collect();
     !hex.is_empty()
         && hex.len() <= 26
-        && hex.len() % 2 == 0
+        && hex.len().is_multiple_of(2)
         && hex.chars().all(|c| c.is_ascii_hexdigit())
 }
 
