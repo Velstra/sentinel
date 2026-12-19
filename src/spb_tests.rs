@@ -23,6 +23,13 @@ fn parsed(extra: &str) -> Appliance {
     a
 }
 
+fn link<'a>(a: &'a mut Appliance, name: &str) -> &'a mut crate::config::Interface {
+    a.interfaces
+        .iter_mut()
+        .find(|i| i.name == name)
+        .expect(name)
+}
+
 fn refusal(extra: &str) -> String {
     match validate(&parsed(extra)) {
         Ok(()) => panic!("accepted:\n{extra}"),
@@ -52,12 +59,11 @@ fn the_system_id_is_written_or_derived_from_the_first_port() {
     validate(&derived).unwrap();
 
     // A configured MAC wins over the NIC's own: it is the address the port has.
-    let cloned = derived.clone();
-    let mut cloned = cloned;
-    cloned.interfaces[0].mac = Some("02:00:00:00:aa:01".into());
+    let mut cloned = derived.clone();
+    link(&mut cloned, "eth1").mac = Some("02:00:00:00:aa:01".into());
     assert_eq!(system_id(&cloned).as_deref(), Some("02:00:00:00:aa:01"));
 
-    // Only the FIRST port names it: eth2 first, and eth2 has neither.
+    // The port whose name sorts first names it, wherever it is listed...
     let mut swapped = derived.clone();
     swapped
         .protocols
@@ -66,8 +72,28 @@ fn the_system_id_is_written_or_derived_from_the_first_port() {
         .unwrap()
         .interfaces
         .swap(0, 1);
-    assert_eq!(system_id(&swapped), None);
-    let e = format!("{:#}", validate(&swapped).unwrap_err());
+    assert_eq!(system_id(&swapped).as_deref(), Some("52:54:00:00:01:01"));
+    // ...and while it is derived, every commit says how to pin it.
+    let said = warnings(&swapped);
+    assert!(
+        said.len() == 1
+            && said[0].contains("derived from eth1")
+            && said[0].contains("set protocols spb system-id 52:54:00:00:01:01"),
+        "{said:?}"
+    );
+    assert!(warnings(&parsed(SPB)).is_empty());
+
+    // Without eth1, eth2 names it, and eth2 has neither.
+    let mut without = swapped.clone();
+    without
+        .protocols
+        .spb
+        .as_mut()
+        .unwrap()
+        .interfaces
+        .retain(|p| p.name != "eth1");
+    assert_eq!(system_id(&without), None);
+    let e = format!("{:#}", validate(&without).unwrap_err());
     assert!(
         e.contains("needs a System ID") && e.contains("hw-id"),
         "{e}"
@@ -322,7 +348,7 @@ fn the_rendered_table_carries_enabled_and_the_resolved_system_id() {
 #[test]
 fn a_missing_system_id_is_refused_by_the_renderer_too() {
     let mut a = parsed(&with("system-id = \"0200.5e00.0001\"\n", ""));
-    a.interfaces[0].hw_id = None;
+    link(&mut a, "eth1").hw_id = None;
     let e = crate::wren::compile_wren(&a).to_toml().unwrap_err();
     assert!(format!("{e:#}").contains("needs a System ID"), "{e:#}");
 }

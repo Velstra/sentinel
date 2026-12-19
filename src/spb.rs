@@ -93,16 +93,43 @@ fn area_ok(text: &str) -> bool {
 }
 
 /// The System ID the daemon is given, as written: `system-id` if set, else the
-/// first SPB port's `mac`, else its `hw-id`. `None` when none of the three is
-/// there — [`validate`] says what to set.
+/// `mac`, else the `hw-id`, of the SPB port whose name sorts first. `None`
+/// when none of the three is there — [`validate`] says what to set.
+///
+/// By name rather than by position, so the identity does not move when the
+/// ports are listed in another order; [`warnings`] says that it still moves
+/// with that port, and how to pin it.
 pub(crate) fn system_id(a: &Appliance) -> Option<String> {
     let spb = a.protocols.spb.as_ref()?;
     if let Some(id) = &spb.system_id {
         return Some(id.clone());
     }
-    let first = spb.interfaces.first()?;
-    let link = a.interfaces.iter().find(|i| i.name == first.name)?;
+    let link = identity_port(a, spb)?;
     link.mac.clone().or_else(|| link.hw_id.clone())
+}
+
+/// The SPB port a derived System ID comes from.
+fn identity_port<'a>(a: &'a Appliance, spb: &Spb) -> Option<&'a crate::config::Interface> {
+    let first = spb.interfaces.iter().map(|p| p.name.as_str()).min()?;
+    a.interfaces.iter().find(|i| i.name == first)
+}
+
+/// A derived System ID is this bridge's identity in the region, and it
+/// changes with the port it comes from: deleting that port, renaming it or
+/// giving it another address makes every other bridge see a new one. Said at
+/// every commit until it is pinned.
+pub(crate) fn warnings(a: &Appliance) -> Vec<String> {
+    let Some(spb) = a.protocols.spb.as_ref().filter(|s| s.system_id.is_none()) else {
+        return Vec::new();
+    };
+    let (Some(id), Some(port)) = (system_id(a), identity_port(a, spb)) else {
+        return Vec::new();
+    };
+    vec![format!(
+        "protocols spb: the System ID {id} is derived from {}'s address and changes with that \
+         port — the region would then see a new bridge; `set protocols spb system-id {id}` pins it",
+        port.name
+    )]
 }
 
 /// Refuse a `protocols spb` the routing daemon would refuse, and the few
