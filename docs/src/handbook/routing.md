@@ -251,7 +251,7 @@ set interface eth4
 set protocols spb bvid 100 attachment eth4                 # an SPBV edge port
 ```
 
-Every SPB port, backbone or customer, carries bridged frames only: it has no `zone` and no firewall policy applies to it. The data plane runs only with at least one zoned interface, such as a management port, which it attaches its firewall to. A bridge that only transits has no attachments; it still needs its backbone ports and B-VIDs.
+Every SPB port, backbone or customer, carries bridged frames only: it has no `zone` and no firewall policy applies to it. The data plane runs only with at least one zoned interface, such as a management port, which it attaches its firewall to. A bridge that only transits has no attachments; it still needs its backbone ports and B-VIDs. Sentinel puts every SPB port in promiscuous mode, because each receives frames addressed to other stations: customer MACs, and the far bridges' B-MACs. The agent takes a change to its SPB table only when it starts, so a commit that changes the ports or attachments restarts it instead of reloading it.
 
 A bridge is known to its region by its **System ID**, its nodal B-MAC. Set it with `set protocols spb system-id 0200.5e00.0001`, or leave it unset: it is then the first SPB interface's address, its `mac` if one is set, else its `hw-id`. Both are part of the configuration, so the System ID does not change when the kernel names the NICs in another order. `sp-source-id` defaults to the low 20 bits of the System ID and must be unique in the region.
 
