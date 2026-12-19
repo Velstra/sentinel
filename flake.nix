@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/54db70306c1d975d8c33e17f51ee709e610d030b";
+      url = "github:Velstra/fabric/1f27efa7aff781c3588f081b788a7a29f245ead6";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -465,7 +465,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-AwZEGD/ipPwis/9hrRwPEK6yATvinyv0ehMMgBvMFZ8=";
+      ebpfHash = "sha256-ypqiTcj1qtTEZC4eWPq893DD5hQiXQe2nh8sb8Y40CA=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
@@ -2134,9 +2134,8 @@
       checks.${system} = {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
-        # once the pinned wren and agent both carry SPB; the agent does not
-        # yet. Moving the fabric pin (with its ebpfHash) enables it. A null
-        # name leaves the attribute out.
+        # while the pinned wren and agent both carry SPB; a null name leaves
+        # the attribute out.
         ${if spbPinned then "spb" else null} = import ./nix/spb-test.nix { inherit pkgs self; };
         service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };

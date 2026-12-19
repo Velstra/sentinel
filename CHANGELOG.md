@@ -28,7 +28,7 @@
   whose routing daemon predates SPB refuses `protocols spb`; one whose agent
   predates it runs the control plane only and refuses attachments and table
   sizes. The wren
-  pin moves to 547c96f, which carries SPB.
+  pin moves to 547c96f and the fabric pin to 1f27efa, which carry SPB.
 
 - **Register with a fabric controller as a fabric host** (`[fabric]`,
   Velstra/sentinel#2). A fabric controller programs an EVPN-learned MAC only
