@@ -2134,8 +2134,9 @@
       checks.${system} = {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
-        # once the pinned wren and agent both carry SPB, which neither does
-        # yet; a null name leaves the attribute out.
+        # once the pinned wren and agent both carry SPB; the agent does not
+        # yet. Moving the fabric pin (with its ebpfHash) enables it. A null
+        # name leaves the attribute out.
         ${if spbPinned then "spb" else null} = import ./nix/spb-test.nix { inherit pkgs self; };
         service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };
@@ -2176,6 +2177,7 @@
           inherit pkgs self;
           kernelPackages = pkgs.linuxPackages_6_12;
           label = "6-12";
+          spb = lib.hasInfix "spb" velstraFeatures;
         };
         # The image's own kernel, not a look-alike: the object must load on
         # exactly what ships.
@@ -2183,6 +2185,7 @@
           inherit pkgs self;
           kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
           label = "6-18";
+          spb = lib.hasInfix "spb" velstraFeatures;
         };
         ota-stage = import ./nix/ota-stage-test.nix { inherit pkgs self; };
         ota-publication-failure = import ./nix/ota-stage-test.nix {
