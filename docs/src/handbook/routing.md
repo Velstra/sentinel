@@ -27,7 +27,7 @@ Sentinel is under development, not a qualified production release.
 | Scope | Protocols |
 |---|---|
 | Core routing qualification | static routes, base BGP, OSPFv2, BFD, VRRP |
-| **Experimental** | OSPFv3, RIP/RIPng, Babel, IS-IS, multicast, EVPN, extended BGP address families/features |
+| **Experimental** | OSPFv3, RIP/RIPng, Babel, IS-IS, multicast, EVPN, shortest path bridging, extended BGP address families/features |
 
 Core scope does not mean every option or peer combination has passed, and acceptance or a Wren-to-Wren adjacency is not third-party interoperability certification. The [test inventory](../reference/tests.md) reproduces specific checks. HA pairing is also experimental, with [failure-mode limits](ha.md); ordinary VRRP is not split-brain fencing.
 
@@ -35,6 +35,7 @@ Core scope does not mean every option or peer combination has passed, and accept
 >
 > - The IGMP/MLD proxy signals membership, but its forwarding-cache hook is not implemented: do not rely on it to deliver multicast data between interfaces.
 > - PIM `spt-threshold` is accepted but drives no runtime source-tree threshold: do not use it for traffic engineering.
+> - Shortest path bridging forwards frames only on an image whose data plane carries it; this release's does not, and runs the control plane alone (see [below](#spb)).
 
 ## Static routes
 
@@ -218,6 +219,79 @@ set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 </details>
 
 To make this box known to a Velstra fabric controller as a fabric host, so the controller's hosts can reach what EVPN learns behind it, see [Register with a fabric controller](../operations/fabric.md).
+
+## Shortest path bridging (IEEE 802.1aq) {#spb}
+
+Experimental. The routing daemon runs SPB as its own IS-IS instance on the bridge's network-to-network ports, floods the bridges and services it learns, and computes shortest-path trees: SPBM (MAC-in-MAC, 802.1ah) on B-VIDs and SPBV (Q-in-Q, 802.1ad) on Base VIDs. The result is a forwarding database you can read with `show spb fdb`. The data plane follows it and carries customer frames between the ports you attach, on an image whose agent supports SPB. An image whose routing daemon predates SPB refuses `protocols spb` at commit; one whose agent predates it runs the control plane only, forwards nothing, and refuses attachments.
+
+```text
+set interface eth1 hw-id 52:54:00:00:01:01
+set interface eth2
+set protocols spb interface eth1
+set protocols spb interface eth2 metric 20
+
+set protocols spb bvid 4051 mode spbm
+set protocols spb bvid 4052 mode spbm
+set protocols spb bvid 4052 ect 2
+set protocols spb service 10000 bvid 4051
+
+set protocols spb bvid 100 mode spbv
+set protocols spb bvid 100 spvid 101
+set protocols spb spbv-mac 01:00:5e:00:00:01 vid 100
+```
+
+A customer joins a service through an **attachment**: a port, or one VLAN on it. A port-based attachment carries every frame of the port that no VLAN attachment claims; a VLAN attachment carries that VLAN's frames and removes the tag. An SPBV Base VID takes edge ports the same way, untagged or on one VLAN:
+
+```text
+set interface eth3
+set protocols spb service 10000 attachment eth3            # the whole port
+set protocols spb service 20000 attachment eth3 vid 300    # VLAN 300 of it
+set interface eth4
+set protocols spb bvid 100 attachment eth4                 # an SPBV edge port
+```
+
+Every SPB port, backbone or customer, carries bridged frames only: it has no `zone` and no firewall policy applies to it. The data plane runs only with at least one zoned interface, such as a management port, which it attaches its firewall to. A bridge that only transits has no attachments; it still needs its backbone ports and B-VIDs.
+
+A bridge is known to its region by its **System ID**, its nodal B-MAC. Set it with `set protocols spb system-id 0200.5e00.0001`, or leave it unset: it is then the first SPB interface's address, its `mac` if one is set, else its `hw-id`. Both are part of the configuration, so the System ID does not change when the kernel names the NICs in another order. `sp-source-id` defaults to the low 20 bits of the System ID and must be unique in the region.
+
+Two B-VIDs with different ECT algorithms (`ect 1` is `00-80-C2-01`, lowest path ID; `ect 2` is `00-80-C2-02`, highest) split equal-cost paths between them. A service is one I-SID on one SPBM B-VID; `transmit false` or `receive false` makes this bridge a receiver or a sender only. Authentication uses the IS-IS schemes: `set protocols spb auth-type hmac-sha256` and `auth-key`.
+
+```sh
+sentinel show spb                    # instance, VIDs, counts, computation issues
+sentinel show spb adjacency          # ports, neighbours, refused Hellos
+sentinel show spb database           # the SPB link-state database
+sentinel show spb fdb [unicast|multicast|spbv]
+sentinel show spb path 0200.5e00.0003 [ect 2]
+```
+
+### What is refused, and why
+
+Every rule the routing daemon applies to its `[spb]` table is checked at commit, with the CLI path in the message. A table the daemon refuses would take every routing protocol down at the next reload, not only SPB. Beyond the daemon's own ranges, these are refused:
+
+- an SPB port that is also an IS-IS interface;
+- an SPB port that is not a declared interface, or that has a zone;
+- an attachment on a backbone port, two attachments for one port and VLAN, or more than eight attachments on one service or Base VID;
+- no System ID, and nothing to derive one from;
+- a service on an SPBV Base VID, or an SPBV address on an SPBM B-VID;
+- SPB on an HA pair or with config-sync peers;
+- SPB on an image whose routing daemon predates it.
+
+<details><summary>Why each is refused</summary>
+
+| Refused | Why |
+|---|---|
+| A port shared with IS-IS | Both instances would open an IS-IS socket on it and read each other's PDUs. |
+| An undeclared port | The System ID is derived from the port's configured address, and a port nobody declared has none. |
+| A zoned port | A zone makes it a firewall port, and the data plane hands an SPB port to its bridging classifier alone. |
+| A shared port and VLAN, or too many attachments | A frame enters one service; the data plane holds eight local ports per service. |
+| No System ID | The daemon needs one; a bridge without an identity cannot take part in a region. |
+| A service or address on the wrong kind of VID | An I-SID travels inside 802.1ah frames on a B-VID; an SPBV address belongs to a Base VID's SPVID trees. |
+| An HA pair or config-sync peers | The other members would receive this bridge's System ID, and an SPB region cannot hold two bridges with one identity. |
+| An older routing daemon, or attachments on an older agent | Each refuses a table it does not know, and with it the whole file. An older agent alone leaves the bridge's control plane running. |
+
+</details>
+
+A service is keyed by its I-SID and an SPBV address by its MAC, so one I-SID cannot be carried on two B-VIDs of the same bridge. An attachment is keyed by its port, so within one service a port is attached once: whole, or with one of its VLANs. Not implemented yet, as in the daemon: the agreement protocol (digests are placeholders), and automatic SPSourceID and SPVID allocation.
 
 ## Check the result
 
