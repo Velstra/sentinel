@@ -390,6 +390,8 @@
         [ "firewall" ]
         ++ lib.optional (builtins.pathExists "${fabric}/velstra-config/src/spb.rs") "spb"
       );
+      # Shortest path bridging end to end needs both halves in the image.
+      spbPinned = lib.hasInfix "spb" wrenFeatures && lib.hasInfix "spb" velstraFeatures;
 
       # --- the velstra eBPF/XDP agent (needs nightly + rust-src + bpf-linker) -
       # fenix's `complete` nightly bundles rust-src, which the BPF target's
@@ -2131,6 +2133,10 @@
       #   nix build .#checks.x86_64-linux.commit -L
       checks.${system} = {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
+        # IEEE 802.1aq end to end (three bridges, two customers). Registered
+        # once the pinned wren and agent both carry SPB, which neither does
+        # yet; a null name leaves the attribute out.
+        ${if spbPinned then "spb" else null} = import ./nix/spb-test.nix { inherit pkgs self; };
         service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };
         observe-readonly = import ./nix/observe-readonly-test.nix { inherit pkgs self; };
