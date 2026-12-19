@@ -31,6 +31,14 @@
   server, which has no fixed release and never runs on the appliance, and no
   longer carries three perl waivers that match nothing.
 
+### Fixed
+
+- **IS-IS no longer stops after a link flap.** On wren 0.5.0 one link
+  going down ended the IS-IS receiver, and the instance stopped answering
+  until wren was restarted. Purged LSPs are no longer requested or kept
+  alive between routers. Wren moves to 957caf6 on its release/0.5 branch;
+  its version stays 0.5.0.
+
 ## [1.0.7]
 
 See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do before upgrading.
