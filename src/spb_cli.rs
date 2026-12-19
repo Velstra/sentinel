@@ -232,6 +232,9 @@ fn set_global(spb: &mut Spb, field: &str, v: &str) -> Result<()> {
         "hello-interval" => spb.hello_interval = Some(number(field, v)?),
         "hello-multiplier" => spb.hello_multiplier = Some(number(field, v)?),
         "max-lsps" => spb.max_lsps = Some(number(field, v)?),
+        "unicast-entries" => spb.unicast_entries = Some(number(field, v)?),
+        "multicast-entries" => spb.multicast_entries = Some(number(field, v)?),
+        "learned-macs" => spb.learned_macs = Some(number(field, v)?),
         "auth-type" => {
             if !crate::spb::AUTH_TYPES.contains(&v) {
                 bail!(
@@ -361,6 +364,9 @@ pub(crate) fn delete(spb: &mut Spb, path: &[&str]) -> Result<()> {
             "hello-interval" => spb.hello_interval = None,
             "hello-multiplier" => spb.hello_multiplier = None,
             "max-lsps" => spb.max_lsps = None,
+            "unicast-entries" => spb.unicast_entries = None,
+            "multicast-entries" => spb.multicast_entries = None,
+            "learned-macs" => spb.learned_macs = None,
             "auth-type" => spb.auth_type = None,
             "auth-key" => spb.auth_key = None,
             "auth-key-id" => spb.auth_key_id = None,
@@ -383,7 +389,7 @@ pub(crate) fn show(spb: &Spb) -> String {
         out.push_str(&text);
         out.push('\n');
     };
-    let globals: [(&str, Option<String>); 11] = [
+    let globals: [(&str, Option<String>); 14] = [
         ("system-id", spb.system_id.clone()),
         (
             "bridge-priority",
@@ -398,6 +404,15 @@ pub(crate) fn show(spb: &Spb) -> String {
             spb.hello_multiplier.map(|v| v.to_string()),
         ),
         ("max-lsps", spb.max_lsps.map(|v| v.to_string())),
+        (
+            "unicast-entries",
+            spb.unicast_entries.map(|v| v.to_string()),
+        ),
+        (
+            "multicast-entries",
+            spb.multicast_entries.map(|v| v.to_string()),
+        ),
+        ("learned-macs", spb.learned_macs.map(|v| v.to_string())),
         ("auth-type", spb.auth_type.clone()),
         ("auth-key", spb.auth_key.clone()),
         ("auth-key-id", spb.auth_key_id.map(|v| v.to_string())),

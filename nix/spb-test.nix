@@ -81,6 +81,7 @@ pkgs.testers.runNixOSTest {
             lines += [f"set interface {port} mtu 1600", f"set protocols spb interface {port}"]
         lines += [
             "set protocols spb hello-interval 1",
+            "set protocols spb learned-macs 16384",
             "set protocols spb auth-type hmac-sha256",
             "set protocols spb auth-key spb-lab-key",
             "set protocols spb bvid 4051 mode spbm",
@@ -104,6 +105,7 @@ pkgs.testers.runNixOSTest {
         m.succeed("grep -q '^\\[spb\\]' /run/sentinel/wren.toml")
         m.succeed("grep -q '^\\[spb\\]' /run/sentinel/velstra.toml")
         m.succeed(f"grep -q 'system-id = \"{mac(m, 'eth1')}\"' /run/sentinel/wren.toml")
+        m.succeed("grep -qx 'learned_macs = 16384' /run/sentinel/velstra.toml")
     a.succeed("grep -q 'interface = \"eth2\"' /run/sentinel/velstra.toml")
     core.fail("grep -q '\\[\\[spb.service\\]\\]' /run/sentinel/velstra.toml")
 

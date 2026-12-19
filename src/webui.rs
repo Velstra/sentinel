@@ -4863,12 +4863,14 @@ const PATH_DEFAULTS = {{
   }},
   "protocols ospf3": {{ "instance-id": "0", "redistribute-metric": "20" }},
   "protocols bfd": {{ "auth-key-id": "1" }},
-  // spb.rs: DEFAULT_*; a port's metric and an ECT index are 802.1aq's own.
+  // spb.rs: DEFAULT_*; a port's metric and an ECT index are 802.1aq's own,
+  // and the data plane's table sizes the agent's.
   // `mode` has none — a VID is SPBM or SPBV because somebody said which — and
   // naming the empty one here keeps the multi-WAN default off the box.
   "protocols spb": {{
     "bridge-priority": "32768", "hello-interval": "10", "hello-multiplier": "3",
     "max-lsps": "4096", area: "00", "mt-id": "0", metric: "10", ect: "1",
+    "unicast-entries": "16384", "multicast-entries": "16384", "learned-macs": "8192",
     transmit: "true", receive: "true", mode: "",
     "sp-source-id": "the low 20 bits of the system id",
     "system-id": "the first port's MAC",
@@ -5128,6 +5130,8 @@ const PATH_NUM = {{
     "bridge-priority": [0, 61440], "sp-source-id": [1, 1048575], "mt-id": [0, 4094],
     "hello-interval": [1, 65535, "s"], "hello-multiplier": [2, 100],
     "max-lsps": [64, 32768, "LSPs"], "auth-key-id": [0, 65535],
+    "unicast-entries": [1, 4194304], "multicast-entries": [1, 4194304],
+    "learned-macs": [1, 1048576],
     metric: [1, 16777214], "port-id": [1, 65535], ect: [1, 16],
     spvid: [1, 4094], bvid: [1, 4094], vid: [0, 4094],
   }},
@@ -8524,7 +8528,8 @@ const IGP_SPB = [
   ["#", "How fast it notices"],
   ["hello-interval", "Hello interval"], ["hello-multiplier", "Hello multiplier"],
   ["#", "How much it holds"],
-  ["max-lsps", "LSP limit"],
+  ["max-lsps", "LSP limit"], ["unicast-entries", "Unicast entries"],
+  ["multicast-entries", "Multicast trees"], ["learned-macs", "Learned MACs"],
   ["#", "Who it trusts"],
   ["auth-type", "Auth", ["", "none", "text", "hmac-md5", "hmac-sha256"]],
   ["auth-key", "Auth key"], ["auth-key-id", "Key id"],

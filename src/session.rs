@@ -6371,7 +6371,7 @@ impl Session {
                  set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also network <p> | router-id <ip>\n  \
                  set protocols ripng <interface <if> | redistribute <src> | redistribute-metric <n>>\n  \
                  set protocols isis <interface <if> | system-id <id> | area <id> | level <1|2|1-2> | priority <n> | metric <n> | hello-interval <n> | network-type <..> | redistribute <src> | l2-to-l1-leaking <bool> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n> | bfd <bool> | vrf <name>>\n  \
-                 set protocols spb <system-id <mac> | bridge-priority <n> | sp-source-id <n> | mt-id <n> | area <hex> | hello-interval <s> | hello-multiplier <n> | max-lsps <n> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n>>\n  \
+                 set protocols spb <system-id <mac> | bridge-priority <n> | sp-source-id <n> | mt-id <n> | area <hex> | hello-interval <s> | hello-multiplier <n> | max-lsps <n> | unicast-entries <n> | multicast-entries <n> | learned-macs <n> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n>>\n  \
                  set protocols spb interface <if> [metric <n> | port-id <n>]\n  \
                  set protocols spb bvid <vid> <mode <spbm|spbv> | ect <1-16> | spvid <vid>>\n  \
                  set protocols spb service <i-sid> <bvid <vid> | transmit <bool> | receive <bool>>\n  \

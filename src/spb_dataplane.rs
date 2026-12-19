@@ -44,6 +44,17 @@ const DATAPLANE_FEATURES: &str = "SENTINEL_VELSTRA_FEATURES";
 /// width of the data plane's per-service egress set.
 const MAX_LOCAL: usize = 8;
 
+/// How many SPB ports, backbone and customer, and how many attachments the
+/// data plane's port and attachment maps hold.
+const MAX_PORTS: usize = 512;
+const MAX_ATTACHMENTS: usize = 4096;
+
+/// The ranges the data plane's table sizes may be set in: large enough for
+/// any SPB region, small enough that a typo cannot ask the kernel for
+/// gigabytes (the learned MAC table is preallocated).
+const MAX_FDB_ENTRIES: u32 = 1 << 22;
+const MAX_LEARNED_MACS: u32 = 1 << 20;
+
 /// The highest VID a customer VLAN can carry.
 const MAX_VID: u16 = 4094;
 
@@ -66,6 +77,13 @@ pub(crate) struct SpbOut {
     services: Vec<ServiceOut>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     spbv: Vec<SpbvEdgeOut>,
+    // Only when set, so a section without them suits every agent with SPB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unicast_entries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multicast_entries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    learned_macs: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,12 +130,15 @@ fn attachments(spb: &Spb) -> impl Iterator<Item = (String, &SpbAttachment)> {
 /// Called by [`crate::spb::validate`] once the section itself is sound.
 pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
     check_ports_unzoned(a, spb.interfaces.iter().map(|p| p.name.as_str()))?;
-    let any = attachments(spb).next().is_some();
-    if any && !dataplane_supported() {
+    let sizes = check_table_sizes(spb)?;
+    let any = attachments(spb).next().map(|_| "attachment").or(sizes);
+    if let Some(what) = any
+        && !dataplane_supported()
+    {
         bail!(
-            "protocols spb attachment: the data plane in this image does not forward shortest \
-             path bridging yet; an image with a newer agent is needed (the bridge's control plane \
-             runs without attachments)"
+            "protocols spb {what}: the data plane in this image does not forward shortest path \
+             bridging yet; an image with a newer agent is needed (the bridge's control plane runs \
+             without attachments)"
         );
     }
     let nni: BTreeSet<&str> = spb.interfaces.iter().map(|p| p.name.as_str()).collect();
@@ -147,6 +168,23 @@ pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
         }
     }
     check_ports_unzoned(a, taken.keys().map(|(name, _)| *name))?;
+    if taken.len() > MAX_ATTACHMENTS {
+        bail!(
+            "protocols spb: {} attachments; a bridge holds at most {MAX_ATTACHMENTS}",
+            taken.len()
+        );
+    }
+    let ports: BTreeSet<&str> = nni
+        .iter()
+        .copied()
+        .chain(taken.keys().map(|(name, _)| *name))
+        .collect();
+    if ports.len() > MAX_PORTS {
+        bail!(
+            "protocols spb: {} ports, backbone and customer; a bridge holds at most {MAX_PORTS}",
+            ports.len()
+        );
+    }
     if dataplane_supported() {
         check_backbone_mtu(a, spb)?;
     }
@@ -177,6 +215,25 @@ pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The data plane's table sizes in range; the first one set, if any, named
+/// for the refusal on an image whose agent has no SPB.
+fn check_table_sizes(spb: &Spb) -> Result<Option<&'static str>> {
+    let sizes = [
+        ("unicast-entries", spb.unicast_entries, MAX_FDB_ENTRIES),
+        ("multicast-entries", spb.multicast_entries, MAX_FDB_ENTRIES),
+        ("learned-macs", spb.learned_macs, MAX_LEARNED_MACS),
+    ];
+    let mut first = None;
+    for (key, value, max) in sizes {
+        let Some(value) = value else { continue };
+        if !(1..=max).contains(&value) {
+            bail!("protocols spb {key} {value} is out of range (1–{max})");
+        }
+        first = first.or(Some(key));
+    }
+    Ok(first)
 }
 
 /// A backbone port carries the customer frame plus the backbone header, so
@@ -282,6 +339,9 @@ pub(crate) fn compile(a: &Appliance) -> Option<SpbOut> {
         wren_socket: crate::net::WREN_SOCKET,
         services,
         spbv,
+        unicast_entries: spb.unicast_entries,
+        multicast_entries: spb.multicast_entries,
+        learned_macs: spb.learned_macs,
     })
 }
 

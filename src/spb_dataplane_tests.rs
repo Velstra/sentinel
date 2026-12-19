@@ -201,3 +201,101 @@ fn every_forwarding_port_is_listed_for_promiscuous_receive() {
     assert_eq!(names, ["eth1", "eth2", "eth3", "eth4"]);
     assert!(forwarding_ports(&parsed("")).is_empty());
 }
+
+#[test]
+fn table_sizes_reach_the_agent_only_when_set_and_in_range() {
+    let sized = SPB.replacen(
+        "[protocols.spb]\n",
+        "[protocols.spb]\nunicast-entries = 65536\nmulticast-entries = 4194304\n\
+         learned-macs = 1\n",
+        1,
+    );
+    let a = parsed(&sized);
+    crate::spb::validate(&a).unwrap();
+    let rendered = crate::compile::compile(&a).to_toml().unwrap();
+    assert!(
+        rendered
+            .contains("unicast_entries = 65536\nmulticast_entries = 4194304\nlearned_macs = 1\n"),
+        "{rendered}"
+    );
+    let plain = crate::compile::compile(&parsed(SPB)).to_toml().unwrap();
+    for key in ["unicast_entries", "multicast_entries", "learned_macs"] {
+        assert!(!plain.contains(key), "{plain}");
+    }
+    for (line, want) in [
+        (
+            "unicast-entries = 0",
+            "unicast-entries 0 is out of range (1–4194304)",
+        ),
+        (
+            "multicast-entries = 4194305",
+            "multicast-entries 4194305 is out of range (1–4194304)",
+        ),
+        (
+            "learned-macs = 1048577",
+            "learned-macs 1048577 is out of range (1–1048576)",
+        ),
+    ] {
+        let e = refusal(&SPB.replacen(
+            "[protocols.spb]\n",
+            &format!("[protocols.spb]\n{line}\n"),
+            1,
+        ));
+        assert!(e.contains(want), "want {want:?}, got: {e}");
+    }
+}
+
+/// `count` declared customer ports `c0`… and services of eight attachments
+/// spread over them, each (port, VLAN) once.
+fn many(ports: usize, attachments: usize) -> String {
+    let mut text = String::from(BASE);
+    for p in 0..ports {
+        text.push_str(&format!("[[interface]]\nname = \"c{p}\"\n"));
+    }
+    text.push_str(
+        "[protocols.spb]\n[[protocols.spb.interface]]\nname = \"eth1\"\n\
+         [[protocols.spb.interface]]\nname = \"eth2\"\n\
+         [[protocols.spb.bvid]]\nvid = 4051\nmode = \"spbm\"\n",
+    );
+    for n in 0..attachments {
+        if n % MAX_LOCAL == 0 {
+            let isid = 1000 + n / MAX_LOCAL;
+            text.push_str(&format!(
+                "[[protocols.spb.service]]\nisid = {isid}\nbvid = 4051\n"
+            ));
+        }
+        let vid = 1 + n / ports;
+        text.push_str(&format!(
+            "[[protocols.spb.service.attachment]]\ninterface = \"c{}\"\nvid = {vid}\n",
+            n % ports
+        ));
+    }
+    text
+}
+
+fn refusal_of(text: &str) -> String {
+    let mut a: Appliance = toml::from_str(text).expect("parses");
+    a.normalize();
+    match crate::spb::validate(&a) {
+        Ok(()) => panic!("accepted"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+#[test]
+fn no_more_ports_or_attachments_than_the_data_plane_maps_hold() {
+    let e = refusal_of(&many(MAX_PORTS - 1, MAX_PORTS - 1));
+    assert!(
+        e.contains("513 ports, backbone and customer; a bridge holds at most 512"),
+        "{e}"
+    );
+    let e = refusal_of(&many(16, MAX_ATTACHMENTS + 1));
+    assert!(
+        e.contains("4097 attachments; a bridge holds at most 4096"),
+        "{e}"
+    );
+    // Exactly at both limits is fine.
+    let mut a: Appliance = toml::from_str(&many(MAX_PORTS - 2, MAX_ATTACHMENTS)).unwrap();
+    a.normalize();
+    crate::spb::validate(&a).unwrap();
+}

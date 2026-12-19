@@ -3733,6 +3733,18 @@ const SPB_FIELDS: &[Cand] = &[
         "LSPs from other bridges held at most (default 4096)",
     ),
     (
+        "unicast-entries",
+        "data plane unicast forwarding entries (default 16384)",
+    ),
+    (
+        "multicast-entries",
+        "data plane multicast trees (default 16384)",
+    ),
+    (
+        "learned-macs",
+        "customer MACs the data plane learns (default 8192)",
+    ),
+    (
         "auth-type",
         "PDU auth: none / text / hmac-md5 / hmac-sha256",
     ),
@@ -6173,6 +6185,15 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
         }
         ["set", "protocols", "spb", "max-lsps"] => {
             own_cands(&[("<64-32768>", "LSPs from other bridges")])
+        }
+        [
+            "set",
+            "protocols",
+            "spb",
+            "unicast-entries" | "multicast-entries",
+        ] => own_cands(&[("<1-4194304>", "data plane table entries")]),
+        ["set", "protocols", "spb", "learned-macs"] => {
+            own_cands(&[("<1-1048576>", "learned customer MACs")])
         }
         ["set", "protocols", "spb", "interface", _n, "metric"] => {
             own_cands(&[("<1-16777214>", "an SPB link metric")])

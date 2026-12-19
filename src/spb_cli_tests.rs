@@ -152,11 +152,19 @@ fn a_bridge_with_bare_ports_survives_its_own_commands() {
         "set protocols spb bvid 4051 mode spbm",
         "set protocols spb service 10000 bvid 4051",
         "set protocols spb service 10000 attachment eth3",
+        "set protocols spb unicast-entries 65536",
+        "set protocols spb multicast-entries 32768",
+        "set protocols spb learned-macs 4096",
     ] {
         let toks: Vec<&str> = line.split_whitespace().skip(1).collect();
         s.set(&toks).unwrap_or_else(|e| panic!("{line}: {e:#}"));
     }
     let appliance = s.commit().unwrap();
+    let spb = appliance.protocols.spb.as_ref().unwrap();
+    assert_eq!(
+        (spb.unicast_entries, spb.multicast_entries, spb.learned_macs),
+        (Some(65536), Some(32768), Some(4096))
+    );
     let commands = crate::session::flatten_config(&crate::session::render_appliance(&appliance));
     let mut fresh = crate::session::Session::load(&dir.join("b.toml")).unwrap();
     for cmd in &commands {
