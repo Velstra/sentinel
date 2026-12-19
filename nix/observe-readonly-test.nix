@@ -176,6 +176,12 @@ in pkgs.testers.runNixOSTest {
     with subtest("root-only storage and sockets stay protected; bootstrap admin still works"):
         for path in (config, running, registry):
             ssh("cat " + path, succeeds=False)
+        # The compiled daemon tables carry the routing keys in clear: the
+        # mode of the saved configuration, written at boot and at commit.
+        for path in ("/run/sentinel/velstra.toml", "/run/sentinel/wren.toml"):
+            mode = fw.succeed("stat -c '%a %U %G' " + path).strip()
+            assert mode == "640 root wheel", (path, mode)
+            ssh("cat " + path, succeeds=False)
         ssh("sudo -n true", succeeds=False)
         assert secret in ssh("sentinel show configuration commands", user="admin")
         assert "Established" in ssh("sentinel show ip bgp summary", user="admin")

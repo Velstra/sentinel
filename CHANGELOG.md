@@ -1,5 +1,44 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- **Local accounts can no longer read routing keys from the compiled
+  daemon tables** (1.0.0 to 1.0.7). `/run/sentinel/wren.toml` and
+  `/run/sentinel/velstra.toml` were written with the process umask, 0644
+  root:root, at boot and at every commit. `wren.toml` carries the OSPF,
+  IS-IS, BGP and BFD keys in clear and `velstra.toml` the conntrack-sync
+  secret of an HA pair, which the console and the API withhold from
+  read-only accounts; any local account, a read-only one included, could
+  read them from these files. Both tables are now written 0640 root:wheel,
+  the mode of the saved configuration they are compiled from, and the
+  temporary file beside each table is created fresh, without following a
+  link, before it is renamed over the table. On a box where accounts outside
+  `wheel` can log in, consider changing those keys after the upgrade.
+
+- **Unbound with the 1.26.3 security fixes; three more glibc 2.44 branch
+  fixes.** nixos-26.11 still ships Unbound 1.26.2. The four patches NLnet
+  Labs published for 1.26.2 with the 1.26.3 advisories are applied to it:
+  a crafted answer from an authoritative server could crash the DNS64
+  resolver (CVE-2026-129515); CVE-2026-131913, CVE-2026-133557 and
+  CVE-2026-133569 are in the DNS-over-QUIC listener, which Sentinel's
+  Unbound does not build. glibc 2.44-95 gains the release/2.44 branch fixes
+  for CVE-2026-136270 (`OUTPUT_CHARSET` reaching setuid programs),
+  CVE-2026-146837 (`catopen` following a `LANG` that names a path) and
+  CVE-2026-146838 (`MB_CUR_MAX` of CP1255 and CP1258). The image CVE gate
+  waives CVE-2026-149763 and CVE-2026-150135 in `sudo_logsrvd`, the sudo log
+  server, which has no fixed release and never runs on the appliance, and no
+  longer carries three perl waivers that match nothing.
+
+### Fixed
+
+- **IS-IS no longer stops after a link flap.** On wren 0.5.0 one link
+  going down ended the IS-IS receiver, and the instance stopped answering
+  until wren was restarted. Purged LSPs are no longer requested or kept
+  alive between routers. Wren moves to 957caf6 on its release/0.5 branch;
+  its version stays 0.5.0.
+
 ## [1.0.7]
 
 See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do before upgrading.

@@ -117,17 +117,17 @@
     "wren": {
       "flake": false,
       "locked": {
-        "lastModified": 1796376906,
-        "narHash": "sha256-kQo957XLKM+3RavJxcm4F/hWcKZaip3+KxF+vB7V42I=",
+        "lastModified": 1797704673,
+        "narHash": "sha256-V00/4rCeD24BAUFVuyIiZNwYCmgWCQF3MuNTpfOQN1I=",
         "owner": "Velstra",
         "repo": "wren",
-        "rev": "24f0aa409baf3717bada5e767deeb742c9197777",
+        "rev": "957caf6f485e2fdddc2e48fa679cb6b7facdf3b8",
         "type": "github"
       },
       "original": {
         "owner": "Velstra",
         "repo": "wren",
-        "rev": "24f0aa409baf3717bada5e767deeb742c9197777",
+        "rev": "957caf6f485e2fdddc2e48fa679cb6b7facdf3b8",
         "type": "github"
       }
     }

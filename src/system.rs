@@ -897,6 +897,61 @@ fn lock_config_until(path: &Path, deadline: Option<std::time::Instant>) -> Resul
     Ok(ApplyLock { _file: Some(file) })
 }
 
+/// Install a compiled daemon table (`velstra.toml`, `wren.toml`) at `path`:
+/// written beside it and renamed over it, so the daemon never reads half a
+/// file, mode 0640 and, when root writes it, group `wheel` — the mode of the
+/// saved configuration it is compiled from. The tables carry the routing
+/// protocols' keys in clear, which the console and the API withhold from
+/// read-only accounts; a world-readable table would hand them to any local
+/// account.
+///
+/// The directory is group-writable, so whatever sits where the temporary file
+/// goes is unlinked first, and the file is then created fresh (`O_EXCL`,
+/// `O_NOFOLLOW`): a planted link is neither followed nor able to block the
+/// write, and a reader that opened an earlier temporary file keeps that one,
+/// never the bytes written now.
+pub(crate) fn write_compiled(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::io::AsRawFd;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("clearing {}", tmp.display())),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    if let Some(gid) = wheel_gid() {
+        // Root must hand it to wheel; anyone else tries (an operator in wheel
+        // can), and keeps their own group otherwise: 0640 either way.
+        let root = unsafe { libc::geteuid() } == 0;
+        let owner = if root { 0 } else { u32::MAX };
+        let handed = unsafe { libc::fchown(file.as_raw_fd(), owner, gid) } == 0;
+        anyhow::ensure!(
+            handed || !root,
+            "handing {} to wheel: {}",
+            tmp.display(),
+            std::io::Error::last_os_error()
+        );
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
+    file.write_all(bytes)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::mem::drop(file);
+    std::fs::rename(&tmp, path).with_context(|| format!("installing {}", path.display()))
+}
+
 /// The numeric gid of the `wheel` group, if this system has one. Used to set the
 /// saved config's group when writing it directly (as root), so it matches the
 /// `install -g wheel` the escalating path uses. Best-effort — a system without a
@@ -3089,6 +3144,44 @@ fn sudo_with(
 
 #[cfg(test)]
 mod tests {
+    /// A compiled table is never readable by other accounts, whatever the
+    /// umask and whatever a leftover temporary file's mode was, and a link
+    /// planted where the temporary file goes is neither written through nor
+    /// able to stop the write.
+    #[test]
+    fn a_compiled_table_is_written_0640_and_never_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sentinel-compiled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wren.toml");
+        let tmp = dir.join("wren.toml.tmp");
+        std::fs::write(&tmp, "old").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_compiled(&path, b"[spb]\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[spb]\n");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "{mode:o}");
+        assert!(!tmp.exists());
+
+        let target = dir.join("elsewhere");
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, &tmp).unwrap();
+        super::write_compiled(&path, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert!(std::fs::symlink_metadata(&tmp).is_err());
+
+        // A reader holding an earlier temporary file never sees later bytes.
+        std::fs::write(&tmp, "held").unwrap();
+        let held = std::fs::File::open(&tmp).unwrap();
+        super::write_compiled(&path, b"newer").unwrap();
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut &held, &mut seen).unwrap();
+        assert_eq!(seen, "held");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_fingerprint_is_upper_case_hex_pairs_joined_by_colons() {
         assert_eq!(super::colon_hex(&[0x0a, 0xff, 0x00]), "0A:FF:00");
