@@ -1,0 +1,167 @@
+use super::*;
+
+/// A management port, two backbone ports and a customer port.
+const BASE: &str = "[system]\nhostname = \"bridge\"\n\
+    [[interface]]\nname = \"eth0\"\nzone = \"mgmt\"\naddress = \"192.0.2.1/24\"\n\
+    [[interface]]\nname = \"eth1\"\nhw-id = \"52:54:00:00:01:01\"\nmtu = 1522\n\
+    [[interface]]\nname = \"eth2\"\nmtu = 1522\n\
+    [[interface]]\nname = \"eth3\"\n";
+
+const SPB: &str = "[protocols.spb]\n\
+    [[protocols.spb.interface]]\nname = \"eth1\"\n\
+    [[protocols.spb.interface]]\nname = \"eth2\"\n\
+    [[protocols.spb.bvid]]\nvid = 4051\nmode = \"spbm\"\n\
+    [[protocols.spb.service]]\nisid = 10000\nbvid = 4051\n\
+    [[protocols.spb.service.attachment]]\ninterface = \"eth3\"\nvid = 300\n";
+
+fn parsed(base: &str) -> Appliance {
+    let mut a: Appliance = toml::from_str(&format!("{base}{SPB}")).expect("parses");
+    a.normalize();
+    a
+}
+
+fn refusal(base: &str) -> String {
+    match crate::spb::validate(&parsed(base)) {
+        Ok(()) => panic!("accepted:\n{base}"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+#[test]
+fn every_backbone_and_customer_port_is_an_spb_port() {
+    let all: Vec<String> = ports(&parsed(BASE)).into_iter().collect();
+    assert_eq!(all, ["eth1", "eth2", "eth3"]);
+    let mut none: Appliance = toml::from_str(BASE).unwrap();
+    none.normalize();
+    assert!(ports(&none).is_empty());
+}
+
+#[test]
+fn an_spb_port_takes_no_layer3_setting_and_carries_no_other_link() {
+    crate::spb::validate(&parsed(BASE)).unwrap();
+    let customer = "[[interface]]\nname = \"eth3\"\n";
+    let backbone = "[[interface]]\nname = \"eth2\"\nmtu = 1522\n";
+    for (from, to, want) in [
+        (
+            customer,
+            "[[interface]]\nname = \"eth3\"\naddress = \"198.51.100.1/24\"\n",
+            "eth3 has `address`",
+        ),
+        (
+            customer,
+            "[[interface]]\nname = \"eth3\"\naddress = \"dhcp\"\n",
+            "eth3 has `address`",
+        ),
+        (
+            backbone,
+            "[[interface]]\nname = \"eth2\"\nmtu = 1522\naddress6 = \"auto\"\n",
+            "eth2 has `address6`",
+        ),
+        (
+            customer,
+            "[[interface]]\nname = \"eth3\"\n\
+             [[interface]]\nname = \"eth3.9\"\nparent = \"eth3\"\nvlan = 9\n",
+            "eth3.9 is stacked on eth3",
+        ),
+        (
+            customer,
+            "[[interface]]\nname = \"eth3\"\n\
+             [[interface]]\nname = \"br0\"\ntype = \"bridge\"\nmember = [\"eth3\"]\n",
+            "eth3 is a member of br0",
+        ),
+    ] {
+        assert!(BASE.contains(from), "{from}");
+        let e = refusal(&BASE.replacen(from, to, 1));
+        assert!(e.contains(want), "want {want:?}, got: {e}");
+        assert!(e.contains("bridged frames only"), "{e}");
+    }
+}
+
+#[test]
+fn spb_needs_a_zoned_port_for_the_agent_to_attach_its_firewall_to() {
+    let unzoned = BASE.replace("zone = \"mgmt\"\n", "");
+    let e = refusal(&unzoned);
+    assert!(e.contains("no enabled interface has a zone"), "{e}");
+    let disabled = BASE.replace("zone = \"mgmt\"\n", "zone = \"mgmt\"\ndisabled = true\n");
+    let e = refusal(&disabled);
+    assert!(e.contains("no enabled interface has a zone"), "{e}");
+}
+
+#[test]
+fn the_ruleset_drops_ip_and_arp_on_spb_ports_and_nothing_else() {
+    let ports: BTreeSet<String> = ["eth1", "eth3"].map(String::from).into();
+    let rules = render(&ports);
+    // Replaced whether or not the table exists, in one transaction.
+    assert!(rules.starts_with(
+        "table inet sentinel_spb_isolation {}\ndelete table inet sentinel_spb_isolation\n\
+         table arp sentinel_spb_isolation {}\ndelete table arp sentinel_spb_isolation\n"
+    ));
+    for (hook, dir) in [
+        ("hook input", "iifname"),
+        ("hook forward", "iifname"),
+        ("hook forward", "oifname"),
+        ("hook output", "oifname"),
+    ] {
+        assert!(rules.contains(hook), "{rules}");
+        assert!(
+            rules.contains(&format!("{dir} {{ \"eth1\", \"eth3\" }} counter drop")),
+            "{rules}"
+        );
+    }
+    assert!(
+        rules.contains("table arp sentinel_spb_isolation {\n"),
+        "{rules}"
+    );
+    // No accept, no other match: it filters SPB ports and nothing else.
+    assert_eq!(rules.matches("counter drop").count(), 6, "{rules}");
+    assert!(!rules.contains("accept\n"), "{rules}");
+    // Without SPB ports it only takes the table away.
+    let gone = render(&BTreeSet::new());
+    assert!(!gone.contains("chain"), "{gone}");
+    assert!(gone.contains("delete table inet sentinel_spb_isolation"));
+}
+
+#[test]
+fn a_port_name_outside_the_kernel_alphabet_never_reaches_the_ruleset() {
+    let bad: BTreeSet<String> = ["eth1\" } accept".to_string()].into();
+    let e = format!("{:#}", check_names(&bad).unwrap_err());
+    assert!(e.contains("is not an interface name"), "{e}");
+    let good: BTreeSet<String> = ["eth1", "enp3s0.7", "lan_2-a"].map(String::from).into();
+    check_names(&good).unwrap();
+}
+
+#[test]
+fn an_spb_port_gets_no_ipv6_no_forwarding_and_answers_no_arp() {
+    let a = parsed(BASE);
+    let sys: Vec<String> = crate::net::link_sysctls(&a)
+        .into_iter()
+        .filter(|(_, iface, _, _)| iface == "eth3")
+        .map(|(dir, iface, knob, v)| format!("{dir}.{iface}.{knob}={v}"))
+        .collect();
+    assert_eq!(
+        sys,
+        [
+            "net.ipv6.conf.eth3.disable_ipv6=1",
+            "net.ipv6.conf.eth3.forwarding=0",
+            "net.ipv4.conf.eth3.forwarding=0",
+            "net.ipv4.conf.eth3.rp_filter=1",
+            "net.ipv4.conf.eth3.arp_ignore=8",
+            "net.ipv4.conf.eth3.arp_announce=2",
+            "net.ipv4.conf.eth3.accept_local=0",
+        ]
+    );
+    // The management port keeps what its own blocks say.
+    assert!(
+        crate::net::link_sysctls(&a)
+            .iter()
+            .all(|(_, iface, knob, _)| iface != "eth0" || *knob != "disable_ipv6")
+    );
+    for line in [
+        "LinkLocalAddressing=no",
+        "IPv6AcceptRA=no",
+        "DHCP=no",
+        "IPv4Forwarding=no",
+    ] {
+        assert!(NETWORK.contains(line), "{NETWORK}");
+    }
+}

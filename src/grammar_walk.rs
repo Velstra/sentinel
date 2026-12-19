@@ -96,13 +96,20 @@ const BASE: &[&str] = &[
 ///
 /// Keyed on a path prefix; every matching entry's lines are applied, in order,
 /// on top of [`BASE`].
-/// eth0's zone moved to a spare port, so eth0 can be an SPB port.
-const SPB_ETH0: &[&str] = &["set interface eth4 zone lan", "delete interface eth0 zone"];
+/// eth0's zone and address moved to a spare port, so eth0 can be an SPB port.
+const SPB_ETH0: &[&str] = &[
+    "set interface eth4 zone lan",
+    "set interface eth4 address 10.0.0.1/24",
+    "delete interface eth0 zone",
+    "delete interface eth0 address",
+];
 
 /// The same, for eth0 as a backbone port, with room for the backbone header.
 const SPB_ETH0_NNI: &[&str] = &[
     "set interface eth4 zone lan",
+    "set interface eth4 address 10.0.0.1/24",
     "delete interface eth0 zone",
+    "delete interface eth0 address",
     "set interface eth0 mtu 1522",
 ];
 

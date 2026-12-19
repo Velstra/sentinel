@@ -1,8 +1,9 @@
 use super::*;
 use crate::config::Appliance;
 
-/// Two NNI ports, the first pinned to its NIC by `hw-id`.
+/// A management port, and two NNI ports, the first pinned to its NIC by `hw-id`.
 const BASE: &str = "[system]\nhostname = \"bridge\"\n\
+    [[interface]]\nname = \"eth0\"\nzone = \"mgmt\"\n\
     [[interface]]\nname = \"eth1\"\nhw-id = \"52:54:00:00:01:01\"\nmtu = 1522\n\
     [[interface]]\nname = \"eth2\"\nmtu = 1522\n";
 

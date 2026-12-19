@@ -12,6 +12,7 @@ fn typed_lines_render_the_daemon_table() {
     let mut s = crate::session::Session::load(&dir.join("appliance.toml")).unwrap();
     for line in [
         "set system hostname bridge",
+        "set interface eth0 zone lan",
         "set interface eth1 hw-id 52:54:00:00:01:01",
         "set interface eth1 mtu 1522",
         "set interface eth2 mtu 1522",

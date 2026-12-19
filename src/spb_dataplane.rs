@@ -129,7 +129,8 @@ fn attachments(spb: &Spb) -> impl Iterator<Item = (String, &SpbAttachment)> {
 /// Refuse what the agent would refuse, at commit, under the CLI's names.
 /// Called by [`crate::spb::validate`] once the section itself is sound.
 pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
-    check_ports_unzoned(a, spb.interfaces.iter().map(|p| p.name.as_str()))?;
+    check_ports(a, spb.interfaces.iter().map(|p| p.name.as_str()))?;
+    check_firewall_port(a)?;
     let sizes = check_table_sizes(spb)?;
     let any = attachments(spb).next().map(|_| "attachment").or(sizes);
     if let Some(what) = any
@@ -167,7 +168,7 @@ pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
             bail!("{what}: {name} {on} already joins {first}; a frame can enter one service");
         }
     }
-    check_ports_unzoned(a, taken.keys().map(|(name, _)| *name))?;
+    check_ports(a, taken.keys().map(|(name, _)| *name))?;
     if taken.len() > MAX_ATTACHMENTS {
         bail!(
             "protocols spb: {} attachments; a bridge holds at most {MAX_ATTACHMENTS}",
@@ -272,23 +273,26 @@ fn check_backbone_mtu(a: &Appliance, spb: &Spb) -> Result<()> {
     Ok(())
 }
 
-/// An SPB port carries bridged frames only: the agent refuses one that is
-/// also a firewall port, and every interface with a zone is one.
-fn check_ports_unzoned<'a>(a: &Appliance, ports: impl Iterator<Item = &'a str>) -> Result<()> {
-    for name in ports {
-        let zoned = a
-            .interfaces
-            .iter()
-            .find(|i| i.name == name)
-            .and_then(|i| i.zone.as_deref());
-        if let Some(zone) = zoned {
-            bail!(
-                "protocols spb: {name} is in zone {zone}, and an SPB port carries bridged frames \
-                 only — `delete interface {name} zone`"
-            );
-        }
+/// Each SPB port, by [`crate::spb_isolation::check_port`]: no zone, no
+/// layer-3 setting, nothing stacked on it.
+fn check_ports<'a>(a: &Appliance, ports: impl Iterator<Item = &'a str>) -> Result<()> {
+    ports
+        .into_iter()
+        .try_for_each(|name| crate::spb_isolation::check_port(a, name))
+}
+
+/// The agent runs only with a zoned link to attach its firewall to. Without
+/// one it falls back to the image's build-time choice, which may well be an
+/// SPB port — and an SPB port is the one link the agent refuses to filter.
+fn check_firewall_port(a: &Appliance) -> Result<()> {
+    if a.interfaces.iter().any(|i| i.zone.is_some() && !i.disabled) {
+        return Ok(());
     }
-    Ok(())
+    bail!(
+        "protocols spb: no enabled interface has a zone, and the data plane runs only with one \
+         to attach its firewall to — give the management port a zone: `set interface <name> \
+         zone <zone>`"
+    )
 }
 
 /// Every port the data plane forwards SPB on — backbone and customer — or none
