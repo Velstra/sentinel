@@ -193,3 +193,11 @@ fn a_backbone_port_has_room_for_the_backbone_header() {
     let e = format!("{:#}", crate::spb::validate(&a).unwrap_err());
     assert!(e.contains("4-byte") && e.contains("mtu 1504"), "{e}");
 }
+
+#[test]
+fn every_forwarding_port_is_listed_for_promiscuous_receive() {
+    let ports = forwarding_ports(&parsed(SPB));
+    let names: Vec<&str> = ports.iter().map(String::as_str).collect();
+    assert_eq!(names, ["eth1", "eth2", "eth3", "eth4"]);
+    assert!(forwarding_ports(&parsed("")).is_empty());
+}

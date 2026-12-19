@@ -4237,6 +4237,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
         }
     }
 
+    let spb_ports = crate::spb_dataplane::forwarding_ports(appliance);
     // C20: the captive portal's URI, announced in DHCP option 114 by the DHCP
     // server on the gated zone's own interface. Derived here, once, from the
     // same address the portal binds — a second derivation would eventually point
@@ -4364,6 +4365,12 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                     || crate::ha::guarded_interfaces(appliance).contains(&i.name))
             {
                 body.push_str("\n[Link]\nActivationPolicy=manual\n");
+            }
+            // A port of an 802.1aq bridge receives frames for other stations'
+            // addresses (customer MACs, other bridges' B-MACs, SPBM group
+            // addresses), which the NIC's own filter would drop.
+            if spb_ports.contains(&i.name) {
+                body.push_str("\n[Link]\nPromiscuous=yes\n");
             }
             // 802.1Q port membership on a VLAN-aware bridge (appended as its own
             // [BridgeVLAN] section; empty for a non-filtering port).

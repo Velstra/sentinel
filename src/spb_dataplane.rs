@@ -234,6 +234,18 @@ fn check_ports_unzoned<'a>(a: &Appliance, ports: impl Iterator<Item = &'a str>) 
     Ok(())
 }
 
+/// Every port the data plane forwards SPB on — backbone and customer — or none
+/// where it does not. Each receives frames addressed to other stations
+/// (customer MACs, the far bridges' B-MACs), so it must not filter on its own.
+pub(crate) fn forwarding_ports(a: &Appliance) -> std::collections::BTreeSet<String> {
+    let Some(out) = compile(a) else {
+        return Default::default();
+    };
+    let customers = out.services.into_iter().map(|s| s.interface);
+    let edges = out.spbv.into_iter().map(|e| e.interface);
+    out.nni.into_iter().chain(customers).chain(edges).collect()
+}
+
 /// The agent's `[spb]`, or `None` without `protocols spb` or on an image whose
 /// data plane does not forward SPB. Infallible: [`validate`] has refused what
 /// this would otherwise have to.
