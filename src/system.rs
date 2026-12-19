@@ -903,8 +903,13 @@ fn lock_config_until(path: &Path, deadline: Option<std::time::Instant>) -> Resul
 /// saved configuration it is compiled from. The tables carry the routing
 /// protocols' keys in clear, which the console and the API withhold from
 /// read-only accounts; a world-readable table would hand them to any local
-/// account. The temporary file is not followed if something put a link there:
-/// the directory is group-writable.
+/// account.
+///
+/// The directory is group-writable, so whatever sits where the temporary file
+/// goes is unlinked first, and the file is then created fresh (`O_EXCL`,
+/// `O_NOFOLLOW`): a planted link is neither followed nor able to block the
+/// write, and a reader that opened an earlier temporary file keeps that one,
+/// never the bytes written now.
 pub(crate) fn write_compiled(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -914,21 +919,27 @@ pub(crate) fn write_compiled(path: &Path, bytes: &[u8]) -> Result<()> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let tmp = path.with_extension("toml.tmp");
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("clearing {}", tmp.display())),
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&tmp)
         .with_context(|| format!("writing {}", tmp.display()))?;
-    // A leftover file keeps its old mode; narrow it before any byte is written.
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    if unsafe { libc::geteuid() } == 0
-        && let Some(gid) = wheel_gid()
-    {
+    if let Some(gid) = wheel_gid() {
+        // Root must hand it to wheel; anyone else tries (an operator in wheel
+        // can), and keeps their own group otherwise: 0640 either way.
+        let root = unsafe { libc::geteuid() } == 0;
+        let owner = if root { 0 } else { u32::MAX };
+        let handed = unsafe { libc::fchown(file.as_raw_fd(), owner, gid) } == 0;
         anyhow::ensure!(
-            unsafe { libc::fchown(file.as_raw_fd(), 0, gid) } == 0,
+            handed || !root,
             "handing {} to wheel: {}",
             tmp.display(),
             std::io::Error::last_os_error()
@@ -3135,7 +3146,8 @@ fn sudo_with(
 mod tests {
     /// A compiled table is never readable by other accounts, whatever the
     /// umask and whatever a leftover temporary file's mode was, and a link
-    /// planted where the temporary file goes is not written through.
+    /// planted where the temporary file goes is neither written through nor
+    /// able to stop the write.
     #[test]
     fn a_compiled_table_is_written_0640_and_never_through_a_link() {
         use std::os::unix::fs::PermissionsExt;
@@ -3154,9 +3166,19 @@ mod tests {
         let target = dir.join("elsewhere");
         std::fs::write(&target, "untouched").unwrap();
         std::os::unix::fs::symlink(&target, &tmp).unwrap();
-        assert!(super::write_compiled(&path, b"new").is_err());
+        super::write_compiled(&path, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[spb]\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert!(std::fs::symlink_metadata(&tmp).is_err());
+
+        // A reader holding an earlier temporary file never sees later bytes.
+        std::fs::write(&tmp, "held").unwrap();
+        let held = std::fs::File::open(&tmp).unwrap();
+        super::write_compiled(&path, b"newer").unwrap();
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut &held, &mut seen).unwrap();
+        assert_eq!(seen, "held");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
