@@ -52,8 +52,8 @@ const MAX_ATTACHMENTS: usize = 4096;
 /// The ranges the data plane's table sizes may be set in: large enough for
 /// any SPB region, small enough that a typo cannot ask the kernel for
 /// gigabytes (the learned MAC table is preallocated).
-const MAX_FDB_ENTRIES: u32 = 1 << 22;
-const MAX_LEARNED_MACS: u32 = 1 << 20;
+const MAX_FDB_ENTRIES: u32 = 1 << 20;
+const MAX_LEARNED_MACS: u32 = 1 << 18;
 
 /// The highest VID a customer VLAN can carry.
 const MAX_VID: u16 = 4094;

@@ -6191,9 +6191,9 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
             "protocols",
             "spb",
             "unicast-entries" | "multicast-entries",
-        ] => own_cands(&[("<1-4194304>", "data plane table entries")]),
+        ] => own_cands(&[("<1-1048576>", "data plane table entries")]),
         ["set", "protocols", "spb", "learned-macs"] => {
-            own_cands(&[("<1-1048576>", "learned customer MACs")])
+            own_cands(&[("<1-262144>", "learned customer MACs")])
         }
         ["set", "protocols", "spb", "interface", _n, "metric"] => {
             own_cands(&[("<1-16777214>", "an SPB link metric")])

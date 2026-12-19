@@ -206,7 +206,7 @@ fn every_forwarding_port_is_listed_for_promiscuous_receive() {
 fn table_sizes_reach_the_agent_only_when_set_and_in_range() {
     let sized = SPB.replacen(
         "[protocols.spb]\n",
-        "[protocols.spb]\nunicast-entries = 65536\nmulticast-entries = 4194304\n\
+        "[protocols.spb]\nunicast-entries = 65536\nmulticast-entries = 1048576\n\
          learned-macs = 1\n",
         1,
     );
@@ -215,7 +215,7 @@ fn table_sizes_reach_the_agent_only_when_set_and_in_range() {
     let rendered = crate::compile::compile(&a).to_toml().unwrap();
     assert!(
         rendered
-            .contains("unicast_entries = 65536\nmulticast_entries = 4194304\nlearned_macs = 1\n"),
+            .contains("unicast_entries = 65536\nmulticast_entries = 1048576\nlearned_macs = 1\n"),
         "{rendered}"
     );
     let plain = crate::compile::compile(&parsed(SPB)).to_toml().unwrap();
@@ -225,15 +225,15 @@ fn table_sizes_reach_the_agent_only_when_set_and_in_range() {
     for (line, want) in [
         (
             "unicast-entries = 0",
-            "unicast-entries 0 is out of range (1–4194304)",
+            "unicast-entries 0 is out of range (1–1048576)",
         ),
         (
-            "multicast-entries = 4194305",
-            "multicast-entries 4194305 is out of range (1–4194304)",
+            "multicast-entries = 1048577",
+            "multicast-entries 1048577 is out of range (1–1048576)",
         ),
         (
-            "learned-macs = 1048577",
-            "learned-macs 1048577 is out of range (1–1048576)",
+            "learned-macs = 262145",
+            "learned-macs 262145 is out of range (1–262144)",
         ),
     ] {
         let e = refusal(&SPB.replacen(

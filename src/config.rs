@@ -2498,7 +2498,7 @@ pub struct Spb {
     #[serde(default, rename = "max-lsps", skip_serializing_if = "Option::is_none")]
     pub max_lsps: Option<u32>,
     /// The data plane's unicast forwarding entries: SPBM B-MACs per B-VID plus
-    /// SPBV customer MACs (1–4194304). Unset ⇒ the agent's 16384.
+    /// SPBV customer MACs (1–1048576). Unset ⇒ the agent's 16384.
     #[serde(
         default,
         rename = "unicast-entries",
@@ -2506,14 +2506,14 @@ pub struct Spb {
     )]
     pub unicast_entries: Option<u32>,
     /// The data plane's multicast trees: one per source bridge and I-SID, plus
-    /// SPBV group trees (1–4194304). Unset ⇒ the agent's 16384.
+    /// SPBV group trees (1–1048576). Unset ⇒ the agent's 16384.
     #[serde(
         default,
         rename = "multicast-entries",
         skip_serializing_if = "Option::is_none"
     )]
     pub multicast_entries: Option<u32>,
-    /// Customer MACs the data plane learns at this bridge (1–1048576). Unset ⇒
+    /// Customer MACs the data plane learns at this bridge (1–262144). Unset ⇒
     /// the agent's 8192.
     #[serde(
         default,

@@ -279,7 +279,7 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 - an SPB port that is also an IS-IS interface;
 - an SPB port that is not a declared interface, or that has a zone;
 - an attachment on a backbone port, two attachments for one port and VLAN, more than eight attachments on one service or Base VID, more than 4096 attachments, or more than 512 SPB ports;
-- a table size out of range: 1–4194304 for `unicast-entries` and `multicast-entries`, 1–1048576 for `learned-macs`;
+- a table size out of range: 1–1048576 for `unicast-entries` and `multicast-entries`, 1–262144 for `learned-macs`;
 - where the data plane forwards SPB, a backbone port whose MTU has no room for the backbone header: 22 bytes for SPBM, 4 for SPBV only, on top of the largest customer port's MTU (1500 unless set);
 - no System ID, and nothing to derive one from;
 - a service on an SPBV Base VID, or an SPBV address on an SPBM B-VID;
