@@ -5035,7 +5035,9 @@ fn routing_sysctls(appliance: &Appliance) -> BTreeMap<String, String> {
 /// `.network` unit, where it belongs; splitting on "does networkd express it"
 /// rather than on "is it IPv4" keeps each setting in the one place that owns it,
 /// instead of having networkd and a sysctl file quietly disagree.
-pub(crate) fn link_sysctls(appliance: &Appliance) -> Vec<(&'static str, String, &'static str, String)> {
+pub(crate) fn link_sysctls(
+    appliance: &Appliance,
+) -> Vec<(&'static str, String, &'static str, String)> {
     let mut out = Vec::new();
     let disabled = |key: &str| {
         appliance

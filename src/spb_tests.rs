@@ -392,5 +392,8 @@ fn a_compiled_in_feature_list_wins_and_none_means_unknown() {
     // The wrapper's variable is read when nothing was compiled in: PATH is
     // set in every test environment.
     assert_eq!(features(None, "PATH"), std::env::var("PATH").ok());
-    assert_eq!(features(Some("routing"), "PATH").as_deref(), Some("routing"));
+    assert_eq!(
+        features(Some("routing"), "PATH").as_deref(),
+        Some("routing")
+    );
 }
