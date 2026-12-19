@@ -15,6 +15,8 @@
   (`auth-type`, `auth-key`, `auth-key-id`). The System ID defaults to the
   first SPB port's `mac`, else its `hw-id`. Customer ports, whole or one
   VLAN, join a service or an SPBV Base VID with `attachment <if> [vid <n>]`.
+  `unicast-entries`, `multicast-entries` and `learned-macs` size the data
+  plane's forwarding tables.
   `sentinel show spb [adjacency|database|fdb|path]` and the console's
   Routing → SPB page show the bridge. Commit refuses everything the routing
   daemon and the agent would refuse, under the CLI's names, plus an SPB port
@@ -24,7 +26,8 @@
   System ID). SPB ports run promiscuous, since they receive frames for other
   stations' addresses. An image
   whose routing daemon predates SPB refuses `protocols spb`; one whose agent
-  predates it runs the control plane only and refuses attachments. The wren
+  predates it runs the control plane only and refuses attachments and table
+  sizes. The wren
   pin moves to 547c96f, which carries SPB.
 
 - **Register with a fabric controller as a fabric host** (`[fabric]`,

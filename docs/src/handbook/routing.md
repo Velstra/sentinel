@@ -251,7 +251,14 @@ set interface eth4
 set protocols spb bvid 100 attachment eth4                 # an SPBV edge port
 ```
 
-Every SPB port, backbone or customer, carries bridged frames only: it has no `zone` and no firewall policy applies to it. The data plane runs only with at least one zoned interface, such as a management port, which it attaches its firewall to. A bridge that only transits has no attachments; it still needs its backbone ports and B-VIDs. Sentinel puts every SPB port in promiscuous mode, because each receives frames addressed to other stations: customer MACs, and the far bridges' B-MACs. The agent takes a change to its SPB table only when it starts, so a commit that changes the ports or attachments restarts it instead of reloading it.
+Every SPB port, backbone or customer, carries bridged frames only: it has no `zone` and no firewall policy applies to it. The data plane runs only with at least one zoned interface, such as a management port, which it attaches its firewall to. A bridge that only transits has no attachments; it still needs its backbone ports and B-VIDs. Sentinel puts every SPB port in promiscuous mode, because each receives frames addressed to other stations: customer MACs, and the far bridges' B-MACs. The agent takes a change to its SPB table only when it starts, so a commit that changes the ports or attachments restarts it instead of reloading it. Until the routing daemon has handed it a first forwarding database, the data plane drops SPB frames rather than flooding them.
+
+The data plane's forwarding tables have fixed sizes, set when the agent starts: `unicast-entries` (SPBM B-MACs per B-VID plus SPBV customer MACs, default 16384), `multicast-entries` (SPBM trees, one per source bridge and I-SID, plus SPBV group trees, default 16384) and `learned-macs` (customer MACs learned at this bridge, default 8192). Entries that do not fit are not programmed, and the agent names them in its log. Raise them for a large region:
+
+```text
+set protocols spb unicast-entries 65536
+set protocols spb learned-macs 32768
+```
 
 A bridge is known to its region by its **System ID**, its nodal B-MAC. Set it with `set protocols spb system-id 0200.5e00.0001`, or leave it unset: it is then the first SPB interface's address, its `mac` if one is set, else its `hw-id`. Both are part of the configuration, so the System ID does not change when the kernel names the NICs in another order. `sp-source-id` defaults to the low 20 bits of the System ID and must be unique in the region.
 
@@ -271,7 +278,8 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 
 - an SPB port that is also an IS-IS interface;
 - an SPB port that is not a declared interface, or that has a zone;
-- an attachment on a backbone port, two attachments for one port and VLAN, or more than eight attachments on one service or Base VID;
+- an attachment on a backbone port, two attachments for one port and VLAN, more than eight attachments on one service or Base VID, more than 4096 attachments, or more than 512 SPB ports;
+- a table size out of range: 1–4194304 for `unicast-entries` and `multicast-entries`, 1–1048576 for `learned-macs`;
 - where the data plane forwards SPB, a backbone port whose MTU has no room for the backbone header: 22 bytes for SPBM, 4 for SPBV only, on top of the largest customer port's MTU (1500 unless set);
 - no System ID, and nothing to derive one from;
 - a service on an SPBV Base VID, or an SPBV address on an SPBM B-VID;
@@ -285,12 +293,13 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 | A port shared with IS-IS | Both instances would open an IS-IS socket on it and read each other's PDUs. |
 | An undeclared port | The System ID is derived from the port's configured address, and a port nobody declared has none. |
 | A zoned port | A zone makes it a firewall port, and the data plane hands an SPB port to its bridging classifier alone. |
-| A shared port and VLAN, or too many attachments | A frame enters one service; the data plane holds eight local ports per service. |
+| A shared port and VLAN, or too many attachments or ports | A frame enters one service; the data plane holds eight local ports per service, 4096 attachments and 512 ports. |
+| A table size out of range | The learned-MAC table is allocated in full when the agent starts, so a typo must not ask the kernel for gigabytes. |
 | A backbone MTU without room for the header | Every full-size customer frame would be dropped on the backbone link. |
 | No System ID | The daemon needs one; a bridge without an identity cannot take part in a region. |
 | A service or address on the wrong kind of VID | An I-SID travels inside 802.1ah frames on a B-VID; an SPBV address belongs to a Base VID's SPVID trees. |
 | An HA pair or config-sync peers | The other members would receive this bridge's System ID, and an SPB region cannot hold two bridges with one identity. |
-| An older routing daemon, or attachments on an older agent | Each refuses a table it does not know, and with it the whole file. An older agent alone leaves the bridge's control plane running. |
+| An older routing daemon, or attachments or table sizes on an older agent | Each refuses a table it does not know, and with it the whole file. An older agent alone leaves the bridge's control plane running. |
 
 </details>
 
