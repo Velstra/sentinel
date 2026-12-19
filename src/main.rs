@@ -1592,14 +1592,8 @@ fn install_compiled(
         return Ok(false);
     }
 
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
     // Atomic: write a temp file then rename, so the agent never reads a half file.
-    let tmp = out.with_extension("toml.tmp");
-    std::fs::write(&tmp, &rendered).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, out).with_context(|| format!("installing {}", out.display()))?;
+    system::write_compiled(out, rendered.as_bytes())?;
     println!("installed {}", out.display());
 
     if let Some(unit) = reload {
@@ -1779,19 +1773,10 @@ fn apply_boot(
         .context("compiling routing config")?;
 
     net::preflight_login_accounts(&appliance)?;
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    std::fs::write(out, &rendered).with_context(|| format!("writing {}", out.display()))?;
+    system::write_compiled(out, rendered.as_bytes())?;
 
     // Routing: seed the Wren config too (the daemon starts after, so no reload).
-    if let Some(parent) = wren_out.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    std::fs::write(wren_out, &wren_rendered)
-        .with_context(|| format!("writing {}", wren_out.display()))?;
+    system::write_compiled(wren_out, wren_rendered.as_bytes())?;
 
     system::set_hostname(&appliance.system.hostname)?;
     // Re-assert interface addressing from the saved config (networkd units) +
