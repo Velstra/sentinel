@@ -251,6 +251,11 @@ const PANELS = [
   ["routing", "bgp", "toggleroa", "addroapanel"],
   ["routing", "multicast", "togglemcastif", "addmcastifpanel"],
   ["routing", "vrf", "togglevrf", "addvrfpanel"],
+  ["routing", "spb", "togglespbif", "addspbifpanel"],
+  ["routing", "spb", "togglespbvid", "addspbvidpanel"],
+  ["routing", "spb", "togglespbsvc", "addspbsvcpanel"],
+  ["routing", "spb", "togglespbatt", "addspbattpanel"],
+  ["routing", "spb", "togglespbmac", "addspbmacpanel"],
   ["routepolicy", "prefix", "togglepl", "addplpanel"],
   ["routepolicy", "maps", "togglerm", "addrmpanel"],
   ["routepolicy", "pbr", "togglepbr", "addpbrpanel"],
@@ -424,7 +429,24 @@ await test("what a create panel stages is a command the appliance parses", async
     ["services", "publishing", "togglebr", "addbrpanel", "wol",
       { "UDP port": "9", "Interfaces": "eth0,eth1" }],
     ["services", "notification", "togglesl", "addslpanel", "logs.example.net", { "Port": "514" }],
+    // The bridge the runner seeded (system id, a port, an SPBM and an SPBV VID,
+    // a service): each panel adds one more of its kind. A new port or
+    // attachment needs a link of its own, declared and without a zone.
+    ...(process.env.CONSOLE_SPB === "1" ? [
+      ["routing", "spb", "togglespbif", "addspbifpanel", "eth4", { "Metric": "30" },
+        `stage("Interface eth4", ["set interface eth4 hw-id 52:54:00:00:01:04"]);
+         await refresh();`],
+      ["routing", "spb", "togglespbvid", "addspbvidpanel", "4052", { "Mode": "spbm", "ECT algorithm": "2" }],
+      ["routing", "spb", "togglespbsvc", "addspbsvcpanel", "10001", { "B-VID": "4051" }],
+      ["routing", "spb", "togglespbatt", "addspbattpanel", "eth5", { "Customer VID": "200" },
+        `stage("Interface eth5", ["set interface eth5 hw-id 52:54:00:00:01:05"]);
+         await refresh();`],
+      ["routing", "spb", "togglespbmac", "addspbmacpanel", "01:00:5e:00:00:02", { "VID": "100" }],
+    ] : []),
   ];
+  if (process.env.CONSOLE_SPB !== "1") {
+    console.log("       (SPB creation cases skipped: this image's routing daemon has no SPB)");
+  }
 
   const bad = [];
   for (const [view, tab, toggle, panel, name, fields, setup] of cases) {
@@ -851,7 +873,7 @@ await test("each live-state pane says which command produced it", async () => {
   const captions = await page.evaluate(`(async () => {
     const wait = () => new Promise((r) => setTimeout(r, 500));
     const seen = [];
-    for (const t of ["static", "bgp", "ospf", "ospf3", "isis", "rip", "ripng", "babel", "bfd", "table"]) {
+    for (const t of ["static", "bgp", "ospf", "ospf3", "isis", "spb", "rip", "ripng", "babel", "bfd", "table"]) {
       view = "routing"; tabs.routing = t; panel = null; await refresh(); await wait();
       const cap = document.querySelector("#view-routing > .tabpane:not(.hidden) .cmd");
       seen.push(cap ? cap.textContent : "(none)");

@@ -52,9 +52,19 @@ export const instrument = (page, { swallow = true, live = false } = {}) =>
   settingsPanel = (boxId, fields, current, path, label, form) => {
     note(path, fields); return sp(boxId, fields, current, path, label, form);
   };
+  // An object the console creates bare — a name and no setting — is the CLI's
+  // \`<keyword> <name>\` leaf: \`protocols spb interface eth2\`, \`… attachment
+  // eth3\`. The keyword before the name is then a field this console writes,
+  // and nothing in the object's own field table says so.
+  const bare = (o) => {
+    if (!o.allowBare || !o.path) return;
+    const w = String(o.path("<n>")).trim().split(/\\s+/);
+    const at = w.indexOf("<n>");
+    if (at > 1) note(w.slice(0, at - 1).join(" "), [[w[at - 1]]]);
+  };
   const ro = renderObjects;
   renderObjects = (o) => {
-    try { note(o.path ? o.path("<n>") : null, o.fields); } catch (e) {}
+    try { note(o.path ? o.path("<n>") : null, o.fields); bare(o); } catch (e) {}
     return ro(o);
   };
   const rap = typeof renderAddPanel === "function" ? renderAddPanel : null;
