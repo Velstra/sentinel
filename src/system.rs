@@ -897,6 +897,50 @@ fn lock_config_until(path: &Path, deadline: Option<std::time::Instant>) -> Resul
     Ok(ApplyLock { _file: Some(file) })
 }
 
+/// Install a compiled daemon table (`velstra.toml`, `wren.toml`) at `path`:
+/// written beside it and renamed over it, so the daemon never reads half a
+/// file, mode 0640 and, when root writes it, group `wheel` — the mode of the
+/// saved configuration it is compiled from. The tables carry the routing
+/// protocols' keys in clear, which the console and the API withhold from
+/// read-only accounts; a world-readable table would hand them to any local
+/// account. The temporary file is not followed if something put a link there:
+/// the directory is group-writable.
+pub(crate) fn write_compiled(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::io::AsRawFd;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    // A leftover file keeps its old mode; narrow it before any byte is written.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    if unsafe { libc::geteuid() } == 0
+        && let Some(gid) = wheel_gid()
+    {
+        anyhow::ensure!(
+            unsafe { libc::fchown(file.as_raw_fd(), 0, gid) } == 0,
+            "handing {} to wheel: {}",
+            tmp.display(),
+            std::io::Error::last_os_error()
+        );
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
+    file.write_all(bytes)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::mem::drop(file);
+    std::fs::rename(&tmp, path).with_context(|| format!("installing {}", path.display()))
+}
+
 /// The numeric gid of the `wheel` group, if this system has one. Used to set the
 /// saved config's group when writing it directly (as root), so it matches the
 /// `install -g wheel` the escalating path uses. Best-effort — a system without a
@@ -3089,6 +3133,33 @@ fn sudo_with(
 
 #[cfg(test)]
 mod tests {
+    /// A compiled table is never readable by other accounts, whatever the
+    /// umask and whatever a leftover temporary file's mode was, and a link
+    /// planted where the temporary file goes is not written through.
+    #[test]
+    fn a_compiled_table_is_written_0640_and_never_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sentinel-compiled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wren.toml");
+        let tmp = dir.join("wren.toml.tmp");
+        std::fs::write(&tmp, "old").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_compiled(&path, b"[spb]\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[spb]\n");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "{mode:o}");
+        assert!(!tmp.exists());
+
+        let target = dir.join("elsewhere");
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, &tmp).unwrap();
+        assert!(super::write_compiled(&path, b"new").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[spb]\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_fingerprint_is_upper_case_hex_pairs_joined_by_colons() {
         assert_eq!(super::colon_hex(&[0x0a, 0xff, 0x00]), "0A:FF:00");
