@@ -91,7 +91,12 @@ pkgs.testers.runNixOSTest {
     a = bridge { n = "1"; vlans = [ 10 20 30 ]; };
     core = bridge { n = "2"; vlans = [ 10 11 30 ]; };
     c = bridge { n = "3"; vlans = [ 11 21 30 ]; };
-    h1 = customer { lan = 20; addr = "192.0.2.1"; vaddr = "198.51.100.1"; };
+    # h1 is also the neighbour of a's eth2 once that leaves SPB.
+    h1 = { ... }: {
+      imports = [ (customer { lan = 20; addr = "192.0.2.1"; vaddr = "198.51.100.1"; }) ];
+      networking.interfaces.eth1.ipv6.addresses = [{ address = "2001:db8:20::1"; prefixLength = 64; }];
+      environment.systemPackages = [ pkgs.iputils ];
+    };
     # h2 is both c's customer (VLAN 300 and VLAN 7 of its port) and, untagged
     # and on VLAN 99, a station trying to reach c itself.
     h2 = { lib, ... }: {
@@ -341,5 +346,26 @@ pkgs.testers.runNixOSTest {
     a.wait_for_unit("velstra.service")
     a.succeed("grep -q 'isid = 30000' /run/sentinel/velstra.toml")
     h1.wait_until_succeeds("ping -c1 -W1 192.0.2.3", timeout=120)
+
+    # A port taken out of SPB is an ordinary port again at once, without a
+    # reboot: IPv6 back on, ARP answered, the isolation table without it.
+    configure(a, [
+        "delete protocols spb service 10000 attachment eth2",
+        "delete protocols spb service 30000",
+        "delete protocols spb bvid 100 attachment eth2",
+        "set interface eth2 zone lan",
+        "set interface eth2 address 192.0.2.10/24",
+        "set interface eth2 address6 2001:db8:20::10/64",
+    ])
+    a.wait_until_succeeds("test $(cat /proc/sys/net/ipv6/conf/eth2/disable_ipv6) = 0", timeout=30)
+    a.succeed("test $(cat /proc/sys/net/ipv4/conf/eth2/arp_ignore) != 8")
+    a.fail("nft list table arp sentinel_spb_isolation | grep -q eth2")
+    a.succeed("nft list table arp sentinel_spb_isolation | grep -q eth1")
+    h1.wait_until_succeeds(
+        "arping -c1 -w3 -I eth1 192.0.2.10 | grep -qi 'reply from'", timeout=90
+    )
+    h1.succeed("ping -c2 -W2 192.0.2.10")
+    h1.wait_until_succeeds("ping -6 -c1 -W2 2001:db8:20::10", timeout=60)
+    h1.succeed(f"ping -6 -c2 -W2 {link_local(mac(a, 'eth2'))}%eth1")
   '';
 }
