@@ -4,54 +4,108 @@
 # tests/e2e/spb.sh, but every table is rendered by Sentinel from `set` lines.
 #
 #   h1 ── eth2 [ a ] eth1 ── eth1 [ core ] eth2 ── eth1 [ c ] eth2 ── h2
-#            eth3 ──────────────── eth3 ───────────────── eth3   (management)
+#                     │
+#                     x (a station on the a–core backbone link)
+#   eth3 of every bridge, eth2 of x and h2: the management segment
 #
-# SPBM: the hosts' untagged frames join I-SID 10000 on B-VID 4051 (a
-# port-based attachment). SPBV: their VLAN 7 joins Base VID 100, each bridge
-# with its own SPVID (101, 102, 103). Each bridge's System ID comes from its
-# first SPB port's `hw-id`; the management link is the agent's firewall port,
-# and the SPB ports are zoneless with room for the 22-byte backbone header.
+# SPBM: h1's untagged frames join I-SID 10000 on B-VID 4051 (a port-based
+# attachment on a); h2's VLAN 300 joins it on c (a VLAN attachment). SPBV:
+# both hosts' VLAN 7 joins Base VID 100, each bridge with its own SPVID (101,
+# 102, 103). Each bridge's System ID comes from its SPB port's `hw-id`; the
+# management link is the agent's firewall port, and the SPB ports are zoneless
+# with room for the 22-byte backbone header.
 #
-# Proves the control plane (adjacencies, the far bridge in the FDB), then the
-# data plane: each host reaches the other in both services, core forwards without
-# a customer of its own, and the backbone carries 802.1ah frames with B-VID
-# 4051 and I-SID 10000, and SPBV frames with the ingress bridge's SPVID.
+# Proves the control plane (adjacencies, the far bridge in the FDB) and the
+# data plane (each host reaches the other in both services, core forwards
+# without a customer of its own, the backbone carries 802.1ah frames with
+# B-VID 4051 and I-SID 10000 and SPBV frames with the ingress bridge's SPVID).
+# Then that an SPB port is not a way into the bridge: from x on a backbone
+# port and from h2 on a customer port, untagged and on a VLAN no attachment
+# claims, nothing the bridge itself answers — its management addresses,
+# IPv4 and IPv6, its link-local address, ARP, its listening TCP ports — is
+# reachable. Finally that the routing daemon and the agent accept their
+# tables by their own checks, and that an attachment change restarts the
+# agent and forwarding resumes.
 #
 # Needs a wren and an agent that know SPB; the flake registers it only when
 # both pins do.
 #   nix build .#checks.x86_64-linux.spb -L
 { pkgs, self }:
 let
-  bridge = { mgmt, vlans }: { lib, ... }: {
+  packages = self.packages.x86_64-linux;
+  bridge = { n, vlans }: { lib, ... }: {
     imports = [ self.nixosModules.sentinel ./test-network-seed.nix ];
     virtualisation.memorySize = 2048;
     virtualisation.vlans = vlans;
     networking.firewall.enable = lib.mkForce false;
-    networking.interfaces.eth3.ipv4.addresses = [{ address = mgmt; prefixLength = 24; }];
+    # The SPB ports take no address: not the test driver's, not the seed's.
+    networking.interfaces.eth1.ipv4.addresses = lib.mkForce [ ];
+    networking.interfaces.eth1.ipv6.addresses = lib.mkForce [ ];
+    networking.interfaces.eth2.ipv4.addresses = lib.mkForce [ ];
+    networking.interfaces.eth2.ipv6.addresses = lib.mkForce [ ];
+    networking.interfaces.eth3.ipv4.addresses = [{ address = "203.0.113.${n}"; prefixLength = 24; }];
+    networking.interfaces.eth3.ipv6.addresses = [{ address = "2001:db8:30::${n}"; prefixLength = 64; }];
     services.velstra.interface = lib.mkForce "eth3";
-    environment.systemPackages = [ pkgs.tshark ];
+    environment.systemPackages = [ pkgs.tshark pkgs.nftables packages.wren packages.velstra ];
   };
-  host = { lan, addr, vaddr }: { ... }: {
+  # A station with one leg on an SPB port (eth1) and one on the management
+  # segment (eth2): it sends through the SPB port and would hear any answer
+  # the bridge sends the usual way, over the management side.
+  station = { lan, n }: { ... }: {
+    virtualisation.vlans = [ lan 30 ];
+    environment.systemPackages = [ pkgs.netcat-openbsd pkgs.iputils ];
+    boot.kernel.sysctl = {
+      "net.ipv4.conf.all.rp_filter" = 0;
+      "net.ipv4.conf.default.rp_filter" = 0;
+    };
+    networking = {
+      useDHCP = false;
+      firewall.enable = false;
+      interfaces.eth2.ipv4.addresses = [{ address = "203.0.113.${n}"; prefixLength = 24; }];
+      interfaces.eth2.ipv6.addresses = [{ address = "2001:db8:30::${n}"; prefixLength = 64; }];
+      vlans.vlan99 = { id = 99; interface = "eth1"; };
+    };
+  };
+  # SPBM on the untagged port, or on VLAN `spbmVlan` of it; SPBV on VLAN 7.
+  customer = { lan, addr, vaddr, spbmVlan ? null }: { lib, ... }: {
     virtualisation.vlans = [ lan ];
     networking = {
       useDHCP = false;
       firewall.enable = false;
-      interfaces.eth1.ipv4.addresses = [{ address = addr; prefixLength = 24; }];
-      vlans.vlan7 = { id = 7; interface = "eth1"; };
-      interfaces.vlan7.ipv4.addresses = [{ address = vaddr; prefixLength = 24; }];
+      vlans = {
+        vlan7 = { id = 7; interface = "eth1"; };
+      } // lib.optionalAttrs (spbmVlan != null) {
+        vlan300 = { id = spbmVlan; interface = "eth1"; };
+      };
+      interfaces = {
+        vlan7.ipv4.addresses = [{ address = vaddr; prefixLength = 24; }];
+        ${if spbmVlan == null then "eth1" else "vlan300"}.ipv4.addresses =
+          [{ address = addr; prefixLength = 24; }];
+      };
     };
   };
 in
 pkgs.testers.runNixOSTest {
   name = "sentinel-spb";
   nodes = {
-    a = bridge { mgmt = "203.0.113.1"; vlans = [ 10 20 30 ]; };
-    core = bridge { mgmt = "203.0.113.2"; vlans = [ 10 11 30 ]; };
-    c = bridge { mgmt = "203.0.113.3"; vlans = [ 11 21 30 ]; };
-    h1 = host { lan = 20; addr = "192.0.2.1"; vaddr = "198.51.100.1"; };
-    h2 = host { lan = 21; addr = "192.0.2.3"; vaddr = "198.51.100.3"; };
+    a = bridge { n = "1"; vlans = [ 10 20 30 ]; };
+    core = bridge { n = "2"; vlans = [ 10 11 30 ]; };
+    c = bridge { n = "3"; vlans = [ 11 21 30 ]; };
+    h1 = customer { lan = 20; addr = "192.0.2.1"; vaddr = "198.51.100.1"; };
+    # h2 is both c's customer (VLAN 300 and VLAN 7 of its port) and, untagged
+    # and on VLAN 99, a station trying to reach c itself.
+    h2 = { lib, ... }: {
+      imports = [
+        (customer { lan = 21; addr = "192.0.2.3"; vaddr = "198.51.100.3"; spbmVlan = 300; })
+        (station { lan = 21; n = "53"; })
+      ];
+      virtualisation.vlans = lib.mkForce [ 21 30 ];
+    };
+    x = station { lan = 10; n = "60"; };
   };
   testScript = ''
+    import re
+
     start_all()
     bridges = (a, core, c)
     for m in bridges:
@@ -68,8 +122,8 @@ pkgs.testers.runNixOSTest {
     def mac(m, ifname):
         return m.succeed(f"cat /sys/class/net/{ifname}/address").strip()
 
-    def bridge_lines(m, spvid, customer):
-        # Ports first, so the System ID is the first backbone port's NIC.
+    def bridge_lines(m, spvid, customer_vid):
+        customer = customer_vid is not None
         backbone = ["eth1"] if customer else ["eth1", "eth2"]
         lines = [
             "set firewall global default-action accept",
@@ -89,16 +143,17 @@ pkgs.testers.runNixOSTest {
             f"set protocols spb bvid 100 spvid {spvid}",
         ]
         if customer:
+            whole = "" if customer_vid == 0 else f" vid {customer_vid}"
             lines += [
                 "set protocols spb service 10000 bvid 4051",
-                "set protocols spb service 10000 attachment eth2",
+                f"set protocols spb service 10000 attachment eth2{whole}",
                 "set protocols spb bvid 100 attachment eth2 vid 7",
             ]
         return lines
 
-    configure(a, bridge_lines(a, 101, customer=True))
-    configure(core, bridge_lines(core, 102, customer=False))
-    configure(c, bridge_lines(c, 103, customer=True))
+    configure(a, bridge_lines(a, 101, 0))
+    configure(core, bridge_lines(core, 102, None))
+    configure(c, bridge_lines(c, 103, 300))
 
     # Both halves got their table, from the same section.
     for m in bridges:
@@ -147,5 +202,144 @@ pkgs.testers.runNixOSTest {
     stop_capture()
     got = fields("spbv", "icmp", "ieee8021ad.id")
     assert got == ["101", "103"], f"SPBV frames carry {got}"
+
+    # An SPB port is no way into the bridge. x sits on a's backbone port and
+    # h2 on c's customer port, whose untagged frames no attachment claims.
+    # Each sends through that port, untagged and on VLAN 99 (a host route and
+    # a fixed neighbour entry with the bridge's port MAC, so ARP is not needed
+    # to get there), and has a leg on the management segment, where a reply
+    # sent the usual way would arrive. Nothing may answer.
+    def link_local(m):
+        octets = [int(b, 16) for b in m.split(":")]
+        octets[0] ^= 2
+        eui = octets[:3] + [0xFF, 0xFE] + octets[3:]
+        groups = [f"{eui[i] << 8 | eui[i + 1]:x}" for i in range(0, 8, 2)]
+        return "fe80::" + ":".join(groups)
+
+    def listening(m):
+        ports = set()
+        for line in m.succeed("ss -Htln").splitlines():
+            local = line.split()[3]
+            host, port = local.rsplit(":", 1)
+            if host in ("0.0.0.0", "*", "[::]"):
+                ports.add(int(port))
+        return sorted(ports)
+
+    addresses = {
+        "a": ("203.0.113.1", "2001:db8:30::1"),
+        "core": ("203.0.113.2", "2001:db8:30::2"),
+        "c": ("203.0.113.3", "2001:db8:30::3"),
+    }
+
+    def probe(attacker, me, dev, target, port_mac):
+        exposed = []
+        n = target.name
+        ports = listening(target)
+        assert ports, f"{n} listens on no wildcard TCP port; the TCP probe would prove nothing"
+        v4, v6 = addresses[n]
+        ll = link_local(port_mac)
+        attacker.succeed(
+            f"ip route replace {v4}/32 dev {dev} src 203.0.113.{me}; "
+            f"ip neigh replace {v4} lladdr {port_mac} dev {dev} nud permanent; "
+            f"ip -6 route replace {v6}/128 dev {dev} src 2001:db8:30::{me}; "
+            f"ip -6 neigh replace {v6} lladdr {port_mac} dev {dev} nud permanent"
+        )
+        attempts = [
+            (f"{n} {v4} ping via {dev}", f"ping -c2 -W2 {v4}"),
+            (f"{n} {v6} ping via {dev}", f"ping -6 -c2 -W2 {v6}"),
+            (f"{n} {ll}%{dev} ping", f"ping -6 -c2 -W2 {ll}%{dev}"),
+            (
+                f"{n} ARP for {v4} via {dev}",
+                f"arping -c2 -w3 -I {dev} -s 203.0.113.{me} {v4} | grep -qi 'reply from'",
+            ),
+        ]
+        for port in ports:
+            attempts += [
+                (f"{n} {v4}:{port} via {dev}", f"nc -z -w3 {v4} {port}"),
+                (f"{n} [{v6}]:{port} via {dev}", f"nc -6 -z -w3 {v6} {port}"),
+                (f"{n} [{ll}%{dev}]:{port}", f"nc -6 -z -w3 {ll}%{dev} {port}"),
+            ]
+        for label, command in attempts:
+            status, _ = attacker.execute(command)
+            if status == 0:
+                exposed.append(label)
+        attacker.succeed(
+            f"ip route del {v4}/32 dev {dev}; ip neigh del {v4} dev {dev}; "
+            f"ip -6 route del {v6}/128 dev {dev}; ip -6 neigh del {v6} dev {dev}"
+        )
+        return exposed
+
+    exposed = []
+    for attacker, me, target, port in ((x, "60", a, "eth1"), (h2, "53", c, "eth2")):
+        attacker.wait_for_unit("network.target")
+        attacker.succeed("ip link set eth1 up && ip link set vlan99 up")
+        for dev in ("eth1", "vlan99"):
+            exposed += probe(attacker, me, dev, target, mac(target, port))
+    # The probes are only worth anything if the same commands reach the
+    # bridge the ordinary way, over the management segment.
+    x.succeed(f"ping -c1 -W2 203.0.113.1 && nc -z -w3 203.0.113.1 {listening(a)[0]}")
+    h2.succeed(f"ping -6 -c1 -W2 2001:db8:30::3 && nc -6 -z -w3 2001:db8:30::3 {listening(c)[0]}")
+    assert not exposed, "reachable through an SPB port: " + "; ".join(exposed)
+
+    # SPB still forwards, and core still holds both adjacencies.
+    h1.succeed("ping -c2 -W2 192.0.2.3")
+    core.succeed("sentinel show spb adjacency | grep -ci up | grep -qx 2")
+
+    # What makes them so: no address and no IPv6 on SPB ports, no ARP answers,
+    # promiscuous receive, and the host's input path closed to them.
+    for m in bridges:
+        for p in ("eth1", "eth2"):
+            unit = m.succeed(f"cat /run/systemd/network/10-sentinel-{p}.network")
+            for line in ("Promiscuous=yes", "LinkLocalAddressing=no", "IPv6AcceptRA=no", "DHCP=no"):
+                assert line in unit, f"{m.name} {p}: no {line} in\n{unit}"
+            assert "Address=" not in unit, f"{m.name} {p}: an address in\n{unit}"
+            m.succeed(f"ip -d link show {p} | grep -q 'promiscuity [1-9]'")
+            m.succeed(f"test $(cat /proc/sys/net/ipv6/conf/{p}/disable_ipv6) = 1")
+            m.succeed(f"test $(cat /proc/sys/net/ipv4/conf/{p}/arp_ignore) = 8")
+            m.fail(f"ip -4 addr show dev {p} | grep -q inet")
+        m.succeed("nft list table inet sentinel_spb_isolation | grep -q 'iifname { \"eth1\", \"eth2\" }'")
+        m.succeed("nft list table arp sentinel_spb_isolation | grep -q 'iifname { \"eth1\", \"eth2\" }'")
+    # The probes' ARP requests met the table on the two bridges they went to.
+    for m in (a, c):
+        m.succeed("nft list chain arp sentinel_spb_isolation input | grep -Eq 'counter packets [1-9]'")
+
+    # The routing daemon and the agent accept their tables by their own checks.
+    for m in bridges:
+        m.succeed("wren -c /run/sentinel/wren.toml check")
+        m.succeed("velstra validate /run/sentinel/velstra.toml")
+        # The rendered tables carry the SPB key: root and wheel only.
+        mode = m.succeed("stat -c '%a %U %G' /run/sentinel/wren.toml").strip()
+        assert mode == "640 root wheel", mode
+        # The API and the boot-time render run bin/sentinel, the wrapper,
+        # which sets what the pinned wren and agent support. (The binary
+        # behind it has the same lists compiled in; the optimiser folds them
+        # into the checks, so there is no string to look for here.)
+        api = m.succeed("systemctl show -p ExecStart --value sentinel-api")
+        unit = m.succeed("systemctl show -p ExecStart --value sentinel-boot")
+        start = re.search(r"path=(\S+)", unit)
+        assert start, unit
+        script = m.succeed(f"cat {start.group(1)}")
+        for text, verb in ((api, "api"), (script, "apply-boot")):
+            binary = re.search(rf"(/nix/store/\S+/bin/sentinel) {verb}", text)
+            assert binary, text
+            assert ".sentinel-wrapped" not in text, text
+            wrapper = binary.group(1)
+            m.succeed(f"grep -aq 'SENTINEL_WREN_FEATURES' {wrapper}")
+            m.succeed(f"grep -aq 'SENTINEL_VELSTRA_FEATURES' {wrapper}")
+            m.succeed(f"grep -aq 'routing spb' {wrapper} && grep -aq 'firewall spb' {wrapper}")
+
+    # An attachment change is one the agent takes only at start: the commit
+    # restarts it, and forwarding resumes.
+    before = a.succeed("systemctl show -p InvocationID --value velstra").strip()
+    configure(a, [
+        "set protocols spb service 30000 bvid 4051",
+        "set protocols spb service 30000 attachment eth2 vid 55",
+    ])
+    a.wait_until_succeeds(
+        f"test \"$(systemctl show -p InvocationID --value velstra)\" != {before}", timeout=60
+    )
+    a.wait_for_unit("velstra.service")
+    a.succeed("grep -q 'isid = 30000' /run/sentinel/velstra.toml")
+    h1.wait_until_succeeds("ping -c1 -W1 192.0.2.3", timeout=120)
   '';
 }

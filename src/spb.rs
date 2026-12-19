@@ -6,16 +6,17 @@
 //! that keeps running the old configuration, or one that does not start at
 //! boot. So every rule the daemon applies is applied here first, with the CLI
 //! path in the message instead of the daemon's TOML key. The rules mirror
-//! `wren-config`'s `Spb::resolve` and `Config::spb_settings` one for one; a
-//! test feeds the rendered table to the daemon's own parser to keep them
-//! honest.
+//! `wren-config`'s `Spb::resolve` and `Config::spb_settings` one for one. This
+//! crate cannot link the daemon's parser, so the unit tests pin the rendered
+//! text, and the `spb` VM check runs `wren check` (and the agent's `velstra
+//! validate`) on the tables every bridge was given.
 //!
 //! One rule is the appliance's own: the System ID. The daemon requires it; the
-//! appliance derives it, when it is not set, from the first SPB port — its
-//! `mac` if one is configured, else its `hw-id`, the NIC's own address. Both
-//! are part of the configuration, so the derived value is the same at commit,
-//! at boot and in every rendering, and it does not move when the kernel names
-//! the NICs in a different order.
+//! appliance derives it, when it is not set, from the SPB port whose name
+//! sorts first — its `mac` if one is configured, else its `hw-id`, the NIC's
+//! own address. Both are part of the configuration, so the derived value is
+//! the same at commit, at boot and in every rendering, and it does not move
+//! when the kernel names the NICs in a different order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
