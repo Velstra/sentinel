@@ -434,18 +434,24 @@ await test("what a create panel stages is a command the appliance parses", async
     // attachment needs a link of its own, declared and without a zone.
     ...(process.env.CONSOLE_SPB === "1" ? [
       ["routing", "spb", "togglespbif", "addspbifpanel", "eth4", { "Metric": "30" },
-        `stage("Interface eth4", ["set interface eth4 hw-id 52:54:00:00:01:04"]);
+        `stage("Interface eth4", ["set interface eth4 hw-id 52:54:00:00:01:04",
+                                  "set interface eth4 mtu 1522"]);
          await refresh();`],
       ["routing", "spb", "togglespbvid", "addspbvidpanel", "4052", { "Mode": "spbm", "ECT algorithm": "2" }],
       ["routing", "spb", "togglespbsvc", "addspbsvcpanel", "10001", { "B-VID": "4051" }],
+      ["routing", "spb", "togglespbmac", "addspbmacpanel", "01:00:5e:00:00:02", { "VID": "100" }],
+    ] : []),
+    // An attachment needs an agent that forwards SPB as well.
+    ...(process.env.CONSOLE_SPB_ATTACH === "1" ? [
       ["routing", "spb", "togglespbatt", "addspbattpanel", "eth5", { "Customer VID": "200" },
         `stage("Interface eth5", ["set interface eth5 hw-id 52:54:00:00:01:05"]);
          await refresh();`],
-      ["routing", "spb", "togglespbmac", "addspbmacpanel", "01:00:5e:00:00:02", { "VID": "100" }],
     ] : []),
   ];
   if (process.env.CONSOLE_SPB !== "1") {
     console.log("       (SPB creation cases skipped: this image's routing daemon has no SPB)");
+  } else if (process.env.CONSOLE_SPB_ATTACH !== "1") {
+    console.log("       (SPB attachment case skipped: this image's agent has no SPB)");
   }
 
   const bad = [];

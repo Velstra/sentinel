@@ -99,6 +99,13 @@ const BASE: &[&str] = &[
 /// eth0's zone moved to a spare port, so eth0 can be an SPB port.
 const SPB_ETH0: &[&str] = &["set interface eth4 zone lan", "delete interface eth0 zone"];
 
+/// The same, for eth0 as a backbone port, with room for the backbone header.
+const SPB_ETH0_NNI: &[&str] = &[
+    "set interface eth4 zone lan",
+    "delete interface eth0 zone",
+    "set interface eth0 mtu 1522",
+];
+
 const CONTEXT: &[(&str, &[&str])] = &[
     (
         "fleet",
@@ -299,6 +306,7 @@ const CONTEXT: &[(&str, &[&str])] = &[
         "protocols spb",
         &[
             "set interface eth2 description backbone",
+            "set interface eth2 mtu 1522",
             "set interface eth3 description customer",
             "set protocols spb system-id 0200.5e00.0001",
             "set protocols spb interface eth2",
@@ -319,7 +327,7 @@ const CONTEXT: &[(&str, &[&str])] = &[
     ),
     // The walk's NIC is eth0, a firewall port; an SPB port carries bridged
     // frames only, so these leaves hand its zone to another port first.
-    ("protocols spb interface eth0", SPB_ETH0),
+    ("protocols spb interface eth0", SPB_ETH0_NNI),
     ("protocols spb service 10000 attachment eth0", SPB_ETH0),
     ("protocols spb bvid 100 attachment eth0", SPB_ETH0),
     (

@@ -18,10 +18,13 @@
   `sentinel show spb [adjacency|database|fdb|path]` and the console's
   Routing → SPB page show the bridge. Commit refuses everything the routing
   daemon and the agent would refuse, under the CLI's names, plus an SPB port
-  that is an IS-IS interface, undeclared or in a zone, and SPB on an HA pair
+  that is an IS-IS interface, undeclared or in a zone, a backbone port whose
+  MTU has no room for the backbone header (22 bytes for SPBM, 4 for SPBV),
+  and SPB on an HA pair
   or with config-sync peers (members would share one System ID). An image
   whose routing daemon predates SPB refuses `protocols spb`; one whose agent
-  predates it runs the control plane only and refuses attachments.
+  predates it runs the control plane only and refuses attachments. The wren
+  pin moves to 547c96f, which carries SPB.
 
 - **Register with a fabric controller as a fabric host** (`[fabric]`,
   Velstra/sentinel#2). A fabric controller programs an EVPN-learned MAC only

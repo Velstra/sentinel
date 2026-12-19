@@ -3,8 +3,8 @@ use crate::config::Appliance;
 
 /// Two NNI ports, the first pinned to its NIC by `hw-id`.
 const BASE: &str = "[system]\nhostname = \"bridge\"\n\
-    [[interface]]\nname = \"eth1\"\nhw-id = \"52:54:00:00:01:01\"\n\
-    [[interface]]\nname = \"eth2\"\n";
+    [[interface]]\nname = \"eth1\"\nhw-id = \"52:54:00:00:01:01\"\nmtu = 1522\n\
+    [[interface]]\nname = \"eth2\"\nmtu = 1522\n";
 
 /// A section the daemon accepts: two ports, an SPBM B-VID with one service,
 /// an SPBV Base VID with one group address.

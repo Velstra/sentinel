@@ -47,6 +47,16 @@ const MAX_LOCAL: usize = 8;
 /// The highest VID a customer VLAN can carry.
 const MAX_VID: u16 = 4094;
 
+/// What an SPBM backbone frame adds to the customer frame: the B-MAC pair,
+/// the B-TAG and the I-TAG (IEEE 802.1ah).
+const SPBM_OVERHEAD: u32 = 22;
+
+/// What an SPBV backbone frame adds: the SPVID tag.
+const SPBV_OVERHEAD: u32 = 4;
+
+/// The MTU a port has when the configuration names none.
+const DEFAULT_MTU: u32 = 1500;
+
 /// The agent's `[spb]` table.
 #[derive(Debug, Serialize)]
 pub(crate) struct SpbOut {
@@ -137,6 +147,9 @@ pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
         }
     }
     check_ports_unzoned(a, taken.keys().map(|(name, _)| *name))?;
+    if dataplane_supported() {
+        check_backbone_mtu(a, spb)?;
+    }
     for s in &spb.services {
         if s.attachments.len() > MAX_LOCAL {
             bail!(
@@ -160,6 +173,42 @@ pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
             bail!(
                 "protocols spb bvid {}: at most {MAX_LOCAL} attachments on one bridge",
                 b.vid
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A backbone port carries the customer frame plus the backbone header, so
+/// its MTU must exceed the largest customer port's (1500 unless one says
+/// otherwise; a transit bridge sees no customer port and assumes 1500) by the
+/// header. Without it the data plane drops every full-size frame.
+fn check_backbone_mtu(a: &Appliance, spb: &Spb) -> Result<()> {
+    let mode = |m: &str| spb.bvids.iter().any(|b| b.mode.as_deref() == Some(m));
+    let overhead = match (mode("spbm"), mode("spbv")) {
+        (true, _) => SPBM_OVERHEAD,
+        (false, true) => SPBV_OVERHEAD,
+        (false, false) => return Ok(()),
+    };
+    let mtu_of = |name: &str| {
+        a.interfaces
+            .iter()
+            .find(|i| i.name == name)
+            .and_then(|i| i.mtu)
+            .map_or(DEFAULT_MTU, u32::from)
+    };
+    let customer = attachments(spb)
+        .map(|(_, att)| mtu_of(&att.interface))
+        .fold(DEFAULT_MTU, u32::max);
+    let need = customer + overhead;
+    for port in &spb.interfaces {
+        let have = mtu_of(&port.name);
+        if have < need {
+            bail!(
+                "protocols spb interface {name}: MTU {have} leaves no room for the {overhead}-byte \
+                 backbone header around {customer}-byte customer frames — `set interface {name} \
+                 mtu {need}`",
+                name = port.name
             );
         }
     }

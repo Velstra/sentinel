@@ -13,7 +13,8 @@ fn typed_lines_render_the_daemon_table() {
     for line in [
         "set system hostname bridge",
         "set interface eth1 hw-id 52:54:00:00:01:01",
-        "set interface eth2",
+        "set interface eth1 mtu 1522",
+        "set interface eth2 mtu 1522",
         "set protocols spb interface eth1",
         "set protocols spb interface eth2 metric 20",
         "set protocols spb bridge-priority 0x1000",
@@ -144,7 +145,7 @@ fn a_bridge_with_bare_ports_survives_its_own_commands() {
     for line in [
         "set system hostname bridge",
         "set interface eth0 zone lan",
-        "set interface eth2",
+        "set interface eth2 mtu 1522",
         "set interface eth3",
         "set protocols spb system-id 0200.5e00.0001",
         "set protocols spb interface eth2",

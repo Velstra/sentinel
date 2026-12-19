@@ -3,8 +3,8 @@ use super::*;
 /// Two NNI ports, two customer ports and a zoned management port.
 const BASE: &str = "[system]\nhostname = \"bridge\"\n\
     [[interface]]\nname = \"eth0\"\nzone = \"mgmt\"\naddress = \"192.0.2.1/24\"\n\
-    [[interface]]\nname = \"eth1\"\nhw-id = \"52:54:00:00:01:01\"\n\
-    [[interface]]\nname = \"eth2\"\n\
+    [[interface]]\nname = \"eth1\"\nhw-id = \"52:54:00:00:01:01\"\nmtu = 1522\n\
+    [[interface]]\nname = \"eth2\"\nmtu = 1522\n\
     [[interface]]\nname = \"eth3\"\n\
     [[interface]]\nname = \"eth4\"\n";
 
@@ -162,4 +162,34 @@ fn the_feature_list_decides_whether_the_data_plane_forwards_spb() {
     assert!(supported(Some("evpn spb")));
     assert!(!supported(Some("")));
     assert!(!supported(Some("spbx")));
+}
+
+#[test]
+fn a_backbone_port_has_room_for_the_backbone_header() {
+    // SPBM: 22 bytes around a 1500-byte customer frame.
+    let mut a = parsed(SPB);
+    a.interfaces[1].mtu = Some(1521);
+    let e = format!("{:#}", crate::spb::validate(&a).unwrap_err());
+    assert!(
+        e.contains("eth1: MTU 1521") && e.contains("22-byte") && e.contains("mtu 1522"),
+        "{e}"
+    );
+    // A jumbo customer port raises what the backbone needs.
+    let mut a = parsed(SPB);
+    a.interfaces[3].mtu = Some(9000);
+    let e = format!("{:#}", crate::spb::validate(&a).unwrap_err());
+    assert!(
+        e.contains("9000-byte customer frames") && e.contains("mtu 9022"),
+        "{e}"
+    );
+    // SPBV alone adds only its 4-byte SPVID tag.
+    let spbv = "[protocols.spb]\n\
+        [[protocols.spb.interface]]\nname = \"eth1\"\n\
+        [[protocols.spb.bvid]]\nvid = 100\nmode = \"spbv\"\nspvid = 101\n";
+    let mut a = parsed(spbv);
+    a.interfaces[1].mtu = Some(1504);
+    crate::spb::validate(&a).unwrap();
+    a.interfaces[1].mtu = Some(1503);
+    let e = format!("{:#}", crate::spb::validate(&a).unwrap_err());
+    assert!(e.contains("4-byte") && e.contains("mtu 1504"), "{e}");
 }

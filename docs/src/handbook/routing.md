@@ -226,7 +226,8 @@ Experimental. The routing daemon runs SPB as its own IS-IS instance on the bridg
 
 ```text
 set interface eth1 hw-id 52:54:00:00:01:01
-set interface eth2
+set interface eth1 mtu 1522
+set interface eth2 mtu 1522
 set protocols spb interface eth1
 set protocols spb interface eth2 metric 20
 
@@ -271,6 +272,7 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 - an SPB port that is also an IS-IS interface;
 - an SPB port that is not a declared interface, or that has a zone;
 - an attachment on a backbone port, two attachments for one port and VLAN, or more than eight attachments on one service or Base VID;
+- where the data plane forwards SPB, a backbone port whose MTU has no room for the backbone header: 22 bytes for SPBM, 4 for SPBV only, on top of the largest customer port's MTU (1500 unless set);
 - no System ID, and nothing to derive one from;
 - a service on an SPBV Base VID, or an SPBV address on an SPBM B-VID;
 - SPB on an HA pair or with config-sync peers;
@@ -284,6 +286,7 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 | An undeclared port | The System ID is derived from the port's configured address, and a port nobody declared has none. |
 | A zoned port | A zone makes it a firewall port, and the data plane hands an SPB port to its bridging classifier alone. |
 | A shared port and VLAN, or too many attachments | A frame enters one service; the data plane holds eight local ports per service. |
+| A backbone MTU without room for the header | Every full-size customer frame would be dropped on the backbone link. |
 | No System ID | The daemon needs one; a bridge without an identity cannot take part in a region. |
 | A service or address on the wrong kind of VID | An I-SID travels inside 802.1ah frames on a B-VID; an SPBV address belongs to a Base VID's SPVID trees. |
 | An HA pair or config-sync peers | The other members would receive this bridge's System ID, and an SPB region cannot hold two bridges with one identity. |

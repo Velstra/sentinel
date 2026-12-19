@@ -14452,6 +14452,7 @@ address6 = "2001:db8:1::1/64"
 [[interface]]
 name = "eth2"
 hw-id = "52:54:00:00:02:01"
+mtu = 1522
 [protocols]
 router-id = "10.0.0.1"
 
