@@ -246,6 +246,11 @@
         # The peer-observation integration test exercises real pinned HTTPS.
         SENTINEL_CURL_BIN = "${pkgs.curl.bin}/bin/curl";
         SENTINEL_TEST_PYTHON_BIN = "${pkgs.python3}/bin/python3";
+        # What the pinned wren and agent support, compiled in, so a sentinel
+        # run without its wrapper still refuses what the image cannot run. The
+        # wrapper sets the same lists; these win (src/spb.rs `features`).
+        SENTINEL_BUILD_WREN_FEATURES = wrenFeatures;
+        SENTINEL_BUILD_VELSTRA_FEATURES = velstraFeatures;
         # Test the actual wrapper variable names without bringing Nix/VM
         # sources into the Rust source filter or depending on tool store paths.
         SENTINEL_TEST_TOOL_PINS = lib.concatStringsSep " " (

@@ -382,3 +382,15 @@ fn an_image_whose_routing_daemon_predates_spb_refuses_it() {
     );
     assert!(refuse_unsupported(Some("routing spbx")).is_err());
 }
+
+#[test]
+fn a_compiled_in_feature_list_wins_and_none_means_unknown() {
+    let unset = "SENTINEL_TEST_FEATURES_NEVER_SET";
+    assert!(std::env::var(unset).is_err());
+    assert_eq!(features(Some("routing"), unset).as_deref(), Some("routing"));
+    assert_eq!(features(None, unset), None);
+    // The wrapper's variable is read when nothing was compiled in: PATH is
+    // set in every test environment.
+    assert_eq!(features(None, "PATH"), std::env::var("PATH").ok());
+    assert_eq!(features(Some("routing"), "PATH").as_deref(), Some("routing"));
+}

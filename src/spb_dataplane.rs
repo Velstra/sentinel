@@ -108,7 +108,13 @@ fn supported(features: Option<&str>) -> bool {
 }
 
 fn dataplane_supported() -> bool {
-    supported(std::env::var(DATAPLANE_FEATURES).ok().as_deref())
+    supported(
+        crate::spb::features(
+            option_env!("SENTINEL_BUILD_VELSTRA_FEATURES"),
+            DATAPLANE_FEATURES,
+        )
+        .as_deref(),
+    )
 }
 
 /// Every attachment of the section, with what it attaches to.

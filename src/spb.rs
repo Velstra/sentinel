@@ -140,7 +140,9 @@ pub(crate) fn validate(a: &Appliance) -> Result<()> {
     let Some(spb) = &a.protocols.spb else {
         return Ok(());
     };
-    refuse_unsupported(std::env::var(DAEMON_FEATURES).ok().as_deref())?;
+    refuse_unsupported(
+        features(option_env!("SENTINEL_BUILD_WREN_FEATURES"), DAEMON_FEATURES).as_deref(),
+    )?;
     refuse_shared_identity(a)?;
     let system_id = check_system_id(a, spb)?;
     check_globals(spb)?;
@@ -169,6 +171,22 @@ pub(crate) fn validate(a: &Appliance) -> Result<()> {
 /// space-separated words (`routing spb`). The appliance image sets it from the
 /// pinned daemon's source; off the appliance it is unset.
 const DAEMON_FEATURES: &str = "SENTINEL_WREN_FEATURES";
+
+/// A feature list: the one compiled in, else the wrapper's, else none.
+///
+/// The image's build compiles the pinned daemon's and agent's lists into the
+/// binary (`SENTINEL_BUILD_*_FEATURES`), so a sentinel started without its
+/// wrapper — by hand, from the unwrapped store path — still refuses what the
+/// image cannot run. The wrapper sets the same lists at run time, for a build
+/// that did not compile them in. With neither (a developer build, the unit
+/// tests, the console harness) nothing is known and nothing is refused: that
+/// is the build that runs against a stand-in daemon and agent, and refusing
+/// there would refuse the very sections it exists to exercise.
+pub(crate) fn features(compiled: Option<&'static str>, wrapper: &str) -> Option<String> {
+    compiled
+        .map(str::to_owned)
+        .or_else(|| std::env::var(wrapper).ok())
+}
 
 /// Refuse SPB when the routing daemon this image ships does not know `[spb]`.
 ///
