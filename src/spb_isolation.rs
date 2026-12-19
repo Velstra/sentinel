@@ -36,6 +36,7 @@ use std::path::Path;
 use anyhow::{Result, bail, ensure};
 
 use crate::config::{Appliance, Spb};
+use crate::net::ApplyMode;
 use crate::system;
 
 /// The nftables table, in both families it is created in (`inet`, `arp`).
@@ -44,6 +45,14 @@ const TABLE: &str = "sentinel_spb_isolation";
 /// The ruleset as last applied. Its presence is what says the table may exist
 /// and has to be removed when SPB goes.
 const RULES: &str = "/run/sentinel/spb-isolation.nft";
+
+/// The SPB ports [`SYSCTLS`] were applied to, one per line, so a port that
+/// leaves SPB gets a fresh link's values back.
+const ISOLATED: &str = "/run/sentinel/spb-isolated-ports";
+
+/// Present while the table could not be installed at boot, holding why. The
+/// SPB ports are then kept down; `show spb` says so.
+pub(crate) const FAILED: &str = "/run/sentinel/spb-isolation.failed";
 
 /// Ahead of anything else on the hooks: nothing should see these packets.
 const PRIORITY: i32 = -300;
@@ -204,18 +213,68 @@ fn check_names(ports: &BTreeSet<String>) -> Result<()> {
     Ok(())
 }
 
+/// What [`apply`] left the SPB ports as.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Isolation {
+    /// Closed to the host (or there are none).
+    Closed,
+    /// The table could not be installed at boot: the ports are to be kept
+    /// down, and the reason is recorded in [`FAILED`].
+    HeldDown(String),
+}
+
 /// Put the table in place for the configured SPB ports, or take it away when
-/// there are none. Runs before the links are configured, so a new SPB port is
-/// closed before it comes up; a failure fails the apply rather than leaving
-/// a port open.
-pub(crate) fn apply(a: &Appliance) -> Result<()> {
+/// there are none, and give a port that left SPB its kernel parameters back.
+/// Runs before the links are configured, so a new SPB port is closed before
+/// it comes up.
+///
+/// A failure to install the table fails a commit: nothing is changed and the
+/// operator is told. At boot it must not take the management network down
+/// with it, so the boot goes on with the SPB ports held down instead — closed
+/// to everything, not open — and says so on the console, in the journal and
+/// in `show spb` until a later apply succeeds.
+pub(crate) fn apply(a: &Appliance, mode: ApplyMode) -> Result<Isolation> {
     let ports = ports(a);
+    restore_left(&ports);
+    match install(&ports) {
+        Ok(()) => {
+            if system::owned_file_exists(Path::new(FAILED))? {
+                system::remove_file(Path::new(FAILED))?;
+            }
+            Ok(Isolation::Closed)
+        }
+        Err(error) => {
+            let outcome = on_failure(mode, error)?;
+            if let Isolation::HeldDown(why) = &outcome {
+                eprintln!("error: {why}");
+                if let Err(e) = system::install_config_file(Path::new(FAILED), &format!("{why}\n"))
+                {
+                    eprintln!("warning: recording the SPB isolation failure: {e:#}");
+                }
+            }
+            Ok(outcome)
+        }
+    }
+}
+
+/// A commit refuses; a boot holds the SPB ports down and carries on.
+fn on_failure(mode: ApplyMode, error: anyhow::Error) -> Result<Isolation> {
+    match mode {
+        ApplyMode::Live => Err(error),
+        ApplyMode::Boot => Ok(Isolation::HeldDown(format!(
+            "protocols spb: the SPB ports are held down — closing them to the host failed: \
+             {error:#}. Commit again to retry."
+        ))),
+    }
+}
+
+fn install(ports: &BTreeSet<String>) -> Result<()> {
     let installed = Path::new(RULES).exists();
     if ports.is_empty() && !installed {
         return Ok(());
     }
-    check_names(&ports)?;
-    let rules = render(&ports);
+    check_names(ports)?;
+    let rules = render(ports);
     system::install_config_file(Path::new(RULES), &rules)?;
     let output = system::escalated_output("nft", &["--file", RULES])?;
     ensure!(
@@ -227,6 +286,69 @@ pub(crate) fn apply(a: &Appliance) -> Result<()> {
         system::remove_file(Path::new(RULES))?;
     }
     Ok(())
+}
+
+/// The SPB ports' kernel parameters outlive the configuration: a port taken
+/// out of SPB would keep IPv6 off and answer no ARP until a reboot. Each such
+/// port gets the values a link that just appeared would have (the `default`
+/// ones); `apply_sysctl` then sets what its own interface blocks say. Best
+/// effort: a port that no longer exists has nothing to restore.
+fn restore_left(ports: &BTreeSet<String>) {
+    let previous = std::fs::read_to_string(ISOLATED).unwrap_or_default();
+    let left = left_spb(&previous, ports);
+    for (dir, port, knob, value) in resets(&left, read_default) {
+        if let Err(e) = system::sysctl_write_iface(dir, &port, knob, &value) {
+            eprintln!("warning: restoring {dir}.{port}.{knob} after SPB: {e:#}");
+        }
+    }
+    let now: String = ports.iter().map(|p| format!("{p}\n")).collect();
+    if now != previous
+        && Path::new("/run/sentinel").is_dir()
+        && let Err(e) = system::install_config_file(Path::new(ISOLATED), &now)
+    {
+        eprintln!("warning: recording the SPB ports: {e:#}");
+    }
+}
+
+/// The ports in `previous` (one per line) that are not SPB ports now.
+fn left_spb(previous: &str, ports: &BTreeSet<String>) -> BTreeSet<String> {
+    previous
+        .lines()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !ports.contains(*p))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// For every port in `left`, every knob of [`SYSCTLS`] at its `default`
+/// value, as `(directory, port, knob, value)`. A knob whose default cannot
+/// be read is left alone.
+fn resets(
+    left: &BTreeSet<String>,
+    default: impl Fn(&str, &str) -> Option<String>,
+) -> Vec<(&'static str, String, &'static str, String)> {
+    left.iter()
+        .flat_map(|port| {
+            SYSCTLS.iter().filter_map(|(dir, knob, _)| {
+                default(dir, knob).map(|value| (*dir, port.clone(), *knob, value))
+            })
+        })
+        .collect()
+}
+
+fn read_default(dir: &str, knob: &str) -> Option<String> {
+    let path = format!("/proc/sys/{}/default/{knob}", dir.replace('.', "/"));
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|v| v.trim().to_owned())
+}
+
+/// A line for `show spb` while the ports are held down, if they are.
+pub(crate) fn held_down_notice() -> Option<String> {
+    std::fs::read_to_string(FAILED)
+        .ok()
+        .map(|why| why.trim().to_owned())
+        .filter(|why| !why.is_empty())
 }
 
 #[cfg(test)]

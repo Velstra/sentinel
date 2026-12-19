@@ -4107,8 +4107,12 @@ fn agent_environment_for_iface(appliance: &Appliance, iface: &str) -> String {
 pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     preflight_login_accounts(appliance)?;
     crate::ipsec_guards::prepare(appliance)?;
-    // Before any link is configured: a new SPB port comes up closed.
-    crate::spb_isolation::apply(appliance)?;
+    // Before any link is configured: a new SPB port comes up closed. At boot a
+    // failure holds the SPB ports down instead of failing the whole apply.
+    let spb_held_down = matches!(
+        crate::spb_isolation::apply(appliance, mode)?,
+        crate::spb_isolation::Isolation::HeldDown(_)
+    );
     networkd_inputs_safe(appliance)?;
     let ifaces = &appliance.interfaces;
 
@@ -4378,6 +4382,9 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
             // And has no presence of the bridge's own on it (spb_isolation).
             if spb_isolated.contains(&i.name) {
                 body.push_str(crate::spb_isolation::NETWORK);
+                if spb_held_down {
+                    body.push_str("\n[Link]\nActivationPolicy=down\n");
+                }
             }
             // 802.1Q port membership on a VLAN-aware bridge (appended as its own
             // [BridgeVLAN] section; empty for a non-filtering port).

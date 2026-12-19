@@ -199,3 +199,49 @@ fn an_spb_port_is_a_physical_port() {
         assert!(e.contains(want), "want {want:?}, got: {e}");
     }
 }
+
+#[test]
+fn a_failure_to_close_the_ports_refuses_a_commit_and_holds_them_down_at_boot() {
+    let e = on_failure(ApplyMode::Live, anyhow::anyhow!("nft: no such table")).unwrap_err();
+    assert!(format!("{e:#}").contains("nft: no such table"));
+    match on_failure(ApplyMode::Boot, anyhow::anyhow!("nft: no such table")).unwrap() {
+        Isolation::HeldDown(why) => {
+            assert!(
+                why.contains("held down") && why.contains("nft: no such table"),
+                "{why}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_port_that_leaves_spb_gets_a_fresh_links_parameters_back() {
+    let now: BTreeSet<String> = ["eth1".to_string()].into();
+    let left = left_spb("eth1\neth2\n\neth3\n", &now);
+    assert_eq!(left, ["eth2".to_string(), "eth3".to_string()].into());
+    assert!(left_spb("", &now).is_empty());
+
+    let default = |dir: &str, knob: &str| match (dir, knob) {
+        ("net.ipv6.conf", "disable_ipv6") => Some("0".to_string()),
+        ("net.ipv4.conf", "arp_ignore") => Some("0".to_string()),
+        ("net.ipv4.conf", "rp_filter") => Some("2".to_string()),
+        _ => None,
+    };
+    let only: BTreeSet<String> = ["eth2".to_string()].into();
+    let sys: Vec<String> = resets(&only, default)
+        .into_iter()
+        .map(|(dir, port, knob, v)| format!("{dir}.{port}.{knob}={v}"))
+        .collect();
+    assert_eq!(
+        sys,
+        [
+            "net.ipv6.conf.eth2.disable_ipv6=0",
+            "net.ipv4.conf.eth2.rp_filter=2",
+            "net.ipv4.conf.eth2.arp_ignore=0",
+        ]
+    );
+    // Every knob an SPB port gets is one that is given back.
+    let all = |_: &str, _: &str| Some("0".to_string());
+    assert_eq!(resets(&only, all).len(), SYSCTLS.len());
+}

@@ -3007,7 +3007,12 @@ fn show_op(args: &[String]) -> Result<()> {
         ["isis", rest @ ..] => wren_show_words("isis", rest),
         // Shortest Path Bridging: `adjacency`, `database`, `fdb [unicast|
         // multicast|spbv]`, `path <system-id> [ect <n>]` — wren's own words.
-        ["spb", rest @ ..] => wren_show_words("spb", rest),
+        ["spb", rest @ ..] => {
+            if let Some(why) = crate::spb_isolation::held_down_notice() {
+                eprintln!("WARNING: {why}");
+            }
+            wren_show_words("spb", rest)
+        }
         ["babel", rest @ ..] => wren_show_words("babel", rest),
         ["vrrp"] => wren_show(&["vrrp"]),
         ["ha"] => {
