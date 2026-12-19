@@ -257,7 +257,9 @@ An SPB port is not a way into the bridge. Frames the data plane does not bridge,
 
 - Commit refuses an address, `address6`, DHCP, `pd-from`, `bind-address`, a DHCP server, router advertisements or PPPoE on an SPB port, and a VLAN, MACVLAN or MACsec link stacked on it, or an SPB port as a bridge or bond member.
 - The port has no IPv6 (`disable_ipv6`, no link-local address, no router advertisements), no forwarding, strict reverse-path filtering, and `arp_ignore = 8`, so it answers no ARP.
-- The nftables table `sentinel_spb_isolation` drops IPv4, IPv6 and ARP arriving on an SPB port, or leaving through one, at the host's input, forward and output hooks. It exists only while SPB is configured and filters nothing else. It is the layer that also closes the cases the kernel settings leave open, such as a broadcast with source 0.0.0.0, which skips reverse-path filtering. It sits after the point where the routing daemon's IS-IS sockets and the agent's SPB programs see frames, so neither is affected. If it cannot be installed, the commit fails rather than leaving a port open.
+- The nftables table `sentinel_spb_isolation` drops IPv4, IPv6 and ARP arriving on an SPB port, or leaving through one, at the host's input, forward and output hooks. It exists only while SPB is configured and filters nothing else. It is the layer that also closes the cases the kernel settings leave open, such as a broadcast with source 0.0.0.0, which skips reverse-path filtering. It sits after the point where the routing daemon's IS-IS sockets and the agent's SPB programs see frames, so neither is affected. If it cannot be installed, the commit fails rather than leaving a port open. At boot, the failure does not take the management network down with it: the boot continues with the SPB ports held down, and `show spb` prints the reason until a commit installs the table.
+
+A port taken out of SPB is an ordinary port again at the same commit: it gets back the kernel parameters a newly created link has, then whatever its own interface settings say, and the isolation table no longer lists it.
 
 The `spb` VM check probes this from a station on a backbone port and from a customer on a customer port, untagged and on an unclaimed VLAN. It tries ping, ARP and every listening TCP port of the bridge, at its management IPv4 and IPv6 addresses and the port's link-local address, and requires that none answers.
 
@@ -285,7 +287,7 @@ sentinel show spb path 0200.5e00.0003 [ect 2]
 Every rule the routing daemon applies to its `[spb]` table is checked at commit, with the CLI path in the message. A table the daemon refuses would take every routing protocol down at the next reload, not only SPB. Beyond the daemon's own ranges, these are refused:
 
 - an SPB port that is also an IS-IS interface;
-- an SPB port that is not a declared interface, that has a zone, an address or any other layer-3 setting, that carries a stacked link, or that is a bridge or bond member;
+- an SPB port that is not a declared interface, that is not a physical port (a bridge, bond, VLAN, tunnel or other virtual device), that has a zone, an address or any other layer-3 setting, that carries a stacked link, or that is a bridge or bond member;
 - SPB with no enabled zoned interface;
 - an attachment on a backbone port, two attachments for one port and VLAN, more than eight attachments on one service or Base VID, more than 4096 attachments, or more than 512 SPB ports;
 - a table size out of range: 1–1048576 for `unicast-entries` and `multicast-entries`, 1–262144 for `learned-macs`;
@@ -302,6 +304,7 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 | A port shared with IS-IS | Both instances would open an IS-IS socket on it and read each other's PDUs. |
 | An undeclared port | The System ID is derived from the port's configured address, and a port nobody declared has none. |
 | A zoned port | A zone makes it a firewall port, and the data plane hands an SPB port to its bridging classifier alone. |
+| A virtual device | The data plane hooks the port itself; a bridge, bond, VLAN or tunnel device carries frames the host stack built, or will read, before the SPB programs see them. |
 | An address or other layer-3 setting, a stacked link, or bridge or bond membership | The bridge has no presence of its own on an SPB port, so the port is not a way into the bridge (see above). |
 | No zoned interface | The agent attaches its firewall to a zoned link. Without one it falls back to the image's build-time choice, which may be an SPB port. |
 | A shared port and VLAN, or too many attachments or ports | A frame enters one service; the data plane holds eight local ports per service, 4096 attachments and 512 ports. |

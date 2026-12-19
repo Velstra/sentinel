@@ -29,7 +29,11 @@
   addresses. An SPB port is no way into the bridge: commit refuses
   addresses and every other layer-3 setting on it, it has no IPv6 and
   answers no ARP, and the nftables table `sentinel_spb_isolation` drops IP
-  and ARP on it at the host's input, forward and output hooks. Without
+  and ARP on it at the host's input, forward and output hooks. If that
+  table cannot be installed, a commit fails; a boot continues with the SPB
+  ports held down and `show spb` says why. A port taken out of SPB gets a
+  fresh link's kernel parameters back at once. An SPB port must be a
+  physical port, not a bridge, bond, VLAN or tunnel device. Without
   these, a customer could reach SSH and the console through an SPB port,
   which has no zone and so no firewall. The feature lists of the pinned
   wren and agent are compiled into the binary as well as set by the
