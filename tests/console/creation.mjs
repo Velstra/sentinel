@@ -20,7 +20,7 @@ export async function creationTests(){
    check(await page.evaluate('innerWidth')===width,'Creation sweep viewport differs from its receipt');
    const inventory=await page.evaluate(`([...document.querySelectorAll('main button[id^="toggle"]')].map(n=>n.id))`);
    await test('creation readiness ownership at '+width,async()=>{
-    check(inventory.length===41,'Review changed creation inventory: '+inventory.length);
+    check(inventory.length===46,'Review changed creation inventory: '+inventory.length);
     const bad=await page.evaluate(`([...document.querySelectorAll('main button[id^="toggle"]')].filter(n=>n.hasAttribute('data-config-loading')
      ?!n.disabled||n.getAttribute('aria-busy')!=='true':typeof n.onclick!=='function'||!n.getAttribute('aria-controls')).map(n=>n.id))`);
     check(!bad.length,'Enabled/unowned creation controls: '+bad.join(','));
