@@ -121,11 +121,24 @@ let
   # (`version` is passthru "2.44"; the store name carries the patch level.)
   # Replacing glibc needs the store-hash rewrite: see
   # nix/replace-direct-dependencies.nix.
-  glibcPatch = ./security-patches/glibc-2.44-95.patch;
+  #
+  # The branch head 2.44-109 adds three more fixes the scanners match: the
+  # OUTPUT_CHARSET variable reaching setuid programs (CVE-2026-136270,
+  # dbfe61f146 with its test d873791af3), catopen following a LANG with a
+  # path in it (CVE-2026-146837, cea36da5af) and MB_CUR_MAX of the CP1255
+  # and CP1258 charsets (CVE-2026-146838, 72f64a83d5). Their store name would
+  # be one character longer, which the rewrite cannot take, so each fix is
+  # applied on top of 2.44-95 as `git format-patch` wrote the branch commit,
+  # without its NEWS hunk.
+  glibcPatches = [ ./security-patches/glibc-2.44-95.patch ] ++ map (name: ./security-patches + "/${name}") [
+    "glibc-2.44-95-CVE-2026-136270.patch"
+    "glibc-2.44-95-CVE-2026-146838.patch"
+    "glibc-2.44-95-CVE-2026-146837.patch"
+  ];
   glibc = assert pkgs.glibc.name == "glibc-2.44-79";
     pkgs.glibc.overrideAttrs (old: {
       version = "2.44-95";
-      patches = old.patches ++ [ glibcPatch ];
+      patches = old.patches ++ glibcPatches;
     });
   # Two packages carry glibc's name and version without being glibc's own
   # outputs, so the glibc replacement alone left "2.42-103" in the image (12
@@ -135,7 +148,8 @@ let
   # rebuilt from the backported glibc: the wrapper by nixpkgs' own unixtools
   # recipe with glibc as libc, the archive with the same 2.44-95 patch (the
   # branch delta does not touch localedata, so the archive's content is the
-  # same; its identity is not).
+  # same; its identity is not; the CP1255/CP1258 charmap fix changes no
+  # locale the image builds).
   unixtools = pkgs.callPackages "${pkgs.path}/pkgs/top-level/unixtools.nix" {
     pkgs = pkgs // { libc = glibc; };
   };
@@ -143,7 +157,7 @@ let
   glibcLocales = assert lib.hasSuffix "-2.44-79" config.i18n.glibcLocales.name;
     config.i18n.glibcLocales.overrideAttrs (old: {
       version = "2.44-95";
-      patches = old.patches ++ [ glibcPatch ];
+      patches = old.patches ++ glibcPatches;
     });
 
   # nsncd (the NSS lookup daemon the image runs instead of glibc's nscd) links
@@ -190,6 +204,24 @@ let
         "openssl-3.5.9-CVE-2026-120666.patch"
       ];
     });
+  # Unbound (the DNS64 resolver; libunbound for GnuTLS' DANE): the pin has
+  # 1.26.2. 1.26.3 fixes four CVEs: a crafted answer from an authoritative
+  # server crashes the resolver (CVE-2026-129515), and three in the
+  # DNS-over-QUIC listener (CVE-2026-131913, CVE-2026-133557,
+  # CVE-2026-133569), which this build does not compile (no ngtcp2) and the
+  # appliance does not configure. Each patch is NLnet Labs' own
+  # patch_CVE-*.diff for 1.26.2, as published with its advisory; the version
+  # stays, so the store name keeps its length.
+  unbound = assert pkgs.unbound.version == "1.26.2";
+    pkgs.unbound.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ map (name: ./security-patches + "/${name}") [
+        "unbound-1.26.2-CVE-2026-129515.patch"
+        "unbound-1.26.2-CVE-2026-131913.patch"
+        "unbound-1.26.2-CVE-2026-133557.patch"
+        "unbound-1.26.2-CVE-2026-133569.patch"
+      ];
+    });
+
   # CPython 3.14.10 alone fetched FIPS-restricted digests for
   # usedforsecurity=True (CVE-2026-119170, gh-160923); the 3.14 branch commit
   # 7d9da9208f is the whole of 3.14.11's fix.
@@ -225,7 +257,7 @@ in
     description = ''
       Rewrite the system closure to the backported Net-SNMP, libcap, lego,
       dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc,
-      nsncd, OpenSSL and CPython builds.
+      nsncd, OpenSSL, Unbound and CPython builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -246,10 +278,11 @@ in
       ++ replace config.i18n.glibcLocales glibcLocales
       ++ replace pkgs.nsncd nsncd
       ++ replace pkgs.openssl openssl
+      ++ replace pkgs.unbound unbound
       ++ replace pkgs.python3 python3;
     system.build.securityBackports = {
       inherit net-snmp libxcrypt libcap lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
-        glibcLocales nsncd openssl python3;
+        glibcLocales nsncd openssl unbound python3;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;
