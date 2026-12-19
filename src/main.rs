@@ -82,6 +82,9 @@ mod repl;
 mod safe_apply;
 mod secret_prompt;
 mod session;
+mod spb;
+mod spb_cli;
+mod spb_dataplane;
 mod system;
 mod telemetry;
 mod textcheck;
@@ -3016,6 +3019,9 @@ fn show_op(args: &[String]) -> Result<()> {
         ["ip", "rip"] => wren_show(&["rip"]),
         ["ipv6", "ripng"] => wren_show(&["ripng"]),
         ["isis", rest @ ..] => wren_show_words("isis", rest),
+        // Shortest Path Bridging: `adjacency`, `database`, `fdb [unicast|
+        // multicast|spbv]`, `path <system-id> [ect <n>]` — wren's own words.
+        ["spb", rest @ ..] => wren_show_words("spb", rest),
         ["babel", rest @ ..] => wren_show_words("babel", rest),
         ["vrrp"] => wren_show(&["vrrp"]),
         ["ha"] => {
@@ -3310,6 +3316,7 @@ fn show_op(args: &[String]) -> Result<()> {
              show ipv6 ospf3 [neighbors|interfaces]\n  \
              show ip rip | show ipv6 ripng\n  \
              show isis [neighbors|interfaces|database]\n  \
+             show spb [adjacency|database|fdb [unicast|multicast|spbv]|path <system-id> [ect <n>]]\n  \
              show babel [neighbors|routes]\n  \
              show vrrp | show ha | show bfd [sessions|peers]\n  \
              show firewall [statistics|capacity|counters|events|states|log]\n  \

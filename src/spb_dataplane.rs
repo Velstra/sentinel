@@ -1,0 +1,229 @@
+//! Shortest Path Bridging on the data plane: where customers meet the bridge,
+//! and the agent's `[spb]` table.
+//!
+//! The routing daemon computes the forwarding database from `protocols spb`
+//! and streams it (`monitor spb`); the agent programs its bridging classifier
+//! from that stream. What the daemon cannot know is which customer port joins
+//! which service. That is an attachment:
+//!
+//! ```text
+//! set protocols spb service 10000 attachment eth3            # the whole port
+//! set protocols spb service 20000 attachment eth3 vid 300    # one VLAN on it
+//! set protocols spb bvid 100 attachment eth4                 # an SPBV edge
+//! ```
+//!
+//! renders, next to the daemon's `[spb]`, the agent's:
+//!
+//! ```toml
+//! [spb]
+//! nni = ["eth1", "eth2"]
+//! wren_socket = "/run/wren/wren.sock"
+//! [[spb.service]]
+//! isid = 10000
+//! bvid = 4051
+//! interface = "eth3"
+//! ```
+//!
+//! The agent refuses a table it does not know, so an image whose data plane
+//! predates SPB renders none and refuses attachments at commit; the bridge's
+//! control plane still runs there.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Result, bail};
+use serde::Serialize;
+
+use crate::config::{Appliance, Spb, SpbAttachment};
+
+/// What the image's wrapper says the data plane it ships supports, as
+/// space-separated words. Set from the pinned agent's source; unset off the
+/// appliance, where nothing is known and nothing is refused.
+const DATAPLANE_FEATURES: &str = "SENTINEL_VELSTRA_FEATURES";
+
+/// How many attachments one I-SID or Base VID may have on one bridge: the
+/// width of the data plane's per-service egress set.
+const MAX_LOCAL: usize = 8;
+
+/// The highest VID a customer VLAN can carry.
+const MAX_VID: u16 = 4094;
+
+/// The agent's `[spb]` table.
+#[derive(Debug, Serialize)]
+pub(crate) struct SpbOut {
+    nni: Vec<String>,
+    wren_socket: &'static str,
+    #[serde(rename = "service", skip_serializing_if = "Vec::is_empty")]
+    services: Vec<ServiceOut>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spbv: Vec<SpbvEdgeOut>,
+}
+
+#[derive(Debug, Serialize)]
+struct ServiceOut {
+    isid: u32,
+    bvid: u16,
+    interface: String,
+    vid: u16,
+}
+
+#[derive(Debug, Serialize)]
+struct SpbvEdgeOut {
+    base_vid: u16,
+    interface: String,
+    vid: u16,
+}
+
+/// Whether the data plane forwards SPB, from the wrapper's feature list.
+/// `None` (no wrapper) is taken as yes, as everything else off the appliance.
+fn supported(features: Option<&str>) -> bool {
+    features.is_none_or(|list| list.split_whitespace().any(|w| w == "spb"))
+}
+
+fn dataplane_supported() -> bool {
+    supported(std::env::var(DATAPLANE_FEATURES).ok().as_deref())
+}
+
+/// Every attachment of the section, with what it attaches to.
+fn attachments(spb: &Spb) -> impl Iterator<Item = (String, &SpbAttachment)> {
+    let services = spb.services.iter().flat_map(|s| {
+        s.attachments
+            .iter()
+            .map(move |a| (format!("service {}", s.isid), a))
+    });
+    let edges = spb.bvids.iter().flat_map(|b| {
+        b.attachments
+            .iter()
+            .map(move |a| (format!("bvid {}", b.vid), a))
+    });
+    services.chain(edges)
+}
+
+/// Refuse what the agent would refuse, at commit, under the CLI's names.
+/// Called by [`crate::spb::validate`] once the section itself is sound.
+pub(crate) fn validate(a: &Appliance, spb: &Spb) -> Result<()> {
+    check_ports_unzoned(a, spb.interfaces.iter().map(|p| p.name.as_str()))?;
+    let any = attachments(spb).next().is_some();
+    if any && !dataplane_supported() {
+        bail!(
+            "protocols spb attachment: the data plane in this image does not forward shortest \
+             path bridging yet; an image with a newer agent is needed (the bridge's control plane \
+             runs without attachments)"
+        );
+    }
+    let nni: BTreeSet<&str> = spb.interfaces.iter().map(|p| p.name.as_str()).collect();
+    let mut taken: BTreeMap<(&str, u16), String> = BTreeMap::new();
+    for (owner, att) in attachments(spb) {
+        let name = att.interface.as_str();
+        let what = format!("protocols spb {owner} attachment {name}");
+        if !a.interfaces.iter().any(|i| i.name == name) {
+            bail!("{what}: not a declared interface — add `interface {name}` first");
+        }
+        if nni.contains(name) {
+            bail!(
+                "{what}: {name} is a network-to-network port (`protocols spb interface`); a \
+                 customer port is a different port"
+            );
+        }
+        let vid = att.vid.unwrap_or(0);
+        if vid > MAX_VID {
+            bail!("{what} vid {vid}: not a usable VID (1–{MAX_VID}, or none for the whole port)");
+        }
+        if let Some(first) = taken.insert((name, vid), owner.clone()) {
+            let on = match vid {
+                0 => "without a VLAN".to_string(),
+                v => format!("on VLAN {v}"),
+            };
+            bail!("{what}: {name} {on} already joins {first}; a frame can enter one service");
+        }
+    }
+    check_ports_unzoned(a, taken.keys().map(|(name, _)| *name))?;
+    for s in &spb.services {
+        if s.attachments.len() > MAX_LOCAL {
+            bail!(
+                "protocols spb service {}: at most {MAX_LOCAL} attachments on one bridge",
+                s.isid
+            );
+        }
+    }
+    for b in &spb.bvids {
+        if b.attachments.is_empty() {
+            continue;
+        }
+        if b.mode.as_deref() != Some("spbv") {
+            bail!(
+                "protocols spb bvid {} attachment: only an spbv Base VID has edge ports; an SPBM \
+                 customer joins a `protocols spb service`",
+                b.vid
+            );
+        }
+        if b.attachments.len() > MAX_LOCAL {
+            bail!(
+                "protocols spb bvid {}: at most {MAX_LOCAL} attachments on one bridge",
+                b.vid
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An SPB port carries bridged frames only: the agent refuses one that is
+/// also a firewall port, and every interface with a zone is one.
+fn check_ports_unzoned<'a>(a: &Appliance, ports: impl Iterator<Item = &'a str>) -> Result<()> {
+    for name in ports {
+        let zoned = a
+            .interfaces
+            .iter()
+            .find(|i| i.name == name)
+            .and_then(|i| i.zone.as_deref());
+        if let Some(zone) = zoned {
+            bail!(
+                "protocols spb: {name} is in zone {zone}, and an SPB port carries bridged frames \
+                 only — `delete interface {name} zone`"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The agent's `[spb]`, or `None` without `protocols spb` or on an image whose
+/// data plane does not forward SPB. Infallible: [`validate`] has refused what
+/// this would otherwise have to.
+pub(crate) fn compile(a: &Appliance) -> Option<SpbOut> {
+    let spb = a.protocols.spb.as_ref()?;
+    if !dataplane_supported() {
+        return None;
+    }
+    let services = spb
+        .services
+        .iter()
+        .flat_map(|s| {
+            s.attachments.iter().map(move |att| ServiceOut {
+                isid: s.isid,
+                bvid: s.bvid.unwrap_or_default(),
+                interface: att.interface.clone(),
+                vid: att.vid.unwrap_or(0),
+            })
+        })
+        .collect();
+    let spbv = spb
+        .bvids
+        .iter()
+        .flat_map(|b| {
+            b.attachments.iter().map(move |att| SpbvEdgeOut {
+                base_vid: b.vid,
+                interface: att.interface.clone(),
+                vid: att.vid.unwrap_or(0),
+            })
+        })
+        .collect();
+    Some(SpbOut {
+        nni: spb.interfaces.iter().map(|p| p.name.clone()).collect(),
+        wren_socket: crate::net::WREN_SOCKET,
+        services,
+        spbv,
+    })
+}
+
+#[cfg(test)]
+#[path = "spb_dataplane_tests.rs"]
+mod tests;

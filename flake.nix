@@ -316,7 +316,9 @@
             ''} \
             --set SENTINEL_JOURNALCTL_BIN ${pkgs.systemd}/bin/journalctl \
             --set SENTINEL_WREN_BIN       ${wrenPkg}/bin/wren \
+            --set SENTINEL_WREN_FEATURES  ${lib.escapeShellArg wrenFeatures} \
             --set SENTINEL_VELSTRA_BIN    ${velstra}/bin/velstra \
+            --set SENTINEL_VELSTRA_FEATURES ${lib.escapeShellArg velstraFeatures} \
             --set SENTINEL_LSBLK_BIN      ${pkgs.util-linux}/bin/lsblk \
             --set SENTINEL_INSTALL_BIN    ${pkgs.coreutils}/bin/install \
             --set SENTINEL_MKDIR_BIN      ${pkgs.coreutils}/bin/mkdir \
@@ -372,6 +374,22 @@
         # image build hermetic — the daemon is exercised by the checks.bgp VM.
         doCheck = false;
       };
+      # What the pinned wren knows beyond the routing protocols every supported
+      # pin has, read from its source. Sentinel refuses a section the daemon
+      # would refuse (wren rejects the whole file for one unknown table), so a
+      # commit on an image with an older wren says so instead of taking routing
+      # down at the next reload. `[spb]` lives in wren-config's spb.rs.
+      wrenFeatures = lib.concatStringsSep " " (
+        [ "routing" ]
+        ++ lib.optional (builtins.pathExists "${wren}/crates/wren-config/src/spb.rs") "spb"
+      );
+      # The same for the pinned agent: it refuses an `[spb]` table it does not
+      # know, so Sentinel renders one, and accepts SPB attachments, only when
+      # the agent's config crate has the section.
+      velstraFeatures = lib.concatStringsSep " " (
+        [ "firewall" ]
+        ++ lib.optional (builtins.pathExists "${fabric}/velstra-config/src/spb.rs") "spb"
+      );
 
       # --- the velstra eBPF/XDP agent (needs nightly + rust-src + bpf-linker) -
       # fenix's `complete` nightly bundles rust-src, which the BPF target's

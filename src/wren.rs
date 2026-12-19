@@ -32,6 +32,8 @@ pub struct WrenConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     isis: Option<WrenIsis>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    spb: Option<WrenSpb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     bgp: Option<WrenBgp>,
     #[serde(rename = "vrrp", skip_serializing_if = "Vec::is_empty")]
     vrrp: Vec<WrenVrrp>,
@@ -447,6 +449,90 @@ struct WrenIsis {
     auth_key_id: Option<u16>,
 }
 
+/// `[spb]` — Shortest Path Bridging, the daemon's own IS-IS instance on the
+/// bridge's network-to-network ports. The appliance's `[protocols.spb]` has
+/// the same keys; what is added here is `enabled` and the System ID resolved
+/// from the first port when it is not written ([`crate::spb::system_id`]).
+#[derive(Debug, Serialize)]
+struct WrenSpb {
+    enabled: bool,
+    /// `None` only when nothing names one; [`WrenConfig::to_toml`] refuses
+    /// that rather than hand the daemon a table it rejects.
+    #[serde(rename = "system-id", skip_serializing_if = "Option::is_none")]
+    system_id: Option<String>,
+    #[serde(rename = "bridge-priority", skip_serializing_if = "Option::is_none")]
+    bridge_priority: Option<u16>,
+    #[serde(rename = "sp-source-id", skip_serializing_if = "Option::is_none")]
+    sp_source_id: Option<u32>,
+    #[serde(rename = "mt-id", skip_serializing_if = "Option::is_none")]
+    mt_id: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    area: Option<String>,
+    #[serde(rename = "hello-interval", skip_serializing_if = "Option::is_none")]
+    hello_interval: Option<u16>,
+    #[serde(rename = "hello-multiplier", skip_serializing_if = "Option::is_none")]
+    hello_multiplier: Option<u16>,
+    #[serde(rename = "max-lsps", skip_serializing_if = "Option::is_none")]
+    max_lsps: Option<u32>,
+    #[serde(rename = "auth-type", skip_serializing_if = "Option::is_none")]
+    auth_type: Option<String>,
+    #[serde(rename = "auth-key", skip_serializing_if = "Option::is_none")]
+    auth_key: Option<String>,
+    #[serde(rename = "auth-key-id", skip_serializing_if = "Option::is_none")]
+    auth_key_id: Option<u16>,
+    #[serde(rename = "interface", skip_serializing_if = "Vec::is_empty")]
+    interfaces: Vec<WrenSpbInterface>,
+    #[serde(rename = "bvid", skip_serializing_if = "Vec::is_empty")]
+    bvids: Vec<WrenSpbBvid>,
+    #[serde(rename = "service", skip_serializing_if = "Vec::is_empty")]
+    services: Vec<WrenSpbService>,
+    #[serde(rename = "spbv-mac", skip_serializing_if = "Vec::is_empty")]
+    spbv_macs: Vec<WrenSpbvMac>,
+}
+
+#[derive(Debug, Serialize)]
+struct WrenSpbInterface {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metric: Option<u32>,
+    #[serde(rename = "port-id", skip_serializing_if = "Option::is_none")]
+    port_id: Option<u16>,
+}
+
+#[derive(Debug, Serialize)]
+struct WrenSpbBvid {
+    vid: u16,
+    /// Validated to `spbm` or `spbv` before anything is rendered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ect: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spvid: Option<u16>,
+}
+
+#[derive(Debug, Serialize)]
+struct WrenSpbService {
+    isid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bvid: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transmit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receive: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct WrenSpbvMac {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vid: Option<u16>,
+    mac: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transmit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receive: Option<bool>,
+}
+
 #[derive(Debug, Serialize)]
 struct WrenVrrp {
     interface: String,
@@ -637,6 +723,11 @@ impl WrenConfig {
                      sources via OSPFv2/another protocol",
                 o.redistribute_unsupported
             );
+        }
+        if let Some(spb) = &self.spb
+            && spb.system_id.is_none()
+        {
+            anyhow::bail!("{}", crate::spb::NO_SYSTEM_ID);
         }
         toml::to_string_pretty(self).context("serializing the wren config")
     }
@@ -948,6 +1039,8 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
             .collect(),
     });
 
+    let spb = p.spb.as_ref().map(|s| compile_spb(appliance, s));
+
     let export = p.export.as_ref().map(|e| WrenExport {
         kernel: e.kernel.clone(),
         bgp: e.bgp.clone(),
@@ -968,6 +1061,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         ripng,
         babel,
         isis,
+        spb,
         bgp,
         vrrp: if appliance.system.ha.as_ref().is_some_and(|h| !h.enabled) {
             Vec::new()
@@ -980,6 +1074,64 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         filters,
         import: p.import.clone(),
         export,
+    }
+}
+
+/// Translate `[protocols.spb]` into the daemon's `[spb]`: a field copy, plus
+/// the System ID resolved from the first port when it is not written.
+fn compile_spb(appliance: &Appliance, s: &crate::config::Spb) -> WrenSpb {
+    WrenSpb {
+        enabled: true,
+        system_id: crate::spb::system_id(appliance),
+        bridge_priority: s.bridge_priority,
+        sp_source_id: s.sp_source_id,
+        mt_id: s.mt_id,
+        area: s.area.clone(),
+        hello_interval: s.hello_interval,
+        hello_multiplier: s.hello_multiplier,
+        max_lsps: s.max_lsps,
+        auth_type: s.auth_type.clone(),
+        auth_key: s.auth_key.clone(),
+        auth_key_id: s.auth_key_id,
+        interfaces: s
+            .interfaces
+            .iter()
+            .map(|i| WrenSpbInterface {
+                name: i.name.clone(),
+                metric: i.metric,
+                port_id: i.port_id,
+            })
+            .collect(),
+        bvids: s
+            .bvids
+            .iter()
+            .map(|b| WrenSpbBvid {
+                vid: b.vid,
+                mode: b.mode.clone(),
+                ect: b.ect,
+                spvid: b.spvid,
+            })
+            .collect(),
+        services: s
+            .services
+            .iter()
+            .map(|v| WrenSpbService {
+                isid: v.isid,
+                bvid: v.bvid,
+                transmit: v.transmit,
+                receive: v.receive,
+            })
+            .collect(),
+        spbv_macs: s
+            .spbv_macs
+            .iter()
+            .map(|m| WrenSpbvMac {
+                vid: m.vid,
+                mac: m.mac.clone(),
+                transmit: m.transmit,
+                receive: m.receive,
+            })
+            .collect(),
     }
 }
 

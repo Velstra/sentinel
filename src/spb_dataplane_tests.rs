@@ -1,0 +1,165 @@
+use super::*;
+
+/// Two NNI ports, two customer ports and a zoned management port.
+const BASE: &str = "[system]\nhostname = \"bridge\"\n\
+    [[interface]]\nname = \"eth0\"\nzone = \"mgmt\"\naddress = \"192.0.2.1/24\"\n\
+    [[interface]]\nname = \"eth1\"\nhw-id = \"52:54:00:00:01:01\"\n\
+    [[interface]]\nname = \"eth2\"\n\
+    [[interface]]\nname = \"eth3\"\n\
+    [[interface]]\nname = \"eth4\"\n";
+
+const SPB: &str = "[protocols.spb]\n\
+    [[protocols.spb.interface]]\nname = \"eth1\"\n\
+    [[protocols.spb.interface]]\nname = \"eth2\"\n\
+    [[protocols.spb.bvid]]\nvid = 4051\nmode = \"spbm\"\n\
+    [[protocols.spb.bvid]]\nvid = 100\nmode = \"spbv\"\nspvid = 101\n\
+    [[protocols.spb.bvid.attachment]]\ninterface = \"eth4\"\n\
+    [[protocols.spb.service]]\nisid = 10000\nbvid = 4051\n\
+    [[protocols.spb.service.attachment]]\ninterface = \"eth3\"\n\
+    [[protocols.spb.service]]\nisid = 20000\nbvid = 4051\n\
+    [[protocols.spb.service.attachment]]\ninterface = \"eth3\"\nvid = 300\n";
+
+fn parsed(spb: &str) -> Appliance {
+    let mut a: Appliance = toml::from_str(&format!("{BASE}{spb}")).expect("parses");
+    a.normalize();
+    a
+}
+
+fn refusal(spb: &str) -> String {
+    match crate::spb::validate(&parsed(spb)) {
+        Ok(()) => panic!("accepted:\n{spb}"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+fn with(from: &str, to: &str) -> String {
+    assert!(SPB.contains(from), "{from}");
+    SPB.replacen(from, to, 1)
+}
+
+#[test]
+fn attachments_render_the_agents_spb_table() {
+    let a = parsed(SPB);
+    crate::spb::validate(&a).unwrap();
+    let rendered = crate::compile::compile(&a).to_toml().unwrap();
+    let table = &rendered[rendered.find("[spb]").expect("an [spb] table")..];
+    assert_eq!(
+        table,
+        r#"[spb]
+nni = [
+    "eth1",
+    "eth2",
+]
+wren_socket = "/run/wren/wren.sock"
+
+[[spb.service]]
+isid = 10000
+bvid = 4051
+interface = "eth3"
+vid = 0
+
+[[spb.service]]
+isid = 20000
+bvid = 4051
+interface = "eth3"
+vid = 300
+
+[[spb.spbv]]
+base_vid = 100
+interface = "eth4"
+vid = 0
+"#
+    );
+    // The firewall's own ports are untouched: only the zoned one is a firewall port.
+    let fw = crate::compile::compile(&a);
+    let names: Vec<&str> = fw.interfaces.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["eth0"]);
+}
+
+#[test]
+fn a_transit_bridge_without_customers_still_hands_the_agent_its_ports() {
+    let transit = "[protocols.spb]\n\
+        [[protocols.spb.interface]]\nname = \"eth1\"\n\
+        [[protocols.spb.interface]]\nname = \"eth2\"\n\
+        [[protocols.spb.bvid]]\nvid = 4051\nmode = \"spbm\"\n";
+    let a = parsed(transit);
+    crate::spb::validate(&a).unwrap();
+    let rendered = crate::compile::compile(&a).to_toml().unwrap();
+    assert!(
+        rendered.contains("[spb]\nnni = [\n    \"eth1\",\n    \"eth2\",\n]\n"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("[[spb.service]]"), "{rendered}");
+    // And no `protocols spb`, no table.
+    let none = crate::compile::compile(&parsed("")).to_toml().unwrap();
+    assert!(!none.contains("[spb]"), "{none}");
+}
+
+#[test]
+fn attachments_are_refused_where_the_agent_would_refuse_them() {
+    for (spb, want) in [
+        (
+            with("interface = \"eth4\"", "interface = \"eth9\""),
+            "bvid 100 attachment eth9: not a declared interface",
+        ),
+        (
+            with("interface = \"eth4\"", "interface = \"eth2\""),
+            "is a network-to-network port",
+        ),
+        (with("vid = 300", "vid = 4095"), "not a usable VID"),
+        (with("vid = 300", "vid = 0"), "already joins service 10000"),
+        (
+            with("interface = \"eth4\"", "interface = \"eth3\"\nvid = 300"),
+            "eth3 on VLAN 300 already joins service 20000",
+        ),
+        (
+            with(
+                "vid = 4051\nmode = \"spbm\"\n",
+                "vid = 4051\nmode = \"spbm\"\n\
+                 [[protocols.spb.bvid.attachment]]\ninterface = \"eth4\"\nvid = 7\n",
+            ),
+            "only an spbv Base VID has edge ports",
+        ),
+    ] {
+        let e = refusal(&spb);
+        assert!(e.contains(want), "want {want:?}, got: {e}");
+    }
+}
+
+#[test]
+fn no_more_attachments_per_service_than_the_data_plane_holds() {
+    let mut a = parsed(SPB);
+    for n in 0..MAX_LOCAL as u16 {
+        let mut port = a.interfaces[4].clone();
+        port.name = format!("c{n}");
+        a.interfaces.push(port);
+        let s = &mut a.protocols.spb.as_mut().unwrap().services[0];
+        s.attachments.push(SpbAttachment {
+            interface: format!("c{n}"),
+            vid: None,
+        });
+    }
+    let e = format!("{:#}", crate::spb::validate(&a).unwrap_err());
+    assert!(e.contains("at most 8 attachments"), "{e}");
+}
+
+#[test]
+fn an_spb_port_has_no_zone() {
+    let e = refusal(&SPB.replacen(
+        "[[protocols.spb.interface]]\nname = \"eth1\"\n",
+        "system-id = \"0200.5e00.0001\"\n[[protocols.spb.interface]]\nname = \"eth0\"\n",
+        1,
+    ));
+    assert!(e.contains("eth0 is in zone mgmt"), "{e}");
+    let e = refusal(&with("interface = \"eth4\"", "interface = \"eth0\""));
+    assert!(e.contains("eth0 is in zone mgmt"), "{e}");
+}
+
+#[test]
+fn the_feature_list_decides_whether_the_data_plane_forwards_spb() {
+    assert!(supported(None));
+    assert!(supported(Some("spb")));
+    assert!(supported(Some("evpn spb")));
+    assert!(!supported(Some("")));
+    assert!(!supported(Some("spbx")));
+}

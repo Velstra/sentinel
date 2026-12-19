@@ -2584,7 +2584,7 @@ pub(crate) const AGENT_ENV: &str = "/run/sentinel/velstra.env";
 const AGENT_UNIT: &str = "velstra.service";
 /// The routing daemon's control socket, which is also where its FlowSpec feed
 /// comes from. One socket, one daemon.
-const WREN_SOCKET: &str = "/run/wren/wren.sock";
+pub(crate) const WREN_SOCKET: &str = "/run/wren/wren.sock";
 const API_UNIT: &str = "sentinel-api.service";
 const API_LISTENER: &str = "/run/sentinel/api-listener.json";
 /// A restart the API is owed: its env file changed in a commit that has not
