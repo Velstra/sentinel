@@ -76,6 +76,18 @@ pub(crate) fn check_port(a: &Appliance, name: &str) -> Result<()> {
     if let Some(zone) = &link.zone {
         bail!("protocols spb: {name} is in zone {zone}; {only} — `delete interface {name} zone`");
     }
+    // A plain NIC: the data plane hooks the port itself, and a bridge, bond,
+    // VLAN or tunnel device would carry frames the host stack built or will
+    // read before the SPB programs see them.
+    if let Some(parent) = &link.parent {
+        bail!("protocols spb: {name} rides on {parent}; an SPB port is a physical port");
+    }
+    if let Some(kind) = link.if_type {
+        bail!(
+            "protocols spb: {name} is a {} device; an SPB port is a physical port",
+            format!("{kind:?}").to_lowercase()
+        );
+    }
     let layer3 = [
         ("address", link.address.is_some()),
         ("address6", link.address6.is_some()),

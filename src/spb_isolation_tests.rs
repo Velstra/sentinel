@@ -165,3 +165,37 @@ fn an_spb_port_gets_no_ipv6_no_forwarding_and_answers_no_arp() {
         assert!(NETWORK.contains(line), "{NETWORK}");
     }
 }
+
+#[test]
+fn an_spb_port_is_a_physical_port() {
+    let customer = "[[interface]]\nname = \"eth3\"\n";
+    for (to, want) in [
+        (
+            "[[interface]]\nname = \"eth3\"\nparent = \"eth4\"\nvlan = 30\n\
+             [[interface]]\nname = \"eth4\"\n",
+            "eth3 rides on eth4",
+        ),
+        (
+            "[[interface]]\nname = \"eth3\"\ntype = \"bridge\"\n",
+            "eth3 is a bridge device",
+        ),
+        (
+            "[[interface]]\nname = \"eth3\"\ntype = \"bond\"\n",
+            "eth3 is a bond device",
+        ),
+        (
+            "[[interface]]\nname = \"eth3\"\ntype = \"gretap\"\n\
+             local = \"192.0.2.1\"\nremote = \"192.0.2.2\"\n",
+            "eth3 is a gretap device",
+        ),
+    ] {
+        let config = format!("{}{SPB}", BASE.replacen(customer, to, 1));
+        let mut a: Appliance = match toml::from_str(&config) {
+            Ok(a) => a,
+            Err(e) => panic!("{to}: {e}"),
+        };
+        a.normalize();
+        let e = format!("{:#}", crate::spb::validate(&a).unwrap_err());
+        assert!(e.contains(want), "want {want:?}, got: {e}");
+    }
+}
