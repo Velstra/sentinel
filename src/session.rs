@@ -1277,6 +1277,9 @@ struct Draft {
     ripng: RipDraft,
     babel: RipDraft,
     isis: IsisDraft,
+    /// Shortest Path Bridging, carried whole like EVPN: its shape is already
+    /// the config's.
+    spb: crate::config::Spb,
     bgp: BgpDraft,
     vrrp: Vec<(String, VrrpDraft)>,
     /// VRF instances, keyed by name in configuration order.
@@ -2379,6 +2382,7 @@ impl Draft {
                     auth_key_id: i.auth_key_id,
                 })
                 .unwrap_or_default(),
+            spb: a.protocols.spb.clone().unwrap_or_default(),
             vrrp: a
                 .protocols
                 .vrrp
@@ -5154,6 +5158,8 @@ impl Session {
             }
 
             // protocols: dynamic routing (the Wren control plane).
+            // spb: Shortest Path Bridging, its whole grammar in `spb_cli`.
+            ["protocols", "spb", rest @ ..] => crate::spb_cli::set(&mut self.draft.spb, rest)?,
             ["protocols", "router-id", v] => {
                 self.draft.router_id = Some((*v).to_string());
             }
@@ -6365,6 +6371,11 @@ impl Session {
                  set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also network <p> | router-id <ip>\n  \
                  set protocols ripng <interface <if> | redistribute <src> | redistribute-metric <n>>\n  \
                  set protocols isis <interface <if> | system-id <id> | area <id> | level <1|2|1-2> | priority <n> | metric <n> | hello-interval <n> | network-type <..> | redistribute <src> | l2-to-l1-leaking <bool> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n> | bfd <bool> | vrf <name>>\n  \
+                 set protocols spb <system-id <mac> | bridge-priority <n> | sp-source-id <n> | mt-id <n> | area <hex> | hello-interval <s> | hello-multiplier <n> | max-lsps <n> | unicast-entries <n> | multicast-entries <n> | learned-macs <n> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n>>\n  \
+                 set protocols spb interface <if> [metric <n> | port-id <n>]\n  \
+                 set protocols spb bvid <vid> <mode <spbm|spbv> | ect <1-16> | spvid <vid>>\n  \
+                 set protocols spb service <i-sid> <bvid <vid> | transmit <bool> | receive <bool>>\n  \
+                 set protocols spb spbv-mac <mac> <vid <vid> | transmit <bool> | receive <bool>>\n  \
                  set protocols vrrp <name> <interface <if> | vrid <n> | priority <n> | advert-interval <ms> | preempt <bool> | prefix-length <n> | track-interface <if> | priority-decrement <n> | virtual-address <ip>>\n  \
                  set protocols vrf <name> <table <n> | rd <v> | interface <if> | import <filter> | export <filter>>\n  \
                  set protocols bfd <min-tx <ms> | min-rx <ms> | detect-mult <n> | auth-type <t> | auth-key-id <n> | auth-key <k> | echo <bool> | echo-interval <ms>>\n  \
@@ -7932,6 +7943,7 @@ impl Session {
                 self.draft.ripng = RipDraft::default();
                 self.draft.babel = RipDraft::default();
                 self.draft.isis = IsisDraft::default();
+                self.draft.spb = crate::config::Spb::default();
                 self.draft.bgp = BgpDraft::default();
                 self.draft.vrrp.clear();
                 self.draft.vrfs.clear();
@@ -7941,6 +7953,7 @@ impl Session {
                 self.draft.export = ExportDraft::default();
             }
             ["protocols", "router-id"] => self.draft.router_id = None,
+            ["protocols", "spb", rest @ ..] => crate::spb_cli::delete(&mut self.draft.spb, rest)?,
             // One attribute of a static route, rather than the whole route.
             // Without these, changing a next-hop meant deleting the route and
             // typing it again.
@@ -9597,6 +9610,7 @@ impl Session {
             ripng,
             babel,
             isis,
+            spb: (!self.draft.spb.is_empty()).then(|| self.draft.spb.clone()),
             bgp,
             vrrp,
             vrfs,
@@ -10633,6 +10647,18 @@ fn render_draft_masked(
     // member reference is checked against. Dropped from the rendering, the
     // commands rebuilt a bridge whose members did not exist, and the copy would
     // not commit.
+    // An interface another one names (bond member, VLAN parent) or that
+    // shortest path bridging names (a port of the bridge) is configuration
+    // even with nothing set on it: dropping it would leave the name dangling.
+    let spb_ports = draft.spb.interfaces.iter().map(|p| p.name.as_str()).chain(
+        draft
+            .spb
+            .services
+            .iter()
+            .flat_map(|s| &s.attachments)
+            .chain(draft.spb.bvids.iter().flat_map(|b| &b.attachments))
+            .map(|a| a.interface.as_str()),
+    );
     let enslaved: BTreeSet<&str> = draft
         .interfaces
         .iter()
@@ -10642,6 +10668,7 @@ fn render_draft_masked(
                 .map(String::as_str)
                 .chain(i.parent.as_deref())
         })
+        .chain(spb_ports)
         .collect();
     for (name, i) in &draft.interfaces {
         if !want("interface") {
@@ -11748,6 +11775,7 @@ fn render_draft_masked(
         }
         proto.push_str("    }\n");
     }
+    proto.push_str(&crate::spb_cli::show(&draft.spb));
     for (name, v) in &draft.vrrp {
         proto.push_str(&format!("    vrrp {name} {{\n"));
         if let Some(i) = &v.interface {
@@ -14421,6 +14449,10 @@ name = "eth1"
 zone = "wan"
 address = "192.0.2.1/24"
 address6 = "2001:db8:1::1/64"
+[[interface]]
+name = "eth2"
+hw-id = "52:54:00:00:02:01"
+mtu = 1522
 [protocols]
 router-id = "10.0.0.1"
 
@@ -14478,6 +14510,34 @@ bfd = true
 auth-type = "hmac-sha256"
 auth-key = "secret123"
 auth-key-id = 1
+
+# A bridge whose System ID comes from its port's NIC.
+[protocols.spb]
+bridge-priority = 4096
+sp-source-id = 42
+hello-interval = 2
+auth-type = "hmac-sha256"
+auth-key = "spbsecret"
+[[protocols.spb.interface]]
+name = "eth2"
+metric = 20
+port-id = 32770
+[[protocols.spb.bvid]]
+vid = 4051
+mode = "spbm"
+ect = 2
+[[protocols.spb.bvid]]
+vid = 100
+mode = "spbv"
+spvid = 101
+[[protocols.spb.service]]
+isid = 10000
+bvid = 4051
+transmit = false
+[[protocols.spb.spbv-mac]]
+mac = "01:00:5e:00:00:01"
+vid = 100
+receive = false
 
 [protocols.bgp]
 local-as = 65001
@@ -14607,6 +14667,11 @@ action = "reject"
             "set policy route-map to-peers rule 10 set next-hop 192.0.2.9",
             "set protocols multicast pim rp-address 10.0.0.9",
             "set protocols multicast pim interface eth0",
+            "set protocols spb bridge-priority 4096",
+            "set protocols spb interface eth2 port-id 32770",
+            "set protocols spb bvid 100 spvid 101",
+            "set protocols spb service 10000 transmit false",
+            "set protocols spb spbv-mac 01:00:5e:00:00:01 receive false",
             "set evpn instance tenant-a vni 10100",
             "set evpn instance tenant-a rt-import rt:65001:100",
             "set evpn ip-vrf blue l3-vni 10999",

@@ -306,6 +306,8 @@ protocols bfd-auth-key-id
 protocols bfd-auth-type
 protocols bgp
 protocols blackhole
+protocols bridge-priority
+protocols bvid
 protocols cluster-id
 protocols community
 protocols connected
@@ -320,6 +322,7 @@ protocols ebgp-multihop
 protocols ebgp-require-policy
 protocols echo
 protocols echo-interval
+protocols ect
 protocols enabled
 protocols evpn
 protocols export
@@ -331,6 +334,7 @@ protocols flowspec-min-prefix
 protocols graceful-restart
 protocols graceful-restart-period
 protocols hello-interval
+protocols hello-multiplier
 protocols hold-time
 protocols id
 protocols igmp
@@ -342,16 +346,21 @@ protocols isis
 protocols kernel
 protocols l2-to-l1-leaking
 protocols large-community
+protocols learned-macs
 protocols level
 protocols link-state
 protocols local-as
 protocols max-length
+protocols max-lsps
 protocols max-prefix
 protocols member
 protocols metric
 protocols min-rx
 protocols min-tx
 protocols mld
+protocols mode
+protocols mt-id
+protocols multicast-entries
 protocols multipath
 protocols network
 protocols network-type
@@ -362,6 +371,7 @@ protocols ospf
 protocols passive
 protocols passive-interface
 protocols password
+protocols port-id
 protocols preempt
 protocols prefix-length
 protocols priority
@@ -369,6 +379,7 @@ protocols priority-decrement
 protocols query-interval
 protocols query-response-interval
 protocols rd
+protocols receive
 protocols redistribute
 protocols redistribute-metric
 protocols reject-invalid
@@ -384,7 +395,9 @@ protocols rp-address
 protocols rtr
 protocols rtr-refresh
 protocols shutdown
+protocols sp-source-id
 protocols spt-threshold
+protocols spvid
 protocols srpolicy
 protocols static
 protocols stub-area
@@ -395,9 +408,12 @@ protocols table
 protocols totally-nssa-area
 protocols totally-stubby-area
 protocols track-interface
+protocols transmit
 protocols ttl-security
+protocols unicast-entries
 protocols update-source
 protocols via
+protocols vid
 protocols virtual-address
 protocols vrf
 protocols vrid

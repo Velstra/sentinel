@@ -239,6 +239,15 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
+        fallback: "shortest path bridging is off; the routing daemon starts without it",
+        find: |a| errors([crate::spb::validate(a)]),
+        neutralise: |a| {
+            if crate::spb::validate(a).is_err() {
+                a.protocols.spb = None;
+            }
+        },
+    },
+    Rule {
         fallback: "sshd keeps its default LogLevel",
         find: |a| errors(a.services.ssh.loglevel.as_deref().map(ssh_loglevel)),
         neutralise: |a| {

@@ -173,6 +173,11 @@ pub struct VelstraConfig {
     /// encapsulation. Omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     srv6: Option<Srv6Out>,
+    /// Shortest Path Bridging: the bridge's ports and where its customers
+    /// attach. Omitted without `protocols spb`, and on an image whose agent
+    /// does not forward SPB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spb: Option<crate::spb_dataplane::SpbOut>,
     /// The box addresses the configuration itself names (static interface
     /// addresses and VRRP virtual addresses). Not emitted: the agent resolves
     /// `dst-local` from what the box actually holds. Kept for the offline
@@ -1525,6 +1530,7 @@ fn compile_noted(
                 peers: e.srv6_peers.clone(),
             }
         }),
+        spb: crate::spb_dataplane::compile(appliance),
     }
 }
 

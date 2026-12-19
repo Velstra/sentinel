@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/54db70306c1d975d8c33e17f51ee709e610d030b";
+      url = "github:Velstra/fabric/1f27efa7aff781c3588f081b788a7a29f245ead6";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -40,7 +40,7 @@
     # The Wren routing daemon (BGP/OSPF/IS-IS/RIP/Babel/VRRP control plane).
     # Source only — stable Rust, built with nixpkgs' rustc (no flake of its own).
     wren = {
-      url = "github:Velstra/wren/53510761c9d0c6c629da9fd4e47174944d9fa020";
+      url = "github:Velstra/wren/547c96f6e41ef088d09843c1039c5fe4c116ba93";
       flake = false;
     };
   };
@@ -246,6 +246,11 @@
         # The peer-observation integration test exercises real pinned HTTPS.
         SENTINEL_CURL_BIN = "${pkgs.curl.bin}/bin/curl";
         SENTINEL_TEST_PYTHON_BIN = "${pkgs.python3}/bin/python3";
+        # What the pinned wren and agent support, compiled in, so a sentinel
+        # run without its wrapper still refuses what the image cannot run. The
+        # wrapper sets the same lists; these win (src/spb.rs `features`).
+        SENTINEL_BUILD_WREN_FEATURES = wrenFeatures;
+        SENTINEL_BUILD_VELSTRA_FEATURES = velstraFeatures;
         # Test the actual wrapper variable names without bringing Nix/VM
         # sources into the Rust source filter or depending on tool store paths.
         SENTINEL_TEST_TOOL_PINS = lib.concatStringsSep " " (
@@ -316,7 +321,9 @@
             ''} \
             --set SENTINEL_JOURNALCTL_BIN ${pkgs.systemd}/bin/journalctl \
             --set SENTINEL_WREN_BIN       ${wrenPkg}/bin/wren \
+            --set SENTINEL_WREN_FEATURES  ${lib.escapeShellArg wrenFeatures} \
             --set SENTINEL_VELSTRA_BIN    ${velstra}/bin/velstra \
+            --set SENTINEL_VELSTRA_FEATURES ${lib.escapeShellArg velstraFeatures} \
             --set SENTINEL_LSBLK_BIN      ${pkgs.util-linux}/bin/lsblk \
             --set SENTINEL_INSTALL_BIN    ${pkgs.coreutils}/bin/install \
             --set SENTINEL_MKDIR_BIN      ${pkgs.coreutils}/bin/mkdir \
@@ -372,6 +379,24 @@
         # image build hermetic — the daemon is exercised by the checks.bgp VM.
         doCheck = false;
       };
+      # What the pinned wren knows beyond the routing protocols every supported
+      # pin has, read from its source. Sentinel refuses a section the daemon
+      # would refuse (wren rejects the whole file for one unknown table), so a
+      # commit on an image with an older wren says so instead of taking routing
+      # down at the next reload. `[spb]` lives in wren-config's spb.rs.
+      wrenFeatures = lib.concatStringsSep " " (
+        [ "routing" ]
+        ++ lib.optional (builtins.pathExists "${wren}/crates/wren-config/src/spb.rs") "spb"
+      );
+      # The same for the pinned agent: it refuses an `[spb]` table it does not
+      # know, so Sentinel renders one, and accepts SPB attachments, only when
+      # the agent's config crate has the section.
+      velstraFeatures = lib.concatStringsSep " " (
+        [ "firewall" ]
+        ++ lib.optional (builtins.pathExists "${fabric}/velstra-config/src/spb.rs") "spb"
+      );
+      # Shortest path bridging end to end needs both halves in the image.
+      spbPinned = lib.hasInfix "spb" wrenFeatures && lib.hasInfix "spb" velstraFeatures;
 
       # --- the velstra eBPF/XDP agent (needs nightly + rust-src + bpf-linker) -
       # fenix's `complete` nightly bundles rust-src, which the BPF target's
@@ -445,7 +470,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-AwZEGD/ipPwis/9hrRwPEK6yATvinyv0ehMMgBvMFZ8=";
+      ebpfHash = "sha256-ypqiTcj1qtTEZC4eWPq893DD5hQiXQe2nh8sb8Y40CA=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
@@ -2113,6 +2138,10 @@
       #   nix build .#checks.x86_64-linux.commit -L
       checks.${system} = {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
+        # IEEE 802.1aq end to end (three bridges, two customers). Registered
+        # while the pinned wren and agent both carry SPB; a null name leaves
+        # the attribute out.
+        ${if spbPinned then "spb" else null} = import ./nix/spb-test.nix { inherit pkgs self; };
         service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };
         observe-readonly = import ./nix/observe-readonly-test.nix { inherit pkgs self; };
@@ -2152,6 +2181,7 @@
           inherit pkgs self;
           kernelPackages = pkgs.linuxPackages_6_12;
           label = "6-12";
+          spb = lib.hasInfix "spb" velstraFeatures;
         };
         # The image's own kernel, not a look-alike: the object must load on
         # exactly what ships.
@@ -2159,6 +2189,7 @@
           inherit pkgs self;
           kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
           label = "6-18";
+          spb = lib.hasInfix "spb" velstraFeatures;
         };
         ota-stage = import ./nix/ota-stage-test.nix { inherit pkgs self; };
         ota-publication-failure = import ./nix/ota-stage-test.nix {
