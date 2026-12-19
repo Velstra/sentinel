@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- **Local accounts can no longer read routing keys from the compiled
+  daemon tables** (1.0.0 to 1.0.7). `/run/sentinel/wren.toml` and
+  `/run/sentinel/velstra.toml` were written with the process umask, 0644
+  root:root, at boot and at every commit. `wren.toml` carries the OSPF,
+  IS-IS, BGP and BFD keys in clear and `velstra.toml` the conntrack-sync
+  secret of an HA pair, which the console and the API withhold from
+  read-only accounts; any local account, a read-only one included, could
+  read them from these files. Both tables are now written 0640 root:wheel,
+  the mode of the saved configuration they are compiled from, and the
+  temporary file beside each table is created fresh, without following a
+  link, before it is renamed over the table. On a box where accounts outside
+  `wheel` can log in, consider changing those keys after the upgrade.
+
 ## [1.0.7]
 
 See the [1.0.7 release notes](docs/src/release-notes-1.0.7.md) for what to do before upgrading.
