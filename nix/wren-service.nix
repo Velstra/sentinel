@@ -156,6 +156,11 @@ in
       startLimitIntervalSec = 0;
       # The daemon serves (and the `show` client connects to) this socket.
       serviceConfig = {
+        # /run/sentinel/wren.toml is 0640, group wheel: root:wheel, or
+        # <operator>:wheel when an operator's own session wrote it. Wren runs
+        # as root without CAP_DAC_OVERRIDE, so it reads the second kind only
+        # through the group.
+        SupplementaryGroups = [ "wheel" ];
         RuntimeDirectory = "wren";
         ReadWritePaths = [ "/run/velstra/ha" ];
         # The clock-step helper's inputs and state: Wren must neither forge

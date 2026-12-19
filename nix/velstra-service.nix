@@ -255,6 +255,11 @@ in
         # enforcement goes on and off without rebuilding the unit. The braced
         # form would pass one argument containing spaces.
         ExecStart = "${cfg.package}/bin/velstra run --iface \${VELSTRA_IFACE} --config /run/sentinel/velstra.toml --query-socket /run/velstra/query.sock --portal-socket /run/velstra/portal.sock --mapping-socket /run/velstra/mapping.sock $VELSTRA_FLOWSPEC_ARGS";
+        # The compiled table is 0640, group wheel: written by root it is
+        # root:wheel, written by an operator's own session <operator>:wheel.
+        # The agent runs as root without CAP_DAC_OVERRIDE, so it reads the
+        # second kind only through the group.
+        SupplementaryGroups = [ "wheel" ];
         RuntimeDirectory = "velstra";
         RuntimeDirectoryMode = "0700";
         RuntimeDirectoryPreserve = "yes";
