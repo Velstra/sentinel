@@ -145,6 +145,65 @@ if ! grep -q "commit ok" "$work/seed.log"; then
   exit 1
 fi
 
+# A shortest-path bridge, on two links of its own: SPB ports and attachments
+# carry no zone and are not IS-IS interfaces, and the backbone port has room
+# for the 22-byte backbone header. Seeded apart from the rest because an image
+# whose routing daemon predates SPB refuses `protocols spb` on purpose
+# (SENTINEL_WREN_FEATURES), and one whose agent predates it refuses customer
+# attachments (SENTINEL_VELSTRA_FEATURES) — there those panes are left empty
+# and the cases that commit them say they were skipped, rather than the whole
+# suite running on an appliance the seed never reached. Any other refusal is
+# still fatal. Only the suites that exercise the SPB page get the bridge: the
+# peer suites add config-sync peers, which an SPB bridge refuses (they would
+# share its System ID).
+seed_spb() {
+  SENTINEL_CONFIG="$work/config.toml" "$bin" configure \
+    --config "$work/config.toml" --no-apply > "$work/seed-spb.log" 2>&1 <<'CLI' || true
+set interface eth2 hw-id 52:54:00:00:01:02
+set interface eth2 mtu 1522
+set interface eth3 hw-id 52:54:00:00:01:03
+set protocols spb system-id 0200.5e00.0001
+set protocols spb interface eth2 metric 20
+set protocols spb bvid 4051 mode spbm
+set protocols spb service 10000 bvid 4051
+set protocols spb bvid 100 mode spbv
+set protocols spb bvid 100 spvid 101
+set protocols spb spbv-mac 01:00:5e:00:00:01 vid 100
+commit
+save
+CLI
+  export CONSOLE_SPB_ATTACH=0
+  if grep -q "commit ok" "$work/seed-spb.log"; then
+    export CONSOLE_SPB=1
+    SENTINEL_CONFIG="$work/config.toml" "$bin" configure \
+      --config "$work/config.toml" --no-apply > "$work/seed-spb-attach.log" 2>&1 <<'CLI' || true
+set protocols spb service 10000 attachment eth3 vid 100
+commit
+save
+CLI
+    if grep -q "commit ok" "$work/seed-spb-attach.log"; then
+      export CONSOLE_SPB_ATTACH=1
+    elif grep -q "does not forward shortest path bridging" "$work/seed-spb-attach.log"; then
+      echo "note: this image's agent has no SPB; the attachment cases are skipped" >&2
+    else
+      echo "the SPB attachment seed was refused:" >&2
+      cat "$work/seed-spb-attach.log" >&2
+      exit 1
+    fi
+  elif grep -q "does not support shortest path bridging" "$work/seed-spb.log"; then
+    echo "note: this image's routing daemon has no SPB; the SPB cases are skipped" >&2
+    export CONSOLE_SPB=0
+  else
+    echo "the SPB seed was refused:" >&2
+    cat "$work/seed-spb.log" >&2
+    exit 1
+  fi
+}
+export CONSOLE_SPB=0 CONSOLE_SPB_ATTACH=0
+case "${CONSOLE_TEST_FILE:-console.test.mjs}" in
+  console.test.mjs | settings-index.mjs) seed_spb ;;
+esac
+
 # Relative document/token paths exercise process-boundary normalization too.
 (cd "$work" && exec "$bin" api --listen "127.0.0.1:$port" --config config.toml \
   --token-file token --no-apply) >"$work/api.log" 2>&1 &

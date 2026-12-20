@@ -286,3 +286,51 @@ async fn a_generated_preshared_key_is_returned_once_by_the_commit_that_made_it()
         "the document showed the generated key"
     );
 }
+
+/// [`secret_state`] for the SPB bridge fixture, whose key the every-secret
+/// fixture cannot hold.
+fn spb_secret_state() -> (Arc<ApiState>, String) {
+    let path = temp_config();
+    redact::spb_secret_fixture(&path);
+    let mut configured = Arc::try_unwrap(state(path.clone())).ok().unwrap();
+    configured.tokens_dir = path.parent().unwrap().join("tokens");
+    sync_user_tokens(&configured).unwrap();
+    let vera = open_test_session(&configured, "vera");
+    (Arc::new(configured), vera)
+}
+
+/// The SPB authentication key goes the way of every other protocol key: no
+/// caller reads it through `GET /config` or the document, and a read written
+/// straight back keeps it.
+#[tokio::test]
+async fn the_spb_authentication_key_is_read_by_nobody_and_kept_on_write_back() {
+    let (st, vera) = spb_secret_state();
+    let key = redact::SPB_AUTH_KEY;
+    assert_eq!(saved_secrets(&st.config_path), [key.to_string()].into());
+    let app = router(st.clone());
+    for token in [TOKEN, vera.as_str()] {
+        let resp = app
+            .clone()
+            .oneshot(get("/api/v1/config", Some(token)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_string(resp).await;
+        assert!(!body.contains(key), "the read showed the key: {body}");
+        assert!(body.contains(REDACTED), "{body}");
+        let resp = app
+            .clone()
+            .oneshot(put("/api/v1/config", token, &body))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let answer = body_string(resp).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(saved_secrets(&st.config_path), [key.to_string()].into());
+        let text = std::fs::read_to_string(&st.config_path).unwrap();
+        assert!(!text.contains(REDACTED), "the marker was saved:\n{text}");
+    }
+    let (toml, _) = document_for(&app, &vera).await;
+    assert!(!toml.contains(key), "the document showed the key:\n{toml}");
+    assert!(toml.contains(REDACTED), "{toml}");
+}

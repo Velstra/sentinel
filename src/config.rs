@@ -2073,6 +2073,9 @@ pub struct Protocols {
     /// IS-IS configuration, if the protocol is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isis: Option<Isis>,
+    /// Shortest Path Bridging (IEEE 802.1aq), if the protocol is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spb: Option<Spb>,
     /// BGP-4 configuration, if the protocol is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgp: Option<Bgp>,
@@ -2112,6 +2115,7 @@ impl Protocols {
             && self.ripng.is_none()
             && self.babel.is_none()
             && self.isis.is_none()
+            && self.spb.is_none()
             && self.bgp.is_none()
             && self.vrrp.is_empty()
             && self.vrfs.is_empty()
@@ -2432,6 +2436,211 @@ pub struct Isis {
         skip_serializing_if = "Option::is_none"
     )]
     pub auth_key_id: Option<u16>,
+}
+
+/// Shortest Path Bridging (`[protocols.spb]`, IEEE 802.1aq / RFC 6329): SPBM
+/// (MAC-in-MAC, 802.1ah) and SPBV (Q-in-Q, 802.1ad) on the bridge's
+/// network-to-network ports.
+///
+/// The routing daemon runs it as its own level-1 IS-IS instance, separate from
+/// `[protocols.isis]`: point-to-point adjacencies only, and a port is either an
+/// SPB port or an IS-IS one, never both. What it computes is a forwarding
+/// database (B-MAC/B-VID → port, per-I-SID multicast trees), which the daemon
+/// streams to a data plane; nothing is programmed into the kernel. Every field
+/// maps 1:1 onto the daemon's `[spb]` table; [`crate::spb`] checks it with the
+/// daemon's own rules so a commit is refused here rather than at reload.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Spb {
+    /// The bridge's nodal B-MAC, which is also its IS-IS System ID
+    /// (`"0200.5e00.0001"` or `"02:00:5e:00:00:01"`). Unset ⇒ the first SPB
+    /// interface's own address: its `mac` if set, else its `hw-id`.
+    #[serde(default, rename = "system-id", skip_serializing_if = "Option::is_none")]
+    pub system_id: Option<String>,
+    /// The 16-bit bridge priority: the high half of the Bridge Identifier the
+    /// ECT tie-breakers work on. A multiple of 4096. Defaults to 32768.
+    #[serde(
+        default,
+        rename = "bridge-priority",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bridge_priority: Option<u16>,
+    /// The 20-bit SPSourceID in this bridge's SPBM multicast addresses. Must be
+    /// unique in the region. Defaults to the low 20 bits of the System ID.
+    #[serde(
+        default,
+        rename = "sp-source-id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sp_source_id: Option<u32>,
+    /// The IS-IS topology the instance runs in. Defaults to 0.
+    #[serde(default, rename = "mt-id", skip_serializing_if = "Option::is_none")]
+    pub mt_id: Option<u16>,
+    /// The area address, in hex (`"00"`, `"49.0001"`). Defaults to `"00"`, the
+    /// area a stand-alone SPB bridge uses (RFC 6329 §9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    /// Seconds between Hellos. Defaults to 10.
+    #[serde(
+        default,
+        rename = "hello-interval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hello_interval: Option<u16>,
+    /// Hellos missed before an adjacency is dropped (2–100). Defaults to 3.
+    #[serde(
+        default,
+        rename = "hello-multiplier",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hello_multiplier: Option<u16>,
+    /// The most LSPs from other bridges the SPB database holds. Defaults to
+    /// 4096.
+    #[serde(default, rename = "max-lsps", skip_serializing_if = "Option::is_none")]
+    pub max_lsps: Option<u32>,
+    /// The data plane's unicast forwarding entries: SPBM B-MACs per B-VID plus
+    /// SPBV customer MACs (1–1048576). Unset ⇒ the agent's 16384.
+    #[serde(
+        default,
+        rename = "unicast-entries",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unicast_entries: Option<u32>,
+    /// The data plane's multicast trees: one per source bridge and I-SID, plus
+    /// SPBV group trees (1–1048576). Unset ⇒ the agent's 16384.
+    #[serde(
+        default,
+        rename = "multicast-entries",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub multicast_entries: Option<u32>,
+    /// Customer MACs the data plane learns at this bridge (1–262144). Unset ⇒
+    /// the agent's 8192.
+    #[serde(
+        default,
+        rename = "learned-macs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub learned_macs: Option<u32>,
+    /// PDU authentication, as for IS-IS: `"none"`, `"text"`, `"hmac-md5"`
+    /// (RFC 5304) or `"hmac-sha256"` (RFC 5310). Unset ⇒ none.
+    #[serde(default, rename = "auth-type", skip_serializing_if = "Option::is_none")]
+    pub auth_type: Option<String>,
+    /// The password or HMAC key. Required with any `auth-type` but `"none"`.
+    #[serde(default, rename = "auth-key", skip_serializing_if = "Option::is_none")]
+    pub auth_key: Option<String>,
+    /// The Key ID sent with `"hmac-sha256"`. Defaults to 1.
+    #[serde(
+        default,
+        rename = "auth-key-id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auth_key_id: Option<u16>,
+    /// The network-to-network ports SPB runs on, in order: the first one names
+    /// the default System ID.
+    #[serde(default, rename = "interface", skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<SpbInterface>,
+    /// The B-VIDs (SPBM) and Base VIDs (SPBV).
+    #[serde(default, rename = "bvid", skip_serializing_if = "Vec::is_empty")]
+    pub bvids: Vec<SpbBvid>,
+    /// SPBM services: I-SIDs, each on one B-VID.
+    #[serde(default, rename = "service", skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<SpbService>,
+    /// SPBV MAC addresses, each on one Base VID.
+    #[serde(default, rename = "spbv-mac", skip_serializing_if = "Vec::is_empty")]
+    pub spbv_macs: Vec<SpbvMac>,
+}
+
+impl Spb {
+    /// Asked of the serializer, for the reason spelled out at
+    /// [`Services::is_empty`].
+    pub fn is_empty(&self) -> bool {
+        toml::to_string(self).is_ok_and(|s| s.trim().is_empty())
+    }
+}
+
+/// One SPB network-to-network port (`[[protocols.spb.interface]]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpbInterface {
+    /// The interface, a declared `[[interface]]`.
+    pub name: String,
+    /// The SPB link metric, 1–16777214. Defaults to 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric: Option<u32>,
+    /// The 16-bit port identifier: four bits of priority, twelve of port number
+    /// (non-zero, unique). Defaults to `0x8000` plus the port's position.
+    #[serde(default, rename = "port-id", skip_serializing_if = "Option::is_none")]
+    pub port_id: Option<u16>,
+}
+
+/// One SPB VID (`[[protocols.spb.bvid]]`): an SPBM B-VID or an SPBV Base VID.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpbBvid {
+    /// The VID, 1–4094.
+    pub vid: u16,
+    /// `"spbm"` or `"spbv"`. Required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The ECT algorithm index 1–16 (`00-80-C2-01` … `00-80-C2-10`). Defaults
+    /// to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ect: Option<u8>,
+    /// SPBV only, and required there: this bridge's SPVID for the Base VID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spvid: Option<u16>,
+    /// SPBV only: the customer ports (or VLANs on them) whose frames enter
+    /// this Base VID. Data plane only; the routing daemon never sees them.
+    #[serde(default, rename = "attachment", skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<SpbAttachment>,
+}
+
+/// Where a customer meets the bridge (`[[protocols.spb.service.attachment]]`,
+/// `[[protocols.spb.bvid.attachment]]`): a port, or one VLAN on it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpbAttachment {
+    /// The customer port: a declared interface that is not an SPB port.
+    pub interface: String,
+    /// The customer VLAN on the port, 1–4094: its tagged frames join, and lose
+    /// the tag. Absent (or 0): the port's frames no VLAN attachment claims (a
+    /// service), or its untagged frames (an SPBV Base VID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vid: Option<u16>,
+}
+
+/// One SPBM service (`[[protocols.spb.service]]`): an I-SID on a B-VID.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpbService {
+    /// The 24-bit I-SID.
+    pub isid: u32,
+    /// The SPBM B-VID the I-SID is carried on. Required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bvid: Option<u16>,
+    /// T: this bridge transmits on the I-SID. Defaults to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transmit: Option<bool>,
+    /// R: this bridge receives on the I-SID. Defaults to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receive: Option<bool>,
+    /// The customer ports (or VLANs on them) carried in this I-SID. Data plane
+    /// only; the routing daemon never sees them.
+    #[serde(default, rename = "attachment", skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<SpbAttachment>,
+}
+
+/// One SPBV address (`[[protocols.spb.spbv-mac]]`): a group or unicast MAC on
+/// a Base VID.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpbvMac {
+    /// The MAC address.
+    pub mac: String,
+    /// The SPBV Base VID it belongs to. Required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vid: Option<u16>,
+    /// T: transmit allowed. Defaults to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transmit: Option<bool>,
+    /// R: receive allowed. Defaults to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receive: Option<bool>,
 }
 
 /// A VRRP virtual router (RFC 5798) — first-hop redundancy / firewall HA: a
@@ -12164,6 +12373,7 @@ impl Appliance {
         out.extend(crate::fabric::credential_warnings(self));
         out.extend(crate::compile::destination_zone_warnings(self));
         out.extend(crate::compile::rule_key_warnings(self));
+        out.extend(crate::spb::warnings(self));
         out.extend(self.compile_contract_warnings());
         // An encrypted upstream named by hostname cannot be reached until
         // something resolves that hostname, and that something has to be

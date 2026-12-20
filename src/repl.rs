@@ -879,13 +879,7 @@ impl Drop for Rollback {
 /// Write `bytes` to `path` via a temp file + rename, so a reader never sees a
 /// half-written config.
 fn atomic_install(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::system::write_compiled(path, bytes)
 }
 
 /// Restore a config file to a snapshot taken before the apply: rewrite the old
@@ -2542,11 +2536,30 @@ const OP_SHOW_BFD: &[Cand] = &[
     ("sessions", "BFD session table"),
     ("peers", "BFD session table"),
 ];
+/// `run show spb <Tab>`: the daemon's SPB views.
+const OP_SHOW_SPB: &[Cand] = &[
+    ("adjacency", "ports, neighbours, states and refused Hellos"),
+    ("database", "the SPB IS-IS link-state database"),
+    (
+        "fdb",
+        "the computed forwarding database (unicast / multicast / spbv)",
+    ),
+    ("path", "the path to a bridge (<system-id> [ect <n>])"),
+];
+const OP_SHOW_SPB_FDB: &[Cand] = &[
+    ("unicast", "B-MAC/B-VID → port"),
+    ("multicast", "per-I-SID trees"),
+    ("spbv", "SPVID trees and SPBV addresses"),
+];
 const OP_SHOW_TOP: &[Cand] = &[
     ("interfaces", "live interfaces and addresses"),
     ("ip", "IPv4: route / bgp / ospf / rip"),
     ("ipv6", "IPv6: route / ospf3 / ripng"),
     ("isis", "IS-IS adjacencies / interfaces / database"),
+    (
+        "spb",
+        "shortest path bridging: adjacency / database / fdb / path",
+    ),
     ("babel", "Babel neighbours / routes"),
     ("vrrp", "VRRP virtual-router state"),
     ("ha", "leased HA authority and standby readiness"),
@@ -3549,6 +3562,10 @@ const PROTOCOLS_NODES: &[Cand] = &[
     ("ripng", "RIPng (IPv6): interfaces, redistribution"),
     ("babel", "Babel (dual-stack): interfaces, redistribution"),
     ("isis", "IS-IS: interfaces, system-id, area, level"),
+    (
+        "spb",
+        "shortest path bridging (802.1aq): ports, B-VIDs, I-SID services",
+    ),
     ("bgp", "BGP-4: local-as, networks, neighbors"),
     ("vrrp", "VRRP virtual router (first-hop redundancy)"),
     ("vrf", "a VRF (named isolated routing table)"),
@@ -3682,6 +3699,105 @@ const ISIS_AUTH_TYPES: &[Cand] = &[
         "HMAC-MD5 digest (RFC 5304) — the vendor default",
     ),
     ("hmac-sha256", "HMAC-SHA-256 digest (RFC 5310) — preferred"),
+];
+/// `protocols spb <Tab>` — the bridge's identity, its timers, and the four
+/// kinds of object it holds.
+const SPB_FIELDS: &[Cand] = &[
+    (
+        "system-id",
+        "the nodal B-MAC (default: the first port's mac / hw-id)",
+    ),
+    (
+        "bridge-priority",
+        "bridge priority for ECT tie-breaking (multiple of 4096)",
+    ),
+    (
+        "sp-source-id",
+        "SPSourceID for SPBM multicast (default: low 20 bits of system-id)",
+    ),
+    ("mt-id", "the IS-IS topology (default 0)"),
+    ("area", "the area address in hex (default 00)"),
+    ("hello-interval", "seconds between Hellos (default 10)"),
+    (
+        "hello-multiplier",
+        "Hellos missed before an adjacency drops (2-100)",
+    ),
+    (
+        "max-lsps",
+        "LSPs from other bridges held at most (default 4096)",
+    ),
+    (
+        "unicast-entries",
+        "data plane unicast forwarding entries (default 16384)",
+    ),
+    (
+        "multicast-entries",
+        "data plane multicast trees (default 16384)",
+    ),
+    (
+        "learned-macs",
+        "customer MACs the data plane learns (default 8192)",
+    ),
+    (
+        "auth-type",
+        "PDU auth: none / text / hmac-md5 / hmac-sha256",
+    ),
+    ("auth-key", "the shared password or HMAC key"),
+    ("auth-key-id", "the wire key id (hmac-sha256 only)"),
+    (
+        "interface",
+        "a network-to-network port (<if> metric|port-id)",
+    ),
+    (
+        "bvid",
+        "a B-VID (spbm) or Base VID (spbv) and its ECT algorithm",
+    ),
+    (
+        "service",
+        "an SPBM I-SID on a B-VID (<i-sid> bvid|transmit|receive)",
+    ),
+    ("spbv-mac", "an SPBV group or unicast MAC on a Base VID"),
+];
+const SPB_IFACE_FIELDS: &[Cand] = &[
+    ("metric", "the SPB link metric (1-16777214, default 10)"),
+    (
+        "port-id",
+        "port identifier: 4 bits priority + 12 bits port number",
+    ),
+];
+const SPB_BVID_FIELDS: &[Cand] = &[
+    ("mode", "spbm (MAC-in-MAC) or spbv (Q-in-Q)"),
+    ("ect", "ECT algorithm 1-16 (00-80-C2-01 … 00-80-C2-10)"),
+    ("spvid", "this bridge's SPVID for an spbv Base VID"),
+    (
+        "attachment",
+        "an spbv edge: a customer port (or a VLAN on it)",
+    ),
+];
+const SPB_ATTACHMENT_FIELDS: &[Cand] = &[(
+    "vid",
+    "the customer VLAN on the port (none: the whole port / untagged)",
+)];
+const SPB_MODES: &[Cand] = &[
+    ("spbm", "SPB-MAC: 802.1ah MAC-in-MAC on a B-VID"),
+    ("spbv", "SPB-VID: 802.1ad Q-in-Q with per-bridge SPVIDs"),
+];
+const SPB_SERVICE_FIELDS: &[Cand] = &[
+    ("bvid", "the SPBM B-VID the I-SID is carried on"),
+    (
+        "transmit",
+        "this bridge transmits on the I-SID (true/false)",
+    ),
+    ("receive", "this bridge receives the I-SID (true/false)"),
+    (
+        "attachment",
+        "a customer port (or a VLAN on it) in the I-SID",
+    ),
+];
+const SPBV_MAC_FIELDS: &[Cand] = &[
+    ("vid", "the SPBV Base VID the address belongs to"),
+    ("transmit", "transmit allowed (true/false)"),
+    ("receive", "receive allowed (true/false)"),
 ];
 const VRRP_FIELDS: &[Cand] = &[
     ("interface", "the NIC the virtual router runs on"),
@@ -5580,6 +5696,30 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set", "protocols", "isis", "level"] => ISIS_LEVELS,
         ["set", "protocols", "isis", "auth-type"] => ISIS_AUTH_TYPES,
         ["set", "protocols", "isis", "l2-to-l1-leaking" | "bfd"] => BOOLS,
+        ["set" | "delete", "protocols", "spb"] => SPB_FIELDS,
+        ["set", "protocols", "spb", "auth-type"] => ISIS_AUTH_TYPES,
+        ["set" | "delete", "protocols", "spb", "interface", _name] => SPB_IFACE_FIELDS,
+        ["set" | "delete", "protocols", "spb", "bvid", _vid] => SPB_BVID_FIELDS,
+        ["set", "protocols", "spb", "bvid", _vid, "mode"] => SPB_MODES,
+        ["set" | "delete", "protocols", "spb", "service", _isid] => SPB_SERVICE_FIELDS,
+        ["set" | "delete", "protocols", "spb", "spbv-mac", _mac] => SPBV_MAC_FIELDS,
+        [
+            "set" | "delete",
+            "protocols",
+            "spb",
+            "service" | "bvid",
+            _key,
+            "attachment",
+            _if,
+        ] => SPB_ATTACHMENT_FIELDS,
+        [
+            "set",
+            "protocols",
+            "spb",
+            "service" | "spbv-mac",
+            _key,
+            "transmit" | "receive",
+        ] => BOOLS,
         ["set" | "delete", "protocols", "vrrp", _name] => VRRP_FIELDS,
         ["set", "protocols", "vrrp", _name, "preempt"] => BOOLS,
         // Global BFD timing / authentication defaults.
@@ -5646,6 +5786,8 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["run", "show", "vpn"] => OP_VPN,
         ["run", "show", "ids"] => OP_IDS,
         ["run", "show", "bfd"] => OP_SHOW_BFD,
+        ["run", "show", "spb"] => OP_SHOW_SPB,
+        ["run", "show", "spb", "fdb"] => OP_SHOW_SPB_FDB,
         ["run", "clear"] => OP_CLEAR,
         ["run", "clear", "ids"] => OP_CLEAR_IDS,
         ["run", "clear", "portal"] => OP_CLEAR_PORTAL,
@@ -5992,9 +6134,73 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
         [
             "set" | "delete",
             "protocols",
-            "ospf" | "ospf3" | "rip" | "ripng" | "babel" | "isis" | "multicast",
+            "ospf" | "ospf3" | "rip" | "ripng" | "babel" | "isis" | "multicast" | "spb",
             "interface",
         ] => nics("interface"),
+        [
+            "set" | "delete",
+            "protocols",
+            "spb",
+            "service" | "bvid",
+            _,
+            "attachment",
+        ] => nics("customer port"),
+        [
+            "set",
+            "protocols",
+            "spb",
+            "service" | "bvid",
+            _,
+            "attachment",
+            _,
+            "vid",
+        ] => own_cands(&[PH_VLAN]),
+        // The SPB objects are keyed by what names them on the wire.
+        ["set" | "delete", "protocols", "spb", "bvid"] => own_cands(&[PH_VLAN]),
+        ["set" | "delete", "protocols", "spb", "service"] => {
+            own_cands(&[("<1-16777215>", "an I-SID")])
+        }
+        ["set" | "delete", "protocols", "spb", "spbv-mac"] => own_cands(&[PH_MAC]),
+        ["set", "protocols", "spb", "system-id"] => {
+            own_cands(&[("<xxxx.xxxx.xxxx>", "the bridge's nodal B-MAC")])
+        }
+        ["set", "protocols", "spb", "bridge-priority"] => {
+            own_cands(&[("<0-61440>", "a multiple of 4096")])
+        }
+        ["set", "protocols", "spb", "sp-source-id"] => {
+            own_cands(&[("<1-1048575>", "a 20-bit SPSourceID")])
+        }
+        ["set", "protocols", "spb", "mt-id"] => own_cands(&[("<0-4095>", "an IS-IS topology")]),
+        ["set", "protocols", "spb", "area"] => {
+            own_cands(&[("<area-hex>", "1-13 bytes of hex (00, 49.0001)")])
+        }
+        ["set", "protocols", "spb", "hello-multiplier"] => {
+            own_cands(&[("<2-100>", "Hellos missed before an adjacency drops")])
+        }
+        ["set", "protocols", "spb", "max-lsps"] => {
+            own_cands(&[("<64-32768>", "LSPs from other bridges")])
+        }
+        [
+            "set",
+            "protocols",
+            "spb",
+            "unicast-entries" | "multicast-entries",
+        ] => own_cands(&[("<1-1048576>", "data plane table entries")]),
+        ["set", "protocols", "spb", "learned-macs"] => {
+            own_cands(&[("<1-262144>", "learned customer MACs")])
+        }
+        ["set", "protocols", "spb", "interface", _n, "metric"] => {
+            own_cands(&[("<1-16777214>", "an SPB link metric")])
+        }
+        ["set", "protocols", "spb", "interface", _n, "port-id"] => {
+            own_cands(&[("<1-65535>", "a port identifier")])
+        }
+        ["set", "protocols", "spb", "bvid", _v, "ect"] => {
+            own_cands(&[("<1-16>", "an ECT algorithm index")])
+        }
+        ["set", "protocols", "spb", "bvid", _, "spvid"]
+        | ["set", "protocols", "spb", "service", _, "bvid"]
+        | ["set", "protocols", "spb", "spbv-mac", _, "vid"] => own_cands(&[PH_VLAN]),
         ["set", "protocols", "vrrp", _name, "interface"] => nics("interface"),
         ["set", "protocols", "static", _pfx, "dev"] => nics("interface"),
         ["set", "interface", _name, "parent"] => nics("parent interface"),

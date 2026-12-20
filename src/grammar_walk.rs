@@ -96,6 +96,23 @@ const BASE: &[&str] = &[
 ///
 /// Keyed on a path prefix; every matching entry's lines are applied, in order,
 /// on top of [`BASE`].
+/// eth0's zone and address moved to a spare port, so eth0 can be an SPB port.
+const SPB_ETH0: &[&str] = &[
+    "set interface eth4 zone lan",
+    "set interface eth4 address 10.0.0.1/24",
+    "delete interface eth0 zone",
+    "delete interface eth0 address",
+];
+
+/// The same, for eth0 as a backbone port, with room for the backbone header.
+const SPB_ETH0_NNI: &[&str] = &[
+    "set interface eth4 zone lan",
+    "set interface eth4 address 10.0.0.1/24",
+    "delete interface eth0 zone",
+    "delete interface eth0 address",
+    "set interface eth0 mtu 1522",
+];
+
 const CONTEXT: &[(&str, &[&str])] = &[
     (
         "fleet",
@@ -289,6 +306,47 @@ const CONTEXT: &[(&str, &[&str])] = &[
             "set protocols bgp neighbor fd00:20::1 remote-as 65002",
         ],
     ),
+    // A bridge needs an identity, a zoneless port and a VID before anything
+    // else in the section commits; `bvid 100` is the one the walk's VID
+    // positions name, and eth3 the customer port an attachment names.
+    (
+        "protocols spb",
+        &[
+            "set interface eth2 description backbone",
+            "set interface eth2 mtu 1522",
+            "set interface eth3 description customer",
+            "set protocols spb system-id 0200.5e00.0001",
+            "set protocols spb interface eth2",
+            "set protocols spb bvid 4051 mode spbm",
+            "set protocols spb bvid 100 mode spbm",
+        ],
+    ),
+    (
+        "protocols spb service",
+        &["set protocols spb service 10000 bvid 4051"],
+    ),
+    (
+        "protocols spb bvid 100 attachment",
+        &[
+            "set protocols spb bvid 100 mode spbv",
+            "set protocols spb bvid 100 spvid 101",
+        ],
+    ),
+    // The walk's NIC is eth0, a firewall port; an SPB port carries bridged
+    // frames only, so these leaves hand its zone to another port first.
+    ("protocols spb interface eth0", SPB_ETH0_NNI),
+    ("protocols spb service 10000 attachment eth0", SPB_ETH0),
+    ("protocols spb bvid 100 attachment eth0", SPB_ETH0),
+    (
+        "protocols spb spbv-mac",
+        &[
+            "set protocols spb bvid 200 mode spbv",
+            "set protocols spb bvid 200 spvid 201",
+            "set protocols spb bvid 100 mode spbv",
+            "set protocols spb bvid 100 spvid 101",
+            "set protocols spb spbv-mac 02:00:00:00:00:01 vid 200",
+        ],
+    ),
     ("policy route", &["set policy route x1 table 100"]),
     ("multiwan policy", &["set multiwan policy x1 uplink eth0"]),
     ("evpn instance", &["set evpn instance x1 vni 100"]),
@@ -367,6 +425,16 @@ fn from_hint(ph: &str) -> &'static str {
         "<1-4294967295>" => "65001",
         "<0-4294967295>" => "100",
         "<1-4094>" => "100",
+        "<1-16777215>" => "10000",
+        "<1-16777214>" => "20",
+        "<1-1048575>" => "7",
+        "<0-4095>" => "5",
+        "<0-61440>" => "4096",
+        "<2-100>" => "4",
+        "<64-32768>" => "2048",
+        "<1-16>" => "2",
+        "<area-hex>" => "49.0001",
+        "<xxxx.xxxx.xxxx>" => "0200.5e00.0002",
         "<id,…>" => "100,200",
         "<0-255>" => "10",
         "<0-128>" => "64",

@@ -4,6 +4,46 @@
 
 ### Added
 
+- **Shortest path bridging (IEEE 802.1aq), experimental** (`protocols spb`).
+  A bridge runs SPB as its own IS-IS instance: backbone ports
+  (`interface <if> metric|port-id`), SPBM B-VIDs and SPBV Base VIDs
+  (`bvid <vid> mode spbm|spbv`, `ect`, `spvid`), I-SID services
+  (`service <isid> bvid|transmit|receive`), SPBV addresses
+  (`spbv-mac <mac> vid`), identity and timers (`system-id`,
+  `bridge-priority`, `sp-source-id`, `mt-id`, `area`, `hello-interval`,
+  `hello-multiplier`, `max-lsps`) and the IS-IS authentication schemes
+  (`auth-type`, `auth-key`, `auth-key-id`). The System ID defaults to the
+  `mac`, else the `hw-id`, of the SPB port whose name sorts first, and every
+  commit warns until it is pinned. Customer ports, whole or one
+  VLAN, join a service or an SPBV Base VID with `attachment <if> [vid <n>]`.
+  `unicast-entries`, `multicast-entries` and `learned-macs` size the data
+  plane's forwarding tables.
+  `sentinel show spb [adjacency|database|fdb|path]` and the console's
+  Routing → SPB page show the bridge. Commit refuses everything the routing
+  daemon and the agent would refuse, under the CLI's names, plus an SPB port
+  that is an IS-IS interface, undeclared or in a zone, a backbone port whose
+  MTU has no room for the backbone header (22 bytes for SPBM, 4 for SPBV),
+  and SPB on an HA pair or with config-sync peers (members would share one
+  System ID), and SPB without a zoned interface for the agent's firewall.
+  SPB ports run promiscuous, since they receive frames for other stations'
+  addresses. An SPB port is no way into the bridge: commit refuses
+  addresses and every other layer-3 setting on it, it has no IPv6 and
+  answers no ARP, and the nftables table `sentinel_spb_isolation` drops IP
+  and ARP on it at the host's input, forward and output hooks. If that
+  table cannot be installed, a commit fails; a boot continues with the SPB
+  ports held down and `show spb` says why. A port taken out of SPB gets a
+  fresh link's kernel parameters back at once. An SPB port must be a
+  physical port, not a bridge, bond, VLAN or tunnel device. Without
+  these, a customer could reach SSH and the console through an SPB port,
+  which has no zone and so no firewall. The feature lists of the pinned
+  wren and agent are compiled into the binary as well as set by the
+  wrapper, so a sentinel run without its wrapper still refuses SPB on an
+  image that cannot run it. An image
+  whose routing daemon predates SPB refuses `protocols spb`; one whose agent
+  predates it runs the control plane only and refuses attachments and table
+  sizes. The wren
+  pin moves to 547c96f and the fabric pin to 1f27efa, which carry SPB.
+
 - **Register with a fabric controller as a fabric host** (`[fabric]`,
   Velstra/sentinel#2). A fabric controller programs an EVPN-learned MAC only
   when its VTEP is a host it knows. The appliance now registers itself
@@ -24,6 +64,16 @@
   (`WatchConfig`) is not part of this, by maintainer decision:
   controller-driven changes stay with fleet management. Deleting `[fabric]`
   does not remove the host from the controller.
+
+### Security
+
+- **The compiled routing and agent tables are no longer world-readable**
+  (1.0.0 to 1.0.7). `/run/sentinel/wren.toml` and `velstra.toml` were
+  written with the process umask, mode 0644, at boot and at every commit.
+  `wren.toml` carries the OSPF, IS-IS, BGP and BFD keys in clear, which
+  the console and the API withhold from read-only accounts, and any local
+  account could read it. Both tables are now written 0640, group `wheel`,
+  like the saved configuration.
 
 ### Changed
 

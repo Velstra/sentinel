@@ -1,4 +1,6 @@
-{ pkgs, self, kernelPackages, label }:
+# `spb`: the pinned agent carries the 802.1aq datapath, whose five TC programs
+# must verify too (the flake decides it from the agent's source).
+{ pkgs, self, kernelPackages, label, spb ? false }:
 let
   packages = self.packages.x86_64-linux;
   programs = [
@@ -9,6 +11,8 @@ let
     "velstra_egress_v6_state" "velstra_egress_v4_state" "velstra_masquerade"
     "velstra_bum" "velstra_icmp_nat" "velstra_egress_icmp" "velstra_deferred_snat"
     "velstra_related" "velstra_related_egress" "velstra_related_egress_apply"
+  ] ++ pkgs.lib.optionals spb [
+    "velstra_spb" "velstra_spbm_uni" "velstra_spbm_nni" "velstra_spbv_uni" "velstra_spbv_nni"
   ];
 in pkgs.testers.runNixOSTest {
   name = "sentinel-ebpf-verifier-${label}";

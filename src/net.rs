@@ -2584,7 +2584,7 @@ pub(crate) const AGENT_ENV: &str = "/run/sentinel/velstra.env";
 const AGENT_UNIT: &str = "velstra.service";
 /// The routing daemon's control socket, which is also where its FlowSpec feed
 /// comes from. One socket, one daemon.
-const WREN_SOCKET: &str = "/run/wren/wren.sock";
+pub(crate) const WREN_SOCKET: &str = "/run/wren/wren.sock";
 const API_UNIT: &str = "sentinel-api.service";
 const API_LISTENER: &str = "/run/sentinel/api-listener.json";
 /// A restart the API is owed: its env file changed in a commit that has not
@@ -4107,6 +4107,12 @@ fn agent_environment_for_iface(appliance: &Appliance, iface: &str) -> String {
 pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     preflight_login_accounts(appliance)?;
     crate::ipsec_guards::prepare(appliance)?;
+    // Before any link is configured: a new SPB port comes up closed. At boot a
+    // failure holds the SPB ports down instead of failing the whole apply.
+    let spb_held_down = matches!(
+        crate::spb_isolation::apply(appliance, mode)?,
+        crate::spb_isolation::Isolation::HeldDown(_)
+    );
     networkd_inputs_safe(appliance)?;
     let ifaces = &appliance.interfaces;
 
@@ -4237,6 +4243,8 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
         }
     }
 
+    let spb_ports = crate::spb_dataplane::forwarding_ports(appliance);
+    let spb_isolated = crate::spb_isolation::ports(appliance);
     // C20: the captive portal's URI, announced in DHCP option 114 by the DHCP
     // server on the gated zone's own interface. Derived here, once, from the
     // same address the portal binds — a second derivation would eventually point
@@ -4364,6 +4372,19 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                     || crate::ha::guarded_interfaces(appliance).contains(&i.name))
             {
                 body.push_str("\n[Link]\nActivationPolicy=manual\n");
+            }
+            // A port of an 802.1aq bridge receives frames for other stations'
+            // addresses (customer MACs, other bridges' B-MACs, SPBM group
+            // addresses), which the NIC's own filter would drop.
+            if spb_ports.contains(&i.name) {
+                body.push_str("\n[Link]\nPromiscuous=yes\n");
+            }
+            // And has no presence of the bridge's own on it (spb_isolation).
+            if spb_isolated.contains(&i.name) {
+                body.push_str(crate::spb_isolation::NETWORK);
+                if spb_held_down {
+                    body.push_str("\n[Link]\nActivationPolicy=down\n");
+                }
             }
             // 802.1Q port membership on a VLAN-aware bridge (appended as its own
             // [BridgeVLAN] section; empty for a non-filtering port).
@@ -5021,7 +5042,9 @@ fn routing_sysctls(appliance: &Appliance) -> BTreeMap<String, String> {
 /// `.network` unit, where it belongs; splitting on "does networkd express it"
 /// rather than on "is it IPv4" keeps each setting in the one place that owns it,
 /// instead of having networkd and a sysctl file quietly disagree.
-fn link_sysctls(appliance: &Appliance) -> Vec<(&'static str, String, &'static str, String)> {
+pub(crate) fn link_sysctls(
+    appliance: &Appliance,
+) -> Vec<(&'static str, String, &'static str, String)> {
     let mut out = Vec::new();
     let disabled = |key: &str| {
         appliance
@@ -5033,9 +5056,18 @@ fn link_sysctls(appliance: &Appliance) -> Vec<(&'static str, String, &'static st
     };
     let ipv4_off = disabled("net.ipv4.ip_forward");
     let ipv6_off = disabled("net.ipv6.conf.all.forwarding");
+    let spb = crate::spb_isolation::ports(appliance);
     for i in &appliance.interfaces {
         let p = &i.ip;
         let name = &i.name;
+        // An SPB port gets its own set and nothing the interface blocks say:
+        // commit refuses every layer-3 setting on it anyway.
+        if spb.contains(name) {
+            for (dir, knob, value) in crate::spb_isolation::SYSCTLS {
+                out.push((*dir, name.clone(), *knob, (*value).to_string()));
+            }
+            continue;
+        }
         // Changing either global routing gate can reset per-link settings.
         // Reassert the same desired values networkd renders after that change,
         // including on an otherwise unchanged commit that heals kernel drift.

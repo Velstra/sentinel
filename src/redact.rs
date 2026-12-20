@@ -604,6 +604,41 @@ const EVERY_SECRET: &[&str] = &[
     "vpn openconnect user alice password zq-openconnect-password",
 ];
 
+/// A saved SPB bridge with an authentication key. Not part of
+/// [`EVERY_SECRET`]: that fixture has config-sync peers, and a member that
+/// syncs its configuration may not run SPB (two bridges, one System ID).
+#[cfg(test)]
+pub(crate) fn spb_secret_fixture(path: &std::path::Path) -> Appliance {
+    let _ = std::fs::remove_file(path);
+    let mut session = crate::session::Session::load(path).expect("empty session");
+    for line in SPB_SECRET {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        session
+            .set(&words)
+            .unwrap_or_else(|e| panic!("fixture line {line:?}: {e:#}"));
+    }
+    session.save(Some(path)).expect("the fixture validates");
+    Appliance::load(path).expect("the fixture loads")
+}
+
+/// The SPB authentication key [`spb_secret_fixture`] sets.
+#[cfg(test)]
+pub(crate) const SPB_AUTH_KEY: &str = "zq-spb-auth-key";
+
+#[cfg(test)]
+const SPB_SECRET: &[&str] = &[
+    "system hostname bridge",
+    "system group ops permission read-write",
+    "system login vera group ops",
+    "interface eth0 zone mgmt",
+    "interface eth1 hw-id 52:54:00:00:01:01",
+    "interface eth1 mtu 1522",
+    "protocols spb interface eth1",
+    "protocols spb bvid 4051 mode spbm",
+    "protocols spb auth-type hmac-sha256",
+    "protocols spb auth-key zq-spb-auth-key",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,6 +772,33 @@ mod tests {
             assert!(!shown.iter().any(|s| s == credential), "{credential} shown");
         }
         assert!(shown.iter().any(|s| s == "zq-ipsec-psk"), "{shown:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The SPB key, which [`EVERY_SECRET`] cannot hold, the same way: printed
+    /// where secrets are, withheld where they are not. It is a protocol key
+    /// like the IS-IS one, not a machine credential.
+    #[test]
+    fn an_spb_authentication_key_is_withheld_from_every_view() {
+        let dir = std::env::temp_dir().join(format!("sentinel-redact-spb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = spb_secret_fixture(&dir.join("spb.toml"));
+        assert_eq!(every_secret_value(&a), [SPB_AUTH_KEY]);
+        let views = |level| {
+            let shown = appliance(&a, level).unwrap();
+            let text = crate::session::render_appliance(&shown);
+            let lines = crate::session::flatten_config(&text).join("\n");
+            format!(
+                "{text}{lines}{}{}",
+                crate::session::render_appliance_for_reading(&shown),
+                serde_json::to_string(&shown).unwrap()
+            )
+        };
+        assert!(views(Disclosure::Full).contains(SPB_AUTH_KEY));
+        assert!(views(Disclosure::NoMachineCredential).contains(SPB_AUTH_KEY));
+        let text = views(Disclosure::NoSecrets);
+        assert!(!text.contains(SPB_AUTH_KEY), "{text}");
+        assert!(text.contains(REDACTED), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

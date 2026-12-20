@@ -2614,6 +2614,51 @@ pub fn page() -> String {
         <div class="card"><h3>Adjacencies</h3><pre class="out" id="show-isis">…</pre></div>
       </div>
 
+      <div class="tabpane hidden" data-tab="spb">
+        <div class="card"><div class="grid" id="igp-spb"></div></div>
+        <p class="lede inset" style="margin:0 0 var(--space-4)">A bridge needs a system ID, its ports and at least one VID; services ride on an SPBM B-VID.</p>
+      <details class="ledemore"><summary>Details</summary><p>SPB ports carry no zone and are not IS-IS interfaces. An SPBM B-VID carries I-SID services in MAC-in-MAC; an SPBV VID is a VLAN with its own SPVID, bridged over shortest-path trees.</p></details>
+        <div class="section">
+          <h3>Ports</h3>
+          <span class="spacer"></span>
+          <button class="btn" id="togglespbif" disabled data-config-loading aria-busy="true" title="Loading configuration…">New port</button>
+        </div>
+        <div class="card addpanel hidden" id="addspbifpanel"></div>
+        <div id="spbiflist"></div>
+        <div class="section">
+          <h3>VIDs</h3>
+          <span class="spacer"></span>
+          <button class="btn" id="togglespbvid" disabled data-config-loading aria-busy="true" title="Loading configuration…">New VID</button>
+        </div>
+        <div class="card addpanel hidden" id="addspbvidpanel"></div>
+        <div id="spbvidlist"></div>
+        <div class="section">
+          <h3>Services</h3>
+          <span class="spacer"></span>
+          <button class="btn" id="togglespbsvc" disabled data-config-loading aria-busy="true" title="Loading configuration…">New service</button>
+        </div>
+        <div class="card addpanel hidden" id="addspbsvcpanel"></div>
+        <div id="spbsvclist"></div>
+        <div class="section">
+          <h3>Attachments</h3>
+          <span class="spacer"></span>
+          <label class="inline"><span>on</span><select id="spbattachon"></select></label>
+          <button class="btn" id="togglespbatt" disabled data-config-loading aria-busy="true" title="Loading configuration…">New attachment</button>
+        </div>
+        <div class="card addpanel hidden" id="addspbattpanel"></div>
+        <div id="spbattlist"></div>
+        <div class="section">
+          <h3>SPBV addresses</h3>
+          <span class="spacer"></span>
+          <button class="btn" id="togglespbmac" disabled data-config-loading aria-busy="true" title="Loading configuration…">New address</button>
+        </div>
+        <div class="card addpanel hidden" id="addspbmacpanel"></div>
+        <div id="spbmaclist"></div>
+        <div class="card"><h3>Instance</h3><pre class="out" id="show-spb">…</pre></div>
+        <div class="card"><h3>Adjacencies</h3><pre class="out" id="show-spb-adj">…</pre></div>
+        <div class="card"><h3>Forwarding database</h3><pre class="out" id="show-spb-fdb">…</pre></div>
+      </div>
+
       <div class="tabpane hidden" data-tab="rip">
         <div class="card"><div class="grid" id="igp-rip"></div></div>
         <div class="card"><h3>State</h3><pre class="out" id="show-rip">…</pre></div>
@@ -4684,6 +4729,9 @@ const VOCAB = {{
 // Longest matching path wins, and `null` means the field is free text after all.
 const PATH_VOCAB = {{
   "protocols vrf": {{ import: null, export: null }},
+  // A service rides on an SPBM B-VID and an SPBV address on an SPBV VID.
+  "protocols spb service": {{ bvid: () => spbVids("spbm") }},
+  "protocols spb spbv-mac": {{ vid: () => spbVids("spbv") }},
   // And the other way about: a word too general to answer anywhere becomes an
   // answerable one here. A user group holds the remote-access accounts this
   // box has; `user` elsewhere is a login on somebody else's SMTP relay.
@@ -4815,6 +4863,18 @@ const PATH_DEFAULTS = {{
   }},
   "protocols ospf3": {{ "instance-id": "0", "redistribute-metric": "20" }},
   "protocols bfd": {{ "auth-key-id": "1" }},
+  // spb.rs: DEFAULT_*; a port's metric and an ECT index are 802.1aq's own,
+  // and the data plane's table sizes the agent's.
+  // `mode` has none — a VID is SPBM or SPBV because somebody said which — and
+  // naming the empty one here keeps the multi-WAN default off the box.
+  "protocols spb": {{
+    "bridge-priority": "32768", "hello-interval": "10", "hello-multiplier": "3",
+    "max-lsps": "4096", area: "00", "mt-id": "0", metric: "10", ect: "1",
+    "unicast-entries": "16384", "multicast-entries": "16384", "learned-macs": "8192",
+    transmit: "true", receive: "true", mode: "",
+    "sp-source-id": "the low 20 bits of the system id",
+    "system-id": "the first port's MAC",
+  }},
   // A burst left alone is one second's worth of the limit, which is what
   // "a hundred a second" already means to the person who typed it.
   "firewall rule": {{ burst: "one second's worth of the limit" }},
@@ -4952,6 +5012,7 @@ const PATH_EXAMPLES = {{
   "protocols ospf": {{ area: "0.0.0.0" }},
   "protocols ospf3": {{ area: "0.0.0.0" }},
   "protocols isis": {{ area: "49.0001" }},
+  "protocols spb": {{ "system-id": "0200.5e00.0001" }},
 }};
 function exampleOf(key) {{
   let best = "";
@@ -5063,6 +5124,17 @@ const PATH_NUM = {{
   // Ports per host and the port they start at: figures with a range the
   // appliance already bounds, and a unit that says which of the two is which.
   "nat source": {{ "cgnat-block-size": [1, 65535, "ports"] }},
+  // A bridge's figures, from spb.rs. `vid` is 0 on an attachment (the whole
+  // port, untagged); an SPBV address's must be one of the SPBV VIDs.
+  "protocols spb": {{
+    "bridge-priority": [0, 61440], "sp-source-id": [1, 1048575], "mt-id": [0, 4094],
+    "hello-interval": [1, 65535, "s"], "hello-multiplier": [2, 100],
+    "max-lsps": [64, 32768, "LSPs"], "auth-key-id": [0, 65535],
+    "unicast-entries": [1, 1048576], "multicast-entries": [1, 1048576],
+    "learned-macs": [1, 262144],
+    metric: [1, 16777214], "port-id": [1, 65535], ect: [1, 16],
+    spvid: [1, 4094], bvid: [1, 4094], vid: [0, 4094],
+  }},
 }};
 function boundsOf(key) {{
   for (const prefix of Object.keys(PATH_NUM)) {{
@@ -8446,6 +8518,87 @@ const IGP_ISIS = [
   ["#", "How fast it notices"],
   ["hello-interval", "Hello (s)"], ["bfd", "BFD", ["", "true", "false"]],
 ];
+// Shortest path bridging (IEEE 802.1aq): an IS-IS instance of its own that
+// builds layer-2 trees, so its settings are a bridge's, not a router's. The
+// ports, VIDs, services and addresses are objects below the mask.
+const IGP_SPB = [
+  ["#", "Identity"],
+  ["system-id", "System id"], ["bridge-priority", "Bridge priority"],
+  ["sp-source-id", "SP source id"], ["area", "Area"], ["mt-id", "Topology id"],
+  ["#", "How fast it notices"],
+  ["hello-interval", "Hello interval"], ["hello-multiplier", "Hello multiplier"],
+  ["#", "How much it holds"],
+  ["max-lsps", "LSP limit"], ["unicast-entries", "Unicast entries"],
+  ["multicast-entries", "Multicast trees"], ["learned-macs", "Learned MACs"],
+  ["#", "Who it trusts"],
+  ["auth-type", "Auth", ["", "none", "text", "hmac-md5", "hmac-sha256"]],
+  ["auth-key", "Auth key"], ["auth-key-id", "Key id"],
+];
+const SPB_PORT = [["metric", "Metric"], ["port-id", "Port id"]];
+// A VID is either an SPBM backbone VID, which carries I-SID services, or an
+// SPBV VID, which is a customer VLAN and needs an SPVID of its own.
+const SPB_VID = [
+  ["mode", "Mode", ["", "spbm", "spbv"]],
+  ["ect", "ECT algorithm"], ["spvid", "SPVID"],
+];
+const SPB_SERVICE = [
+  ["bvid", "B-VID"],
+  ["transmit", "Transmit", ["", "true", "false"]],
+  ["receive", "Receive", ["", "true", "false"]],
+];
+const SPB_MAC = [
+  ["vid", "VID"],
+  ["transmit", "Transmit", ["", "true", "false"]],
+  ["receive", "Receive", ["", "true", "false"]],
+];
+// A customer port, or one VLAN on it, joining a service or an SPBV VID. No VID
+// (or 0) is the whole port, untagged.
+const SPB_ATTACHMENT = [["vid", "Customer VID"]];
+
+// The VIDs of one mode, configured or staged: a service names an SPBM B-VID and
+// an SPBV address an SPBV VID, and offering the other kind is offering a
+// refusal. `null` where there is none yet, so the box stays one to type in.
+function spbVids(mode) {{
+  const out = entriesUnder(lastLeaves, ["protocols", "spb", "bvid"])
+    .filter((r) => r.mode === mode).map((r) => r.name);
+  const wanted = new RegExp("^set protocols spb bvid (\\d+) mode " + mode + "$");
+  for (const entry of staged) {{
+    for (const command of entry.cmds) {{
+      const m = command.match(wanted);
+      if (m && !out.includes(m[1])) out.push(m[1]);
+    }}
+  }}
+  return out.length ? out : null;
+}}
+
+// What an attachment can join: every service, and every SPBV VID. Both carry
+// their attachments the same way, so one list serves both, as WireGuard peers
+// are one list under whichever interface is picked.
+function spbAttachTargets(ls) {{
+  const services = entriesUnder(ls, ["protocols", "spb", "service"])
+    .map((r) => ({{ value: "service " + r.name, text: "I-SID " + r.name }}));
+  const vids = entriesUnder(ls, ["protocols", "spb", "bvid"])
+    .filter((r) => r.mode === "spbv")
+    .map((r) => ({{ value: "bvid " + r.name, text: "SPBV VID " + r.name }}));
+  return services.concat(vids);
+}}
+
+// The attachments under one service or VID. One with a customer VID is a block
+// and arrives as rows; one without is a bare `attachment <if>` leaf, which the
+// rows do not see, so those are added by name.
+function spbAttachments(ls, target) {{
+  const prefix = ["protocols", "spb", ...target.split(" "), "attachment"];
+  const rows = entriesUnder(ls, prefix);
+  const have = new Set(rows.map((r) => r.name));
+  const node = prefix.slice(0, -1).join(" ");
+  for (const l of ls) {{
+    if (l.node !== node || l.path[l.path.length - 1] !== "attachment") continue;
+    for (const name of String(l.value).split(",")) {{
+      if (name && !have.has(name)) {{ have.add(name); rows.push({{ name }}); }}
+    }}
+  }}
+  return rows;
+}}
 const IGP_RIP = [
   ["interface", "Interfaces", null, "list"], redist("rip"),
   ["redistribute-metric", "Redistribute metric"],
@@ -8910,6 +9063,76 @@ async function refreshSystem() {{
 // The routing section, all of it. One reader for ten protocols, because the
 // alternative — a view per protocol — is how BGP ended up looking like a
 // different product from the six interior protocols beside it.
+// The bridge's objects: ports, VIDs, services, the attachments that join
+// customers to them, and SPBV addresses.
+function renderSpb(ls) {{
+  renderObjects({{
+    listId: "spbiflist", allowBare: true, toggleId: "togglespbif",
+    toggleLabel: "New port", addId: "addspbifpanel", noun: "Port",
+    fields: SPB_PORT, nameHint: "eth2", nameLabel: "Interface",
+    nameHelp: "A declared interface with no zone that is not an IS-IS interface.",
+    path: (n) => `protocols spb interface ${{n}}`,
+    rows: entriesUnder(ls, ["protocols", "spb", "interface"]),
+    badge: (r) => ({{ text: "metric " + (r.metric || "10") }}),
+    empty: "No SPB ports configured.",
+  }});
+  renderObjects({{
+    listId: "spbvidlist", required: "mode", toggleId: "togglespbvid",
+    toggleLabel: "New VID", addId: "addspbvidpanel", noun: "VID",
+    fields: SPB_VID, nameHint: "4051", nameLabel: "VID", nameBounds: [1, 4094],
+    path: (n) => `protocols spb bvid ${{n}}`,
+    rows: entriesUnder(ls, ["protocols", "spb", "bvid"]),
+    badge: (r) => r.mode ? {{ text: r.mode }} : {{ text: "no mode", cls: "warn" }},
+    empty: "No SPB VIDs configured.",
+  }});
+  renderObjects({{
+    listId: "spbsvclist", required: "bvid", toggleId: "togglespbsvc",
+    toggleLabel: "New service", addId: "addspbsvcpanel", noun: "Service",
+    fields: SPB_SERVICE, nameHint: "10000", nameLabel: "I-SID", nameBounds: [1, 16777215],
+    path: (n) => `protocols spb service ${{n}}`,
+    rows: entriesUnder(ls, ["protocols", "spb", "service"]),
+    badge: (r) => r.bvid ? {{ text: "B-VID " + r.bvid }} : {{ text: "no B-VID", cls: "warn" }},
+    empty: "No I-SID services configured.",
+  }});
+
+  // Attachments belong to a service or an SPBV VID, so that is picked once in
+  // the toolbar, as a WireGuard peer's interface is.
+  const sel = $("spbattachon");
+  const chosen = sel.value;
+  const targets = spbAttachTargets(ls);
+  sel.textContent = "";
+  for (const t of targets) {{
+    const o = el("option", {{ value: t.value, text: t.text }});
+    if (t.value === chosen) o.setAttribute("selected", "selected");
+    sel.append(o);
+  }}
+  const target = sel.value || (targets[0] && targets[0].value) || "";
+  renderObjects({{
+    listId: "spbattlist", allowBare: true, toggleId: "togglespbatt",
+    toggleLabel: "New attachment", addId: "addspbattpanel", noun: "Attachment",
+    unavailable: target ? "" : "Add a service or an SPBV VID first.", parentFocusId: "spbattachon",
+    fields: SPB_ATTACHMENT, nameHint: "eth3", nameLabel: "Interface",
+    nameHelp: "A customer-facing interface with no zone; set a VID to attach one VLAN on it.",
+    // Asked with a placeholder — by the settings catalogue, or to build the
+    // form — it answers with the shape rather than whichever service the
+    // toolbar has picked, so the catalogue does not depend on what is seeded.
+    path: (n) => `protocols spb ${{String(n).startsWith("<") ? "service <isid>" : target}} attachment ${{n}}`,
+    rows: target ? spbAttachments(ls, target) : [],
+    badge: (r) => r.vid && r.vid !== "0" ? {{ text: "VLAN " + r.vid }} : {{ text: "whole port" }},
+    empty: target ? "Nothing attached to " + sel.selectedOptions[0].text + "." : "Add a service or an SPBV VID first.",
+  }});
+
+  renderObjects({{
+    listId: "spbmaclist", required: "vid", toggleId: "togglespbmac",
+    toggleLabel: "New address", addId: "addspbmacpanel", noun: "Address",
+    fields: SPB_MAC, nameHint: "01:00:5e:00:00:01", nameLabel: "MAC address",
+    path: (n) => `protocols spb spbv-mac ${{n}}`,
+    rows: entriesUnder(ls, ["protocols", "spb", "spbv-mac"]),
+    badge: (r) => r.vid ? {{ text: "VID " + r.vid }} : {{ text: "no VID", cls: "warn" }},
+    empty: "No SPBV addresses configured.",
+  }});
+}}
+
 async function refreshRouting() {{
   const ls = await leaves();
   const tab = currentTab("routing");
@@ -8922,6 +9145,7 @@ async function refreshRouting() {{
     ["igp-ospf", IGP_OSPF, "protocols ospf", "OSPFv2"],
     ["igp-ospf3", IGP_OSPF3, "protocols ospf3", "OSPFv3"],
     ["igp-isis", IGP_ISIS, "protocols isis", "IS-IS"],
+    ["igp-spb", IGP_SPB, "protocols spb", "SPB"],
     ["igp-rip", IGP_RIP, "protocols rip", "RIP"],
     ["igp-ripng", IGP_RIPNG, "protocols ripng", "RIPng"],
     ["igp-babel", IGP_BABEL, "protocols babel", "Babel"],
@@ -8999,6 +9223,7 @@ async function refreshRouting() {{
                           : {{ text: "no table", cls: "warn" }},
     empty: "No VRFs configured.",
   }});
+  renderSpb(ls);
 
   // Only the open protocol is asked what it is doing. Ten `show` calls to fill
   // panes nobody is looking at is a page that takes a second to open for
@@ -9010,6 +9235,9 @@ async function refreshRouting() {{
     ospf: [["show-ospf", "/api/v1/show/ip/ospf/neighbors"]],
     ospf3: [["show-ospf3", "/api/v1/show/ip/ospf3/neighbors"]],
     isis: [["show-isis", "/api/v1/show/isis/neighbors"]],
+    spb: [["show-spb", "/api/v1/show/spb"],
+          ["show-spb-adj", "/api/v1/show/spb/adjacency"],
+          ["show-spb-fdb", "/api/v1/show/spb/fdb"]],
     rip: [["show-rip", "/api/v1/show/ip/rip"]],
     ripng: [["show-ripng", "/api/v1/show/ipv6/ripng"]],
     babel: [["show-babel", "/api/v1/show/babel/neighbors"]],
@@ -9641,6 +9869,7 @@ const SECTIONS = [
     {{ v: "routing", tab: "ospf",   t: "OSPFv2", i: "star" }},
     {{ v: "routing", tab: "ospf3",  t: "OSPFv3", i: "star" }},
     {{ v: "routing", tab: "isis",   t: "IS-IS", i: "hex" }},
+    {{ v: "routing", tab: "spb",    t: "SPB", i: "layers" }},
     {{ v: "routing", tab: "rip",    t: "RIP", i: "loop" }},
     {{ v: "routing", tab: "ripng",  t: "RIPng", i: "loop" }},
     {{ v: "routing", tab: "babel",  t: "Babel", i: "mesh" }},
@@ -9696,6 +9925,7 @@ const TABS = {{
     {{ k: "ospf",   t: "OSPFv2",  n: "protocols ospf" }},
     {{ k: "ospf3",  t: "OSPFv3",  n: "protocols ospf3" }},
     {{ k: "isis",   t: "IS-IS",   n: "protocols isis" }},
+    {{ k: "spb",    t: "SPB",     n: "protocols spb" }},
     {{ k: "rip",    t: "RIP",     n: "protocols rip" }},
     {{ k: "ripng",  t: "RIPng",   n: "protocols ripng" }},
     {{ k: "babel",  t: "Babel",   n: "protocols babel" }},
@@ -9802,6 +10032,7 @@ const OWNERS = [
   [["protocols", "ospf"], "routing:ospf"],
   [["protocols", "ospf3"], "routing:ospf3"],
   [["protocols", "isis"], "routing:isis"],
+  [["protocols", "spb"], "routing:spb"],
   [["protocols", "rip"], "routing:rip"],
   [["protocols", "ripng"], "routing:ripng"],
   [["protocols", "babel"], "routing:babel"],
@@ -10273,6 +10504,7 @@ const ABOUT = {{
   "routing:ospf": "Exchange IPv4 routes with OSPFv2; choose an area and participating interfaces.",
   "routing:ospf3": "Exchange IPv6 routes using independent OSPFv3 adjacencies.",
   "routing:isis": "Exchange dual-stack routes; set a system ID and area before adding interfaces.",
+  "routing:spb": "Bridge layer 2 over shortest paths (IEEE 802.1aq); set the ports and B-VIDs, then the I-SID services.",
   "routing:rip": "Configure RIP for legacy IPv4 networks, with a maximum of fifteen hops.",
   "routing:ripng": "RIP for IPv6, with the same reach and the same limits.",
   "routing:babel": "Configure routing for wireless meshes and changing link conditions.",
@@ -11011,6 +11243,7 @@ $("runcapture").onclick = async () => {{
   btn.textContent = "Capture";
 }};
 $("wgtunnel").onchange = () => refreshWireguard();
+$("spbattachon").onchange = () => refreshRouting();
 $("pllist-pick").onchange = () => {{ $("plnew").value = ""; refreshRoutePolicy(true); }};
 $("rmlist-pick").onchange = () => {{ $("rmnew").value = ""; refreshRoutePolicy(true); }};
 // `oninput`, not `onchange`: a text field only fires change when it is left,
