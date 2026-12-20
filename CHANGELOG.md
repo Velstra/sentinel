@@ -75,6 +75,20 @@
   account could read it. Both tables are now written 0640, group `wheel`,
   like the saved configuration.
 
+- **Unbound with the 1.26.3 security fixes; three more glibc 2.44 branch
+  fixes.** nixos-26.11 still ships Unbound 1.26.2. The four patches NLnet
+  Labs published for 1.26.2 with the 1.26.3 advisories are applied to it:
+  a crafted answer from an authoritative server could crash the DNS64
+  resolver (CVE-2026-129515); CVE-2026-131913, CVE-2026-133557 and
+  CVE-2026-133569 are in the DNS-over-QUIC listener, which Sentinel's
+  Unbound does not build. glibc 2.44-95 gains the release/2.44 branch fixes
+  for CVE-2026-136270 (`OUTPUT_CHARSET` reaching setuid programs),
+  CVE-2026-146837 (`catopen` following a `LANG` that names a path) and
+  CVE-2026-146838 (`MB_CUR_MAX` of CP1255 and CP1258). The image CVE gate
+  waives CVE-2026-149763 and CVE-2026-150135 in `sudo_logsrvd`, the sudo log
+  server, which has no fixed release and never runs on the appliance, and no
+  longer carries three perl waivers that match nothing.
+
 ### Changed
 
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
