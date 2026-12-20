@@ -879,13 +879,7 @@ impl Drop for Rollback {
 /// Write `bytes` to `path` via a temp file + rename, so a reader never sees a
 /// half-written config.
 fn atomic_install(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::system::write_compiled(path, bytes)
 }
 
 /// Restore a config file to a snapshot taken before the apply: rewrite the old

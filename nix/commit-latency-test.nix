@@ -118,6 +118,24 @@ pkgs.testers.runNixOSTest {
         sudo_log = fw.succeed("journalctl -b -o cat _COMM=sudo | grep 'COMMAND=.*configure' || true")
         assert "admin :" in sudo_log, sudo_log
 
+    with subtest("a table an operator's own session writes stays readable by the daemons"):
+        # `sentinel apply` keeps the operator's uid: no escalation, the table
+        # is written directly (/run/sentinel is 0775 root:wheel) and only the
+        # reload goes through sudo. The table is <operator>:wheel 0640; the
+        # agent and wren run as root without CAP_DAC_OVERRIDE and read it
+        # through their wheel supplementary group, or not at all.
+        for unit in ("velstra.service", "wren.service"):
+            groups = fw.succeed(f"systemctl show -p SupplementaryGroups --value {unit}").split()
+            assert "wheel" in groups, (unit, groups)
+        out = fw.succeed("su admin -c 'sentinel apply /var/lib/sentinel/appliance.toml "
+                         "--out /run/sentinel/velstra.toml --reload velstra.service' 2>&1")
+        assert "reloaded velstra.service" in out, out
+        mode = fw.succeed("stat -c '%a %U %G' /run/sentinel/velstra.toml").strip()
+        assert mode == "640 admin wheel", mode
+        # A restart reads the table from scratch, not from what a reload kept.
+        fw.succeed("systemctl restart velstra.service")
+        fw.wait_until_succeeds("sentinel show firewall statistics | grep -q rx_packets", timeout=60)
+
     with subtest("an account outside wheel gains nothing"):
         status, out = fw.execute(session(["set system hostname nope", "commit", "exit"], "viewer") + " 2>&1")
         print(out)
