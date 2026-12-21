@@ -765,6 +765,29 @@ mod tests {
 
     #[test]
     fn captured_output_includes_what_children_write() {
+        // `captured` moves the process-wide descriptors 1 and 2, which every
+        // test thread in this binary shares; run alone in a child process.
+        use std::os::unix::process::CommandExt;
+        if std::env::args().next().as_deref() != Some("sentinel-captured-output-child") {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg0("sentinel-captured-output-child")
+                .args([
+                    "--exact",
+                    "console_setup::tests::captured_output_includes_what_children_write",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
         let ((), text) = captured(|| {
             // Straight to the descriptor: the test harness captures `println!`.
             let line = b"from this process\n";
