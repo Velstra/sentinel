@@ -65,15 +65,31 @@
   controller-driven changes stay with fleet management. Deleting `[fabric]`
   does not remove the host from the controller.
 
+### Changed
+
+- Contributions now use the Developer Certificate of Origin (DCO) instead of
+  a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
+  workflow are removed; a `DCO` check verifies sign-offs on pull requests.
+||||||| 684a68a
+
+## [1.0.8]
+
+See the [1.0.8 release notes](docs/src/release-notes-1.0.8.md) for what to do before upgrading.
+
 ### Security
 
-- **The compiled routing and agent tables are no longer world-readable**
-  (1.0.0 to 1.0.7). `/run/sentinel/wren.toml` and `velstra.toml` were
-  written with the process umask, mode 0644, at boot and at every commit.
-  `wren.toml` carries the OSPF, IS-IS, BGP and BFD keys in clear, which
-  the console and the API withhold from read-only accounts, and any local
-  account could read it. Both tables are now written 0640, group `wheel`,
-  like the saved configuration.
+- **Local accounts can no longer read routing keys from the compiled
+  daemon tables** (1.0.0 to 1.0.7). `/run/sentinel/wren.toml` and
+  `/run/sentinel/velstra.toml` were written with the process umask, 0644
+  root:root, at boot and at every commit. `wren.toml` carries the OSPF,
+  IS-IS, BGP and BFD keys in clear and `velstra.toml` the conntrack-sync
+  secret of an HA pair, which the console and the API withhold from
+  read-only accounts; any local account, a read-only one included, could
+  read them from these files. Both tables are now written 0640 root:wheel,
+  the mode of the saved configuration they are compiled from, and the
+  temporary file beside each table is created fresh, without following a
+  link, before it is renamed over the table. On a box where accounts outside
+  `wheel` can log in, consider changing those keys after the upgrade.
 
 - **Unbound with the 1.26.3 security fixes; three more glibc 2.44 branch
   fixes.** nixos-26.11 still ships Unbound 1.26.2. The four patches NLnet
@@ -89,11 +105,13 @@
   server, which has no fixed release and never runs on the appliance, and no
   longer carries three perl waivers that match nothing.
 
-### Changed
+### Fixed
 
-- Contributions now use the Developer Certificate of Origin (DCO) instead of
-  a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
-  workflow are removed; a `DCO` check verifies sign-offs on pull requests.
+- **IS-IS no longer stops after a link flap.** On wren 0.5.0 one link
+  going down ended the IS-IS receiver, and the instance stopped answering
+  until wren was restarted. Purged LSPs are no longer requested or kept
+  alive between routers. Wren moves to 957caf6 on its release/0.5 branch;
+  its version stays 0.5.0.
 
 ## [1.0.7]
 
