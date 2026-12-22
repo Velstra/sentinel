@@ -88,6 +88,18 @@
   controller-driven changes stay with fleet management. Deleting `[fabric]`
   does not remove the host from the controller.
 
+- **A refused first-boot seed says why on the console.** A document on a
+  NoCloud seed or a config drive that failed validation left the box on the
+  first-boot setup, which only said that there was no configuration; the
+  reason was in the journal, out of reach on a box without a network. The
+  setup, the login prompt and `sentinel show system` now give the device, the
+  file and the error, also for a document that is not valid TOML or cannot be
+  read, and for user data that was passed over when the metadata did not
+  configure the box. The login prompt, which anyone can read, leaves out
+  every configured value. The message stays until a configuration is committed.
+  It never carries a secret, and neither does the journal any more: a TOML
+  error used to log the line it was on, which could hold a key or a password.
+
 ### Changed
 
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
@@ -110,9 +122,14 @@
   - HA with a witness: a healthy member that restarted no longer stays fenced
     because the other one lost its data links or its agent but still talks to
     the witness. It takes over with an empty connection table after 10 s
-    (`peer-silence`). Update the witness together with both members.
+    (`peer-silence-ms`). Update the witness together with both members.
   - HA with a witness: a commit that takes longer to apply than the lease no
     longer fences both members when the standby holds no state.
+- **A boot stage that hangs no longer takes the console with it.**
+  `sentinel-boot` had no time limit, and every login prompt, the network and
+  the health check of a new image wait for it. It is now ended after ten
+  minutes: the consoles get a login prompt, and an image on trial fails its
+  health check and falls back to the other image.
 
 ## [1.0.8]
 

@@ -16,6 +16,9 @@
 #   - SSH and the web console are not reachable from another zone, while that
 #     zone does reach the box (a ping it admits: the positive control);
 #   - a reboot does not offer the setup again and keeps the configuration;
+#   - a sentinel-boot that hangs during the boot is ended by its start timeout:
+#     both consoles and tty2 get a login prompt, nothing opens on the network,
+#     and the next boot works with the same configuration ("static" only);
 #   - a box whose first boot imports a NoCloud seed never offers it.
 #
 # `addressing = "static"` gives the management NIC 192.0.2.1/24;
@@ -113,6 +116,12 @@ pkgs.testers.runNixOSTest {
         "tty1"
         "ttyS0"
       ];
+      # Hang the boot stage where the check asks for it, and do not wait the
+      # shipped ten minutes for its end.
+      services.velstra.bootTimeoutSec = 120;
+      systemd.services.sentinel-boot.script = lib.mkBefore ''
+        if [ -e /var/lib/sentinel/hang-at-boot ]; then sleep infinity; fi
+      '';
       virtualisation = {
         vlans = [
           1
@@ -234,6 +243,8 @@ pkgs.testers.runNixOSTest {
           fw.wait_until_succeeds("systemctl is-active sentinel-console-setup@ttyS0.service", timeout=120)
           fw.wait_until_succeeds("systemctl is-active sentinel-console-setup@tty1.service", timeout=60)
           check("factory: the configuration is the factory default", is_factory())
+          shown = fw.succeed("sentinel show system")
+          check("factory: without a seed nothing speaks of a refused one", "refused" not in shown, shown)
           check("factory: tty1's getty stays away while the setup asks there",
                 never_started("getty@tty1.service"), unit("getty@tty1.service", "ActiveState", "SubState"))
           addresses = fw.succeed("ip -o address show scope global").strip()
@@ -385,6 +396,45 @@ pkgs.testers.runNixOSTest {
               mgmt_ip = fw.succeed("ip -4 -o address show dev eth1 scope global").split()[3].split("/")[0]
           check("reboot: the web console answers on the saved address",
                 tcp_open(mgmt, mgmt_ip, 8443))
+
+          # ── a boot stage that hangs does not withhold the login prompt ────
+          if not dhcp:
+              # A blessed image: a failed boot is not retried under the check.
+              check("hang: the image is blessed", eventually("test -e /boot/EFI/Linux/sentinel-a.efi", timeout=120))
+              fw.succeed("touch /var/lib/sentinel/hang-at-boot")
+              fw.shutdown()
+              fw.start()
+              fw.wait_until_succeeds("systemctl show -p SubState --value sentinel-boot.service | grep -qx start",
+                                     timeout=60)
+              check("hang: the boot is waiting for sentinel-boot",
+                    unit("network.target", "ActiveState")["ActiveState"] == "inactive")
+              fw.succeed("systemctl start --no-block getty@tty2.service")
+              for number in ("1", "2"):
+                  fw.wait_until_tty_matches(number, "login:", timeout=240)
+              check("hang: tty1 and tty2 show a login prompt", True)
+              # The driver sees a line once it has ended: Enter ends the prompt's.
+              for _ in range(30):
+                  fw.send_console("\n")
+                  fw.sleep(2)
+                  if "login:" in fw.get_console_log():
+                      break
+              check("hang: ttyS0 shows a login prompt", "login:" in fw.get_console_log(), fw.get_console_log())
+              state = unit("sentinel-boot.service", "ActiveState", "Result")
+              check("hang: the start timeout ended sentinel-boot",
+                    state == {"ActiveState": "failed", "Result": "timeout"}, state)
+              check("hang: the boot goes on to its health verdict",
+                    eventually("systemctl is-active -q multi-user.target", timeout=120))
+              for name in ("velstra.service", "sshd.service"):
+                  check(f"hang: {name} does not run without it", never_started(name), unit(name, "ActiveState"))
+              check("hang: nothing reaches the box", not tcp_open(mgmt, mgmt_ip, 22))
+              check("hang: the saved configuration is unchanged", fw.succeed(f"sha256sum {saved}") == kept)
+              fw.succeed("rm /var/lib/sentinel/hang-at-boot")
+              fw.shutdown()
+              fw.start()
+              fw.wait_for_unit("sentinel-boot.service", timeout=300)
+              check("after a hang: the saved configuration is unchanged", fw.succeed(f"sha256sum {saved}") == kept)
+              fw.wait_until_succeeds("ss -Hltn 'sport = :8443' | grep -q LISTEN", timeout=120)
+              check("after a hang: the web console answers again", tcp_open(mgmt, mgmt_ip, 8443))
           fw.shutdown()
 
           # ── a seeded first boot never offers it ───────────────────────────

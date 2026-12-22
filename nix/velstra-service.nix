@@ -47,6 +47,13 @@ in
       '';
     };
 
+    bootTimeoutSec = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 600;
+      internal = true;
+      description = "How long sentinel-boot may run before systemd ends it.";
+    };
+
     interface = lib.mkOption {
       type = lib.types.str;
       example = "eth0";
@@ -94,6 +101,33 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        # The whole boot waits for this unit: networkd by the order above, then
+        # network.target, systemd-user-sessions and every getty, and with
+        # multi-user.target the verdict on the boot (boot-health.nix). A
+        # oneshot has no start timeout of its own, so a hang here meant no
+        # login prompt, no verdict and no return to the other image, for good.
+        #
+        # Ten minutes is more than a slow boot takes. What may wait here has
+        # its own limit: 30 s for udev, at most three times, and 60 s for each
+        # of at most three validator runs (saved, last-known-good,
+        # management-only), four and a half minutes in all. The rest is local
+        # work: a seed document has at most 4 MiB, and there is no network yet
+        # that a name or a feed could wait for. The time an operator needs for
+        # the disk passphrase is the mount's, before this starts.
+        #
+        # It is safe to end it anywhere. Every file it saves is replaced by a
+        # rename: the configuration is the old one, the whole new one, or not
+        # there yet, and then the next boot seeds again. A recovery from a
+        # transaction journal repeats while the journal is there. Everything
+        # else it writes is on a tmpfs.
+        #
+        # What follows is what any failure of this unit brings: the units that
+        # require it (velstra, wren, sshd, the API) do not start, zoned links
+        # stay down, and boot-health.py fails the boot. A boot on trial is
+        # retried and then falls back to the other image; a box already blessed
+        # stays up. A configured account can sign in only if it had been
+        # created, which is one of the last steps.
+        TimeoutStartSec = cfg.bootTimeoutSec;
       };
       script = ''
         mkdir -p /run/sentinel /var/lib/sentinel
@@ -114,6 +148,23 @@ in
           --config /var/lib/sentinel/appliance.toml \
           --out /run/sentinel/velstra.toml
       '';
+    };
+
+    # Why a first-boot seed was refused stands above the login prompts until a
+    # configuration is committed (src/seed_refusal.rs), which starts this unit
+    # again. It writes or removes a file in /run/issue.d and has every waiting
+    # agetty draw its prompt again. It is a notice only: no getty waits for it,
+    # and its failure is not the box's (`-`).
+    systemd.services.sentinel-seed-notice = lib.mkIf cfg.importDatasource {
+      description = "Say above the login prompt why a first-boot seed was refused";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "sentinel-boot.service" ];
+      unitConfig.RequiresMountsFor = [ "/var/lib/sentinel" ];
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = 30;
+        ExecStart = "-${cfg.sentinel}/bin/sentinel seed-notice --config /var/lib/sentinel/appliance.toml";
+      };
     };
 
     # Never boot dark (DP-01 class). sentinel-boot already refuses to render a
