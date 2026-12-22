@@ -383,10 +383,16 @@
       # pin has, read from its source. Sentinel refuses a section the daemon
       # would refuse (wren rejects the whole file for one unknown table), so a
       # commit on an image with an older wren says so instead of taking routing
-      # down at the next reload. `[spb]` lives in wren-config's spb.rs.
+      # down at the next reload. `[spb]` lives in wren-config's spb.rs, and the
+      # SPT Region keys (the MCID, the SPVID pool, `auto`, the digest
+      # convention) came to it together.
+      wrenSpbSource = "${wren}/crates/wren-config/src/spb.rs";
       wrenFeatures = lib.concatStringsSep " " (
         [ "routing" ]
-        ++ lib.optional (builtins.pathExists "${wren}/crates/wren-config/src/spb.rs") "spb"
+        ++ lib.optionals (builtins.pathExists wrenSpbSource) (
+          [ "spb" ]
+          ++ lib.optional (lib.hasInfix "digest-convention" (builtins.readFile wrenSpbSource)) "spb-region"
+        )
       );
       # The same for the pinned agent: it refuses an `[spb]` table it does not
       # know, so Sentinel renders one, and accepts SPB attachments, only when

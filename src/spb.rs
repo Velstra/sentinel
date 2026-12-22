@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 
-use crate::config::{Appliance, Spb};
+use crate::config::{Appliance, AutoOr, Spb};
 
 /// The largest configurable SPB link metric: `2^24 - 1` means "do not use this
 /// link" (RFC 6329 §15.1) and is reserved for that.
@@ -119,18 +119,28 @@ fn identity_port<'a>(a: &'a Appliance, spb: &Spb) -> Option<&'a crate::config::I
 /// changes with the port it comes from: deleting that port, renaming it or
 /// giving it another address makes every other bridge see a new one. Said at
 /// every commit until it is pinned.
+///
+/// Then what [`crate::spb_region::warnings`] has to say about the SPVIDs.
 pub(crate) fn warnings(a: &Appliance) -> Vec<String> {
-    let Some(spb) = a.protocols.spb.as_ref().filter(|s| s.system_id.is_none()) else {
+    let Some(spb) = &a.protocols.spb else {
         return Vec::new();
     };
-    let (Some(id), Some(port)) = (system_id(a), identity_port(a, spb)) else {
-        return Vec::new();
-    };
-    vec![format!(
-        "protocols spb: the System ID {id} is derived from {}'s address and changes with that \
-         port — the region would then see a new bridge; `set protocols spb system-id {id}` pins it",
-        port.name
-    )]
+    let mut out = Vec::new();
+    if spb.system_id.is_none()
+        && let (Some(id), Some(port)) = (system_id(a), identity_port(a, spb))
+    {
+        out.push(format!(
+            "protocols spb: the System ID {id} is derived from {}'s address and changes with that \
+             port — the region would then see a new bridge; `set protocols spb system-id {id}` \
+             pins it",
+            port.name
+        ));
+    }
+    out.extend(crate::spb_region::warnings(
+        spb,
+        daemon_features().as_deref(),
+    ));
+    out
 }
 
 /// Refuse a `protocols spb` the routing daemon would refuse, and the few
@@ -141,9 +151,9 @@ pub(crate) fn validate(a: &Appliance) -> Result<()> {
     let Some(spb) = &a.protocols.spb else {
         return Ok(());
     };
-    refuse_unsupported(
-        features(option_env!("SENTINEL_BUILD_WREN_FEATURES"), DAEMON_FEATURES).as_deref(),
-    )?;
+    let daemon = daemon_features();
+    refuse_unsupported(daemon.as_deref())?;
+    crate::spb_region::refuse_unsupported(spb, daemon.as_deref())?;
     refuse_shared_identity(a)?;
     let system_id = check_system_id(a, spb)?;
     check_globals(spb)?;
@@ -151,26 +161,25 @@ pub(crate) fn validate(a: &Appliance) -> Result<()> {
     check_interfaces(a, spb)?;
     let modes = check_bvids(spb)?;
     if modes.values().any(|m| *m == "spbm") {
-        let source = spb.sp_source_id.unwrap_or_else(|| {
-            (u32::from(system_id[3] & 0x0f) << 16)
-                | (u32::from(system_id[4]) << 8)
-                | u32::from(system_id[5])
-        });
-        if source == 0 {
+        let derived = (u32::from(system_id[3] & 0x0f) << 16)
+            | (u32::from(system_id[4]) << 8)
+            | u32::from(system_id[5]);
+        if spb.sp_source_id.is_none() && derived == 0 {
             bail!(
                 "protocols spb: an SPBM B-VID needs a non-zero sp-source-id, and the low 20 bits \
-                 of the system-id are zero — set `protocols spb sp-source-id <1-1048575>`"
+                 of the system-id are zero — set `protocols spb sp-source-id <1-1048575|auto>`"
             );
         }
     }
+    crate::spb_region::validate(spb)?;
     check_services(spb, &modes)?;
     check_spbv_macs(spb, &modes)?;
     crate::spb_dataplane::validate(a, spb)
 }
 
 /// What the image's wrapper says the routing daemon it ships supports, as
-/// space-separated words (`routing spb`). The appliance image sets it from the
-/// pinned daemon's source; off the appliance it is unset.
+/// space-separated words (`routing spb spb-region`). The appliance image sets
+/// it from the pinned daemon's source; off the appliance it is unset.
 const DAEMON_FEATURES: &str = "SENTINEL_WREN_FEATURES";
 
 /// A feature list: the one compiled in, else the wrapper's, else none.
@@ -187,6 +196,11 @@ pub(crate) fn features(compiled: Option<&'static str>, wrapper: &str) -> Option<
     compiled
         .map(str::to_owned)
         .or_else(|| std::env::var(wrapper).ok())
+}
+
+/// The feature list of the routing daemon this image ships.
+fn daemon_features() -> Option<String> {
+    features(option_env!("SENTINEL_BUILD_WREN_FEATURES"), DAEMON_FEATURES)
 }
 
 /// Refuse SPB when the routing daemon this image ships does not know `[spb]`.
@@ -252,7 +266,7 @@ fn check_system_id(a: &Appliance, spb: &Spb) -> Result<[u8; 6]> {
 }
 
 fn check_globals(spb: &Spb) -> Result<()> {
-    if let Some(id) = spb.sp_source_id {
+    if let Some(AutoOr::Value(id)) = spb.sp_source_id {
         if id == 0 {
             bail!(
                 "protocols spb sp-source-id 0 means \"not yet allocated\" (RFC 6329 §4.4); \
@@ -440,10 +454,9 @@ fn check_bvids(spb: &Spb) -> Result<BTreeMap<u16, &'static str>> {
                 bail!("protocols spb bvid {vid}: spvid is only for mode spbv")
             }
             ("spbv", None) => bail!(
-                "protocols spb bvid {vid}: mode spbv needs this bridge's spvid (automatic \
-                 allocation is not implemented)"
+                "protocols spb bvid {vid}: mode spbv needs this bridge's spvid (a VID, or auto)"
             ),
-            ("spbv", Some(spvid)) => {
+            ("spbv", Some(AutoOr::Value(spvid))) => {
                 if !(1..=4094).contains(&spvid) {
                     bail!("protocols spb bvid {vid} spvid {spvid}: not a usable VID (1–4094)");
                 }

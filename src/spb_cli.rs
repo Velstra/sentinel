@@ -13,6 +13,8 @@
 //! set protocols spb bvid 4051 mode spbm
 //! set protocols spb bvid 100 mode spbv
 //! set protocols spb bvid 100 spvid 101
+//! set protocols spb spvid-pool 101-199
+//! set protocols spb mcid-name Campus North
 //! set protocols spb service 10000 bvid 4051
 //! set protocols spb service 10000 attachment eth3 vid 300
 //! set protocols spb bvid 100 attachment eth4
@@ -25,7 +27,7 @@
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::{Spb, SpbAttachment, SpbBvid, SpbInterface, SpbService, SpbvMac};
+use crate::config::{AutoOr, Spb, SpbAttachment, SpbBvid, SpbInterface, SpbService, SpbvMac};
 
 /// A number written in decimal or, as bridge identifiers usually are, in hex
 /// with a `0x` prefix.
@@ -36,6 +38,25 @@ fn number<T: TryFrom<u64>>(field: &str, v: &str) -> Result<T> {
     };
     let wide = parsed.with_context(|| format!("protocols spb {field}: {v:?} is not a number"))?;
     T::try_from(wide).map_err(|_| anyhow::anyhow!("protocols spb {field}: {v} is out of range"))
+}
+
+/// A number, or `auto` to have the daemon allocate one.
+fn auto_or<T: TryFrom<u64>>(field: &str, v: &str) -> Result<AutoOr<T>> {
+    if v == "auto" {
+        return Ok(AutoOr::Auto);
+    }
+    number(field, v)
+        .map(AutoOr::Value)
+        .context("expected a number or auto")
+}
+
+/// A value as shown. An empty one is written `""`: a key with nothing after it
+/// would not be a value when the line is replayed.
+fn or_quotes(v: &str) -> String {
+    match v.trim() {
+        "" => "\"\"".to_string(),
+        v => v.to_string(),
+    }
 }
 
 fn switch(field: &str, v: &str) -> Result<bool> {
@@ -184,7 +205,7 @@ pub(crate) fn set(spb: &mut Spb, path: &[&str]) -> Result<()> {
                     b.mode = Some((*v).to_string());
                 }
                 "ect" => b.ect = Some(number("bvid ect", v)?),
-                "spvid" => b.spvid = Some(number("bvid spvid", v)?),
+                "spvid" => b.spvid = Some(auto_or("bvid spvid", v)?),
                 other => bail!("protocols spb bvid has no field {other:?}"),
             }
         }
@@ -215,6 +236,18 @@ pub(crate) fn set(spb: &mut Spb, path: &[&str]) -> Result<()> {
                 other => bail!("protocols spb spbv-mac has no field {other:?}"),
             }
         }
+        ["mcid-name" | "spvid-pool"] => bail!("protocols spb {}: name a value", path[0]),
+        // A name may hold spaces, and a list of VIDs may be typed with them.
+        ["mcid-name", words @ ..] => {
+            let name = words.join(" ");
+            crate::spb_region::check_mcid_name(&name)?;
+            spb.mcid_name = Some(name);
+        }
+        ["spvid-pool", items @ ..] => {
+            let pool = items.join(" ");
+            crate::spb_region::parse_pool(&pool)?;
+            spb.spvid_pool = Some(pool.replace(' ', ""));
+        }
         [field, v] => set_global(spb, field, v)?,
         [] => bail!("protocols spb: name a setting (see `set protocols spb ?`)"),
         _ => bail!("unknown set path: protocols spb {}", path.join(" ")),
@@ -226,8 +259,17 @@ fn set_global(spb: &mut Spb, field: &str, v: &str) -> Result<()> {
     match field {
         "system-id" => spb.system_id = Some(mac("system-id", v)?),
         "bridge-priority" => spb.bridge_priority = Some(number(field, v)?),
-        "sp-source-id" => spb.sp_source_id = Some(number(field, v)?),
+        "sp-source-id" => spb.sp_source_id = Some(auto_or(field, v)?),
         "mt-id" => spb.mt_id = Some(number(field, v)?),
+        "mcid-revision" => spb.mcid_revision = Some(number(field, v)?),
+        "mcid-check" => {
+            crate::spb_region::check_mcid_check(v)?;
+            spb.mcid_check = Some(v.to_string());
+        }
+        "digest-convention" => {
+            crate::spb_region::check_digest_convention(v)?;
+            spb.digest_convention = Some(v.to_string());
+        }
         "area" => spb.area = Some(v.to_string()),
         "hello-interval" => spb.hello_interval = Some(number(field, v)?),
         "hello-multiplier" => spb.hello_multiplier = Some(number(field, v)?),
@@ -360,6 +402,11 @@ pub(crate) fn delete(spb: &mut Spb, path: &[&str]) -> Result<()> {
             "bridge-priority" => spb.bridge_priority = None,
             "sp-source-id" => spb.sp_source_id = None,
             "mt-id" => spb.mt_id = None,
+            "mcid-name" => spb.mcid_name = None,
+            "mcid-revision" => spb.mcid_revision = None,
+            "mcid-check" => spb.mcid_check = None,
+            "spvid-pool" => spb.spvid_pool = None,
+            "digest-convention" => spb.digest_convention = None,
             "area" => spb.area = None,
             "hello-interval" => spb.hello_interval = None,
             "hello-multiplier" => spb.hello_multiplier = None,
@@ -389,7 +436,7 @@ pub(crate) fn show(spb: &Spb) -> String {
         out.push_str(&text);
         out.push('\n');
     };
-    let globals: [(&str, Option<String>); 14] = [
+    let globals: [(&str, Option<String>); 19] = [
         ("system-id", spb.system_id.clone()),
         (
             "bridge-priority",
@@ -397,6 +444,11 @@ pub(crate) fn show(spb: &Spb) -> String {
         ),
         ("sp-source-id", spb.sp_source_id.map(|v| v.to_string())),
         ("mt-id", spb.mt_id.map(|v| v.to_string())),
+        ("mcid-name", spb.mcid_name.as_deref().map(or_quotes)),
+        ("mcid-revision", spb.mcid_revision.map(|v| v.to_string())),
+        ("mcid-check", spb.mcid_check.clone()),
+        ("spvid-pool", spb.spvid_pool.as_deref().map(or_quotes)),
+        ("digest-convention", spb.digest_convention.clone()),
         ("area", spb.area.clone()),
         ("hello-interval", spb.hello_interval.map(|v| v.to_string())),
         (

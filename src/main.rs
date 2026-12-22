@@ -86,6 +86,7 @@ mod spb;
 mod spb_cli;
 mod spb_dataplane;
 mod spb_isolation;
+mod spb_region;
 mod system;
 mod telemetry;
 mod textcheck;

@@ -75,6 +75,7 @@ fn the_system_id_is_written_or_derived_from_the_first_port() {
         .swap(0, 1);
     assert_eq!(system_id(&swapped).as_deref(), Some("52:54:00:00:01:01"));
     // ...and while it is derived, every commit says how to pin it.
+    swapped.protocols.spb.as_mut().unwrap().spvid_pool = Some("101-199".into());
     let said = warnings(&swapped);
     assert!(
         said.len() == 1
@@ -82,7 +83,7 @@ fn the_system_id_is_written_or_derived_from_the_first_port() {
             && said[0].contains("set protocols spb system-id 52:54:00:00:01:01"),
         "{said:?}"
     );
-    assert!(warnings(&parsed(SPB)).is_empty());
+    assert!(warnings(&parsed(&global("spvid-pool = \"101-199\""))).is_empty());
 
     // Without eth1, eth2 names it, and eth2 has neither.
     let mut without = swapped.clone();
@@ -164,6 +165,12 @@ fn an_spbm_bvid_needs_a_non_zero_sp_source_id() {
     validate(&parsed(&with(
         "system-id = \"0200.5e00.0001\"\n",
         "system-id = \"0200.5e00.0000\"\nsp-source-id = 7\n",
+    )))
+    .unwrap();
+    // One the daemon allocates is not zero either.
+    validate(&parsed(&with(
+        "system-id = \"0200.5e00.0001\"\n",
+        "system-id = \"0200.5e00.0000\"\nsp-source-id = \"auto\"\n",
     )))
     .unwrap();
 }
@@ -396,4 +403,182 @@ fn a_compiled_in_feature_list_wins_and_none_means_unknown() {
         features(Some("routing"), "PATH").as_deref(),
         Some("routing")
     );
+}
+
+/// `SPB` with `lines` added to `[protocols.spb]` itself.
+fn global(lines: &str) -> String {
+    with(
+        "[[protocols.spb.interface]]",
+        &format!("{lines}\n[[protocols.spb.interface]]"),
+    )
+}
+
+#[test]
+fn region_options_mirror_the_daemon() {
+    let long = format!("mcid-name = \"{}\"", "n".repeat(33));
+    for (lines, want) in [
+        (long.as_str(), "at most 32"),
+        // 17 characters, 34 bytes: the limit is the field's, in bytes.
+        ("mcid-name = \"ööööööööööööööööö\"", "at most 32"),
+        ("mcid-name = \"a\\u0000b\"", "control character"),
+        ("mcid-check = \"loose\"", "strict or ignore"),
+        ("digest-convention = \"on\"", "expected one of"),
+        ("spvid-pool = \"101-\"", "not a VID"),
+        ("spvid-pool = \"101,,103\"", "empty item"),
+        ("spvid-pool = \"0-101\"", "1–4094"),
+        ("spvid-pool = \"101-4095\"", "1–4094"),
+        ("spvid-pool = \"199-101\"", "backwards"),
+        // A B-VID and a Base VID are never pool VIDs.
+        ("spvid-pool = \"101,4051\"", "contains 4051"),
+        ("spvid-pool = \"100-199\"", "contains 100"),
+        ("spvid-pool = \"102-199\"", "spvid 101 is not in spvid-pool"),
+        ("spvid-pool = \"\"", "spvid 101 is not in spvid-pool"),
+    ] {
+        let e = refusal(&global(lines));
+        assert!(e.contains(want), "{lines}: {e}");
+    }
+    for lines in [
+        "mcid-name = \"IEEE802.1 SPB Default\"\nmcid-revision = 65535",
+        // An empty Configuration Name is a name.
+        "mcid-name = \"\"",
+        "mcid-check = \"strict\"\ndigest-convention = \"loop-free-both\"",
+        "mcid-check = \"ignore\"\ndigest-convention = \"loop-free-mcast-only\"",
+        "digest-convention = \"off\"",
+        "spvid-pool = \"101\"",
+        "spvid-pool = \"101-199, 3600 - 3999,150-250\"",
+    ] {
+        validate(&parsed(&global(lines))).unwrap_or_else(|e| panic!("{lines}: {e:#}"));
+    }
+}
+
+/// The CLI shows a name unquoted and splits it at spaces, so one it would not
+/// give back byte for byte would put the bridge in a region of its own.
+#[test]
+fn an_mcid_name_the_cli_cannot_carry_is_refused() {
+    for name in [
+        " lead",
+        "trail ",
+        "two  spaces",
+        "a \\\"b\\\"",
+        "a #b",
+        "a {",
+        "}",
+        "a\\\\b",
+    ] {
+        let e = refusal(&global(&format!("mcid-name = \"{name}\"")));
+        assert!(e.contains("protocols spb mcid-name"), "{name:?}: {e}");
+    }
+}
+
+#[test]
+fn an_auto_spvid_needs_a_pool_to_allocate_from() {
+    let auto = with("spvid = 101", "spvid = \"auto\"");
+    // The default pool, and a configured one.
+    validate(&parsed(&auto)).unwrap();
+    let pooled = |pool: &str| {
+        auto.replacen(
+            "[[protocols.spb.interface]]",
+            &format!("spvid-pool = \"{pool}\"\n[[protocols.spb.interface]]"),
+            1,
+        )
+    };
+    validate(&parsed(&pooled("101-199"))).unwrap();
+    let e = refusal(&pooled(""));
+    assert!(e.contains("spvid auto") && e.contains("empty"), "{e}");
+    let e = refusal(&with(
+        "mode = \"spbm\"",
+        "mode = \"spbm\"\nspvid = \"auto\"",
+    ));
+    assert!(e.contains("only for mode spbv"), "{e}");
+    // Any other word is refused where the file is read.
+    let text = format!("{BASE}{}", with("spvid = 101", "spvid = \"any\""));
+    let e = toml::from_str::<Appliance>(&text).unwrap_err();
+    assert!(e.to_string().contains("a number or \"auto\""), "{e}");
+}
+
+#[test]
+fn region_options_render_as_written_and_nothing_when_unset() {
+    let render = |spb: &str| {
+        let a = Appliance::from_toml(&format!("{BASE}{spb}")).unwrap();
+        crate::wren::compile_wren(&a).to_toml().unwrap()
+    };
+    let out = render(
+        &global(
+            "sp-source-id = \"auto\"\nmcid-name = \"region one\"\nmcid-revision = 7\nspvid-pool = \"101-199\"\n\
+             mcid-check = \"ignore\"\ndigest-convention = \"loop-free-mcast-only\"",
+        )
+        .replace("spvid = 101", "spvid = \"auto\""),
+    );
+    for line in [
+        "sp-source-id = \"auto\"",
+        "mcid-name = \"region one\"",
+        "mcid-revision = 7",
+        "spvid-pool = \"101-199\"",
+        "mcid-check = \"ignore\"",
+        "digest-convention = \"loop-free-mcast-only\"",
+        "spvid = \"auto\"",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line} not in\n{out}");
+    }
+    let out = render(SPB);
+    for key in ["mcid", "spvid-pool", "digest-convention"] {
+        assert!(!out.contains(key), "{key} in\n{out}");
+    }
+    assert!(out.lines().any(|l| l == "spvid = 101"), "{out}");
+}
+
+/// Configurations from before the pool existed keep loading, and every commit
+/// says what to do about them, as the daemon does at its start.
+#[test]
+fn an_spvid_outside_the_default_pool_is_accepted_with_a_warning() {
+    let said = warnings(&parsed(SPB));
+    assert!(
+        said.len() == 1
+            && said[0].contains("spvid 101")
+            && said[0].contains("3600-3999")
+            && said[0].contains("set protocols spb spvid-pool"),
+        "{said:?}"
+    );
+    for quiet in [
+        with("spvid = 101", "spvid = 3600"),
+        with("spvid = 101", "spvid = \"auto\""),
+    ] {
+        assert!(warnings(&parsed(&quiet)).is_empty(), "{quiet}");
+    }
+}
+
+/// A wren that knows `[spb]` but not the region keys refuses the whole file
+/// for one of them, so the image says which option it cannot take.
+#[test]
+fn an_image_whose_routing_daemon_predates_the_region_options_refuses_them() {
+    use crate::spb_region::refuse_unsupported;
+    let plain = parsed(SPB);
+    let plain = plain.protocols.spb.as_ref().unwrap();
+    for list in [None, Some("routing spb"), Some("routing spb spb-region")] {
+        assert!(refuse_unsupported(plain, list).is_ok(), "{list:?}");
+    }
+    for (spb, option) in [
+        (global("mcid-name = \"r\""), "mcid-name"),
+        (global("mcid-revision = 1"), "mcid-revision"),
+        (global("mcid-check = \"ignore\""), "mcid-check"),
+        (global("spvid-pool = \"101\""), "spvid-pool"),
+        (global("digest-convention = \"off\""), "digest-convention"),
+        (global("sp-source-id = \"auto\""), "sp-source-id auto"),
+        (
+            with("spvid = 101", "spvid = \"auto\""),
+            "bvid 100 spvid auto",
+        ),
+    ] {
+        let a = parsed(&spb);
+        let spb = a.protocols.spb.as_ref().unwrap();
+        assert!(refuse_unsupported(spb, None).is_ok());
+        assert!(refuse_unsupported(spb, Some("routing spb spb-region")).is_ok());
+        let e = refuse_unsupported(spb, Some("routing spb")).unwrap_err();
+        assert!(
+            e.to_string().contains(&format!(
+                "protocols spb {option}: the routing daemon in this image"
+            )),
+            "{e}"
+        );
+    }
 }
