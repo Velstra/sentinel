@@ -45,7 +45,7 @@
   carries SPB (see the next entry).
 
 - **SPB region settings and the agreement protocol** (`protocols spb`). The
-  wren pin moves to b51a8d5.
+  wren pin moves to 4528944.
   - `mcid-name`, `mcid-revision` and `spvid-pool` describe the SPT region and
     must be the same on every bridge. A link to a bridge that sends another
     MCID stays SPB operationally down; `mcid-check ignore` stops the
@@ -104,6 +104,15 @@
     ranges that no longer overlap, so no CSNP covers an LSP it does not list.
   - SPB: when two bridges claim one SPSourceID or SPVID, the bridge with the
     least Bridge ID keeps it (IEEE 802.1Q §27.10), and `show spb` names both.
+  - IS-IS and SPB: after a restart of the routing daemon, which every routing
+    commit causes, neighbours could keep the old LSP until its next refresh
+    (up to 15 minutes). They now take the new one at once.
+  - HA with a witness: a healthy member that restarted no longer stays fenced
+    because the other one lost its data links or its agent but still talks to
+    the witness. It takes over with an empty connection table after 10 s
+    (`peer-silence`). Update the witness together with both members.
+  - HA with a witness: a commit that takes longer to apply than the lease no
+    longer fences both members when the standby holds no state.
 
 ## [1.0.8]
 
