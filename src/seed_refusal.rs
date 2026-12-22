@@ -9,8 +9,8 @@
 //! **How long.** The import runs on the first boot only, so the reason must
 //! outlive a reboot. It carries the digest of the factory default it was left
 //! with, and holds only while that is still the saved configuration and
-//! nothing has been committed since the boot. No writer of a configuration has
-//! to remember to clear it.
+//! nothing has been committed since the boot. A save drops it for good, so
+//! that saving the factory default itself does not bring it back.
 //!
 //! **No secrets.** A seed carries password hashes, VPN and routing keys, and
 //! the readers here include whoever stands at the console. [`explain`] is the
@@ -175,7 +175,7 @@ pub(crate) fn record(config: &Path, factory: &[u8], reason: &Reason) -> Result<(
         .with_context(|| format!("recording the refused seed in {}", path.display()))
 }
 
-/// Drop the record of an earlier first boot.
+/// Drop the record: a new first boot, or a configuration was saved.
 pub(crate) fn forget(config: &Path) {
     let path = record_path(config);
     if let Err(error) = std::fs::remove_file(&path)
@@ -798,6 +798,26 @@ mod tests {
         // Saved: gone for good.
         std::fs::write(&config, "[system]\nhostname = \"edge\"\n").unwrap();
         assert_eq!(current(&config, &running), None);
+    }
+
+    /// Loading, committing and saving the factory default gives back the state
+    /// the record is bound to; it was a choice all the same.
+    #[test]
+    fn a_save_forgets_the_refusal_even_if_it_saves_the_factory_default() {
+        let dir = Scratch::new("saved");
+        let config = dir.config();
+        let factory = crate::config::Appliance::from_toml(std::str::from_utf8(FACTORY).unwrap());
+        let factory = factory.unwrap();
+        let saved = factory.to_toml().unwrap();
+        std::fs::write(&config, &saved).unwrap();
+        record(&config, saved.as_bytes(), &Reason::plain(WHY)).unwrap();
+        // An export beside it is not a save of this box's configuration.
+        let export = dir.0.join("export.toml");
+        crate::session::persist_appliance(&factory, &export, false).unwrap();
+        assert!(current(&config, &dir.running()).is_some());
+        crate::session::persist_appliance(&factory, &config, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), saved);
+        assert_eq!(current(&config, &dir.running()), None);
     }
 
     #[test]

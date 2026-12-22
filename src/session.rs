@@ -10172,6 +10172,8 @@ fn persist_appliance_mode(
         crate::system::install_config_file(path, &toml)?;
     }
     if archive {
+        // The box has a configuration of its own now, whatever it says.
+        crate::seed_refusal::forget(path);
         // How far back an operator can roll is a policy, not a constant: a box
         // changed twice a year wants a longer memory than one changed twice a
         // day.
