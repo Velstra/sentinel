@@ -50,7 +50,7 @@ The factory image has no administrator, no address and no SSH key. On its first 
 | NoCloud seed | iso9660 or vfat, `cidata` | `/appliance.toml` |
 | OpenStack config drive | iso9660 or vfat, `config-2` | `/appliance.toml`; then `openstack/latest/user_data` if it is an appliance document; then the SSH keys and hostname in `openstack/latest/meta_data.json` |
 
-- **Whole configuration:** the document is checked like any received configuration (strict schema, capacity, the data plane's validator). If it is refused, the box starts from the factory default, and `journalctl -u sentinel-boot` says why. A refused document is never partly applied. On OpenStack, pass it as user data: `openstack server create --config-drive true --user-data appliance.toml ...`. User data is used only if it is a valid appliance document of at most 64 KiB. Anything else, such as cloud-init input (`#cloud-config`, a script, MIME) or an invalid document, is ignored with a line in the journal, and `meta_data.json` decides.
+- **Whole configuration:** the document is checked like any received configuration (strict schema, capacity, the data plane's validator). If it is refused, the box starts from the factory default and [says why on its console](#refused-seed). A refused document is never partly applied. On OpenStack, pass it as user data: `openstack server create --config-drive true --user-data appliance.toml ...`. User data is used only if it is a valid appliance document of at most 64 KiB. Anything else, such as cloud-init input (`#cloud-config`, a script, MIME) or an invalid document, is ignored with a line in the journal, and `meta_data.json` decides. If that does not configure the box either, the console gives the reason the user data was not used.
 - **Metadata only:** `meta_data.json` alone gives a minimal configuration. `admin` gets the instance's public keys. The first NIC is bound to its MAC by `hw-id` and takes an address by DHCP. A `mgmt` zone admits only DHCP replies and SSH to the box. The hostname is the first label of the instance's hostname. Log in with the instance's key pair, then configure the rest.
 
 The medium is mounted read-only (no devices, set-id or exec). Files are size-limited and never read through a symlink. The result is saved crash-safe with mode 0640 root:wheel. More than one seed medium is ambiguous, so none is read. A later boot, with or without the medium, never changes a saved configuration.
@@ -61,6 +61,28 @@ The medium is mounted read-only (no devices, set-id or exec). Files are size-lim
 mkfs.vfat -n CIDATA -C cidata.img 4096
 mcopy -i cidata.img my-appliance.toml ::/appliance.toml
 ```
+
+<a id="refused-seed"></a>
+
+### When the seed is refused
+
+A document that fails a check, is not valid TOML or cannot be read leaves the box with no address, so the reason is shown where you can read it without a network:
+
+- above the questions of the [first-boot setup](#first-boot-console-setup) on both consoles;
+- above the login prompt, where a console shows one;
+- in `sentinel show system`, and in the journal (`journalctl -u sentinel-boot`).
+
+```text
+The first-boot configuration found on this box was refused:
+  /dev/vdb:/appliance.toml: line 14, column 8: invalid type: string, expected
+  a boolean
+Nothing of it was applied. A seed is read on the first boot only: correct it
+and boot a fresh disk, or configure this box by hand.
+```
+
+The message names the device and file, then the first error found. It never repeats a secret: a TOML error gives the line and column instead of the line itself, and the value of any setting that can hold a key or a password reads `__redacted__`. Check a document before you use it with `sentinel config check my-appliance.toml`, which reports the same errors.
+
+The message stays across reboots and disappears once a configuration is committed. A commit that was not saved is lost at the next boot, and the message returns with the factory default. A box that found no seed shows none.
 
 A box seeded offline (below) already has a configuration and never imports. An image builder can turn the import off with the NixOS option `services.velstra.importDatasource = false`. A box with neither offers the [first-boot setup](#first-boot-console-setup) on its local consoles.
 
@@ -84,7 +106,7 @@ Every answer is checked when it is typed. After a review, the setup commits and 
 
 It then prints the URL to open, the SSH command, and the SHA-256 fingerprint of the web console's self-signed certificate. Check that the browser shows the same fingerprint before you sign in.
 
-- **When it runs:** only while the saved configuration is still, byte for byte, the factory default the first boot copied, and that default has no account. A seeded, imported, installed or saved configuration never matches, so the setup never appears on such a box and never again once it has saved. A seed document that was refused leaves the factory default, so the setup is offered.
+- **When it runs:** only while the saved configuration is still, byte for byte, the factory default the first boot copied, and that default has no account. A seeded, imported, installed or saved configuration never matches, so the setup never appears on such a box and never again once it has saved. A seed document that was refused leaves the factory default, so the setup is offered and starts with [the reason](#refused-seed).
 - **Nothing happens until you confirm.** Until then nothing is written, no interface has an address and nothing is reachable. Ctrl-C at any question starts again with nothing saved. The checked configuration is committed and saved with interrupts held back; a save that fails after the commit puts the factory configuration back.
 - **Two consoles, one setup:** both consoles show it. The first to confirm saves; the other stops asking, says so, and shows a login prompt. A console that closes (Ctrl-D, a serial line that drops) starts the setup again.
 - **Who can use it:** anyone at the console, like any first boot. Where someone who must not administer the box can reach its serial console, seed the box (above) instead.

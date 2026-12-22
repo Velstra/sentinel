@@ -88,6 +88,17 @@
   controller-driven changes stay with fleet management. Deleting `[fabric]`
   does not remove the host from the controller.
 
+- **A refused first-boot seed says why on the console.** A document on a
+  NoCloud seed or a config drive that failed validation left the box on the
+  first-boot setup, which only said that there was no configuration; the
+  reason was in the journal, out of reach on a box without a network. The
+  setup, the login prompt and `sentinel show system` now give the device, the
+  file and the error, also for a document that is not valid TOML or cannot be
+  read, and for user data that was passed over when the metadata did not
+  configure the box. The message stays until a configuration is committed.
+  It never carries a secret, and neither does the journal any more: a TOML
+  error used to log the line it was on, which could hold a key or a password.
+
 ### Changed
 
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
