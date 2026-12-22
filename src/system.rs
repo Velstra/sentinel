@@ -1416,7 +1416,11 @@ fn install_runtime_atomic(
 /// secrets, and `wheel` is the group an operator account is in — the same
 /// membership that lets them escalate here in the first place.
 pub fn install_config_file(path: &Path, contents: &str) -> Result<()> {
-    install_owned_atomic(path, contents, false)
+    install_owned_atomic(path, contents, false)?;
+    if path == Path::new(crate::session::Session::RUNNING) {
+        crate::seed_refusal::committed();
+    }
+    Ok(())
 }
 
 /// Off-box exports never invoke sudo or depend on appliance runtime paths.
@@ -2939,6 +2943,7 @@ pub(crate) fn bin_var(name: &str) -> Option<&'static str> {
         "mdadm" => "SENTINEL_MDADM_BIN",
         "losetup" => "SENTINEL_LOSETUP_BIN",
         "mount" => "SENTINEL_MOUNT_BIN",
+        "agetty" => "SENTINEL_AGETTY_BIN",
         "umount" => "SENTINEL_UMOUNT_BIN",
         "findmnt" => "SENTINEL_FINDMNT_BIN",
         // data-partition encryption (LUKS2): format/open at install, unlock at boot

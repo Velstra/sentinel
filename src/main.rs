@@ -500,9 +500,9 @@ enum Command {
         #[arg(long)]
         import_datasource: bool,
     },
-    /// Put the reason a first-boot seed was refused above the login prompt,
-    /// or take it away once a configuration is committed. Run before each
-    /// getty.
+    /// Put the reason a first-boot seed was refused above the login prompts,
+    /// or take it away once a configuration is committed. Run by
+    /// `sentinel-seed-notice.service`.
     #[command(hide = true)]
     SeedNotice {
         /// The editable configuration.
@@ -1051,11 +1051,9 @@ async fn main() -> Result<()> {
             config,
             import_datasource,
         } => factory_seed::run(&factory, &config, import_datasource),
-        Command::SeedNotice { config } => seed_refusal::publish_issue(
-            &config,
-            std::path::Path::new(session::Session::RUNNING),
-            std::path::Path::new(seed_refusal::ISSUE),
-        ),
+        Command::SeedNotice { config } => {
+            seed_refusal::refresh_prompts(&config, std::path::Path::new(session::Session::RUNNING))
+        }
         Command::ConsoleSetup {
             step,
             console,

@@ -225,8 +225,9 @@ pkgs.testers.runNixOSTest {
           check(f"{label}: the console setup says that the seed was refused, where and why",
                 "was refused:" in setup and "/appliance.toml:" in setup and reason in setup, setup)
           # No setup is offered on tty2, so its getty shows the login prompt.
-          machine.succeed("systemctl restart getty@tty2.service")
-          machine.wait_until_tty_matches("2", "login:", timeout=60)
+          machine.wait_until_succeeds(f"test -e {issue}", timeout=60)
+          machine.succeed("systemctl start getty@tty2.service")
+          machine.wait_until_tty_matches("2", "refused(.|\n)*login:", timeout=60)
           prompt = machine.get_tty_text("2")
           check(f"{label}: so does the login prompt", "was refused:" in prompt and reason in prompt, prompt)
           shown = machine.succeed("sentinel show system")
@@ -234,8 +235,11 @@ pkgs.testers.runNixOSTest {
           return setup + prompt + shown
 
       def refusal_gone(label):
-          machine.succeed("systemctl restart getty@tty2.service")
-          machine.wait_for_unit("getty@tty2.service", timeout=60)
+          machine.succeed(f"timeout 60 sh -c 'while test -e {issue}; do sleep 1; done'")
+          machine.succeed("systemctl start getty@tty2.service")
+          machine.wait_until_tty_matches("2", "login:", timeout=60)
+          # The commit has a prompt that was already there drawn again.
+          machine.wait_until_succeeds("! grep -q refused /dev/vcs2", timeout=30)
           shown = machine.succeed("sentinel show system")
           check(f"{label}: show system speaks of no refusal", "refused" not in shown, shown)
           check(f"{label}: neither does the login prompt", machine.execute(f"test -e {issue}")[0] != 0,

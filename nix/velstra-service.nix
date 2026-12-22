@@ -15,14 +15,6 @@
 }:
 let
   cfg = config.services.velstra;
-  # Why a first-boot seed was refused stands above the login prompt until a
-  # configuration is committed (src/seed_refusal.rs): written, or taken away,
-  # before each getty, which reads /run/issue.d. Never keeps a getty from
-  # starting. The first-boot setup, where it is offered, says it itself.
-  seedNotice = lib.mkIf cfg.importDatasource {
-    after = [ "sentinel-boot.service" ];
-    serviceConfig.ExecStartPre = "-${cfg.sentinel}/bin/sentinel seed-notice --config /var/lib/sentinel/appliance.toml";
-  };
 in
 {
   options.services.velstra = {
@@ -124,8 +116,22 @@ in
       '';
     };
 
-    systemd.services."getty@" = seedNotice;
-    systemd.services."serial-getty@" = seedNotice;
+    # Why a first-boot seed was refused stands above the login prompts until a
+    # configuration is committed (src/seed_refusal.rs), which starts this unit
+    # again. It writes or removes a file in /run/issue.d and has every waiting
+    # agetty draw its prompt again. It is a notice only: no getty waits for it,
+    # and its failure is not the box's (`-`).
+    systemd.services.sentinel-seed-notice = lib.mkIf cfg.importDatasource {
+      description = "Say above the login prompt why a first-boot seed was refused";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "sentinel-boot.service" ];
+      unitConfig.RequiresMountsFor = [ "/var/lib/sentinel" ];
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = 30;
+        ExecStart = "-${cfg.sentinel}/bin/sentinel seed-notice --config /var/lib/sentinel/appliance.toml";
+      };
+    };
 
     # Never boot dark (DP-01 class). sentinel-boot already refuses to render a
     # saved config the agent's validator rejects; a refusal only the kernel load

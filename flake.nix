@@ -347,6 +347,7 @@
             --set SENTINEL_MDADM_BIN      ${pkgs.mdadm}/bin/mdadm \
             --set SENTINEL_LOSETUP_BIN    ${pkgs.util-linux}/bin/losetup \
             --set SENTINEL_MOUNT_BIN      ${pkgs.util-linux}/bin/mount \
+            --set SENTINEL_AGETTY_BIN     ${pkgs.util-linux}/bin/agetty \
             --set SENTINEL_UMOUNT_BIN     ${pkgs.util-linux}/bin/umount \
             --set SENTINEL_FINDMNT_BIN    ${pkgs.util-linux}/bin/findmnt \
             --set SENTINEL_CRYPTSETUP_BIN ${pkgs.cryptsetup}/bin/cryptsetup \

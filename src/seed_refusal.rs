@@ -32,8 +32,11 @@ use crate::config::UnknownSettings;
 use crate::redact::{REDACTED, SECRET_FIELDS, SECRET_LISTS};
 
 /// Where the login prompt picks the notice up: every getty of the image reads
-/// `/run/issue.d/*.issue` (nix/velstra-service.nix refreshes it before each).
+/// `/run/issue.d/*.issue`.
 pub(crate) const ISSUE: &str = "/run/issue.d/50-sentinel-seed.issue";
+/// Brings [`ISSUE`] up to date (nix/velstra-service.nix): once after the boot
+/// seed, and on a commit that ends the refusal. No getty waits for it.
+const NOTICE_UNIT: &str = "sentinel-seed-notice.service";
 /// The most of a reason that is kept; a console shows it on a dozen lines.
 const MAX_REASON: usize = 1000;
 /// Bounds what a damaged record can make a reader load.
@@ -726,14 +729,38 @@ pub(crate) fn notice(why: &str) -> String {
 
 // ── the login prompt ────────────────────────────────────────────────────────
 
-/// Before a getty starts: put the notice above its prompt, or take it away.
-pub(crate) fn publish_issue(config: &Path, running: &Path, issue: &Path) -> Result<()> {
+/// `sentinel seed-notice`: put the notice above the login prompts, or take it
+/// away. A prompt already on a screen is drawn again when it changed.
+pub(crate) fn refresh_prompts(config: &Path, running: &Path) -> Result<()> {
+    if !publish_issue(config, running, Path::new(ISSUE))? {
+        return Ok(());
+    }
+    let agetty = crate::system::bin("agetty");
+    let status = std::process::Command::new(&agetty)
+        .arg("--reload")
+        .status()
+        .with_context(|| format!("running {agetty}"))?;
+    anyhow::ensure!(status.success(), "{agetty} --reload failed ({status})");
+    Ok(())
+}
+
+/// A configuration was committed: take the notice off the login prompts. Never
+/// fails the commit.
+pub(crate) fn committed() {
+    if Path::new(ISSUE).exists()
+        && let Err(error) = crate::system::service_start_nowait(NOTICE_UNIT)
+    {
+        eprintln!("warning: the login prompt still says that the seed was refused: {error:#}");
+    }
+}
+
+/// Bring the file at `issue` up to date; whether that changed it.
+fn publish_issue(config: &Path, running: &Path, issue: &Path) -> Result<bool> {
     let Some(why) = current(config, running) else {
         return match std::fs::remove_file(issue) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(error).with_context(|| format!("removing {}", issue.display()))
-            }
-            _ => Ok(()),
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).with_context(|| format!("removing {}", issue.display())),
         };
     };
     // agetty expands backslash escapes in an issue file.
@@ -741,7 +768,11 @@ pub(crate) fn publish_issue(config: &Path, running: &Path, issue: &Path) -> Resu
         "{}Log in and run `sentinel show system` for the full message.\n\n",
         notice(&why.public).replace('\\', "\\\\")
     );
-    crate::system::install_file(issue, &text)
+    if std::fs::read_to_string(issue).is_ok_and(|shown| shown == text) {
+        return Ok(false);
+    }
+    crate::system::install_file(issue, &text)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1370,14 +1401,15 @@ key = 7
         let issue = dir.0.join("issue.d/50-sentinel-seed.issue");
         std::fs::write(&config, FACTORY).unwrap();
         // A box without a refused seed: no file, no directory.
-        publish_issue(&config, &running, &issue).unwrap();
+        assert!(!publish_issue(&config, &running, &issue).unwrap());
         assert!(!issue.parent().unwrap().exists());
         let why = Reason {
             full: "zone lan".into(),
             public: "/dev/sr0:/appliance.toml: a\\nb".into(),
         };
         record(&config, FACTORY, &why).unwrap();
-        publish_issue(&config, &running, &issue).unwrap();
+        assert!(publish_issue(&config, &running, &issue).unwrap());
+        assert!(!publish_issue(&config, &running, &issue).unwrap());
         let text = std::fs::read_to_string(&issue).unwrap();
         // The login prompt expands backslash escapes in this file.
         assert!(text.contains("a\\\\nb"), "{text}");
@@ -1387,7 +1419,7 @@ key = 7
             "{text}"
         );
         std::fs::write(&running, "x").unwrap();
-        publish_issue(&config, &running, &issue).unwrap();
+        assert!(publish_issue(&config, &running, &issue).unwrap());
         assert!(!issue.exists());
     }
 
