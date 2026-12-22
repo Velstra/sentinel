@@ -125,6 +125,11 @@
     (`peer-silence`). Update the witness together with both members.
   - HA with a witness: a commit that takes longer to apply than the lease no
     longer fences both members when the standby holds no state.
+- **A boot stage that hangs no longer takes the console with it.**
+  `sentinel-boot` had no time limit, and every login prompt, the network and
+  the health check of a new image wait for it. It is now ended after ten
+  minutes: the consoles get a login prompt, and an image on trial fails its
+  health check and falls back to the other image.
 
 ## [1.0.8]
 
