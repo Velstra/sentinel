@@ -610,8 +610,12 @@ fn mask_addresses(message: &str) -> String {
     message
         .split(' ')
         .map(|token| {
-            let bare = token.trim_matches(|c: char| !c.is_alphanumeric() && c != ':');
+            // The colon after a value is the message's, and so is a quote
+            // before that colon.
+            let around = |c: char| !c.is_alphanumeric() && c != ':';
+            let bare = token.trim_matches(around);
             let bare = bare.strip_suffix(':').unwrap_or(bare);
+            let bare = bare.trim_end_matches(around);
             let separators = bare.matches(['.', ':']).count();
             let numeric = separators >= 2
                 && bare.contains(|c: char| c.is_ascii_hexdigit())
@@ -1231,6 +1235,17 @@ key = 7
             ("network 2001:db8::/32 is used", "", "network … is used"),
             ("host \"Paris\" is used", "", "host \"…\" is used"),
             ("mail ops@example.com: bad", "", "mail …: bad"),
+            // The quote before the colon stays, or all that follows is hidden.
+            (
+                "peer \"x@10.0.0.2\": must be an address",
+                "",
+                "peer \"…\": must be an address",
+            ),
+            (
+                "peer \"2001:db8::\": must be a host",
+                "",
+                "peer \"…\": must be a host",
+            ),
             (
                 "must be an https:// or file:// URL",
                 "",
