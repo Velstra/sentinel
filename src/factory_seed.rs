@@ -119,7 +119,8 @@ fn factory_hostname(factory: &Path) -> String {
 /// `sentinel seed-factory`: the first step of the boot seed stage. With
 /// `datasource`, an unseeded box first looks for a local seed medium (see
 /// `cloud_seed`) and installs what it offers; anything else, including a
-/// refused document, falls back to the factory default.
+/// refused document, falls back to the factory default. Why it was refused is
+/// left for the console (see `seed_refusal`).
 pub(crate) fn run(factory: &Path, config: &Path, datasource: bool) -> Result<()> {
     let Some(outcome) = needs_seed(config)? else {
         return Ok(());
@@ -135,6 +136,8 @@ fn seed_from(
     outcome: Seed,
     imported: Option<crate::cloud_seed::Imported>,
 ) -> Result<()> {
+    crate::seed_refusal::forget(config);
+    let mut refused = None;
     if let Some(imported) = imported {
         match imported {
             crate::cloud_seed::Imported::Document { text, origin } => {
@@ -150,18 +153,34 @@ fn seed_from(
                         eprintln!("imported the first-boot configuration from {origin}");
                         return Ok(());
                     }
-                    Err(error) => eprintln!(
-                        "warning: the first-boot configuration from {origin} could not be saved ({error:#}); the box starts from the factory default"
-                    ),
+                    Err(error) => {
+                        eprintln!(
+                            "warning: the first-boot configuration from {origin} could not be saved ({error:#}); the box starts from the factory default"
+                        );
+                        refused = Some(format!("{origin}: could not be saved: {error:#}"));
+                    }
                 }
             }
-            crate::cloud_seed::Imported::Refused(why) => eprintln!(
-                "warning: the first-boot configuration on the seed medium was refused, so the box starts from the factory default: {why}"
-            ),
+            crate::cloud_seed::Imported::Refused(why) => {
+                eprintln!(
+                    "warning: the first-boot configuration on the seed medium was refused, so the box starts from the factory default: {why}"
+                );
+                refused = Some(why);
+            }
             crate::cloud_seed::Imported::Nothing(why) => {
                 eprintln!("first-boot import: {why}; using the factory default")
             }
         }
+    }
+    // Before the factory default is installed: a power cut in between imports
+    // again, one after it would leave a box that never says why. Only a notice,
+    // so failing to leave it does not fail the boot.
+    if let Some(why) = refused
+        && let Err(error) = std::fs::read(factory)
+            .map_err(Into::into)
+            .and_then(|contents| crate::seed_refusal::record(config, &contents, &why))
+    {
+        eprintln!("warning: {error:#}");
     }
     seed_factory(factory, config)?;
     if outcome == Seed::Repaired {
@@ -300,7 +319,8 @@ mod tests {
         };
         seed_from(&factory, &config, Seed::Seeded, Some(failed)).unwrap();
         assert_eq!(std::fs::read_to_string(&config).unwrap(), FACTORY);
-        assert!(leftovers(&config).is_empty(), "{:?}", leftovers(&config));
+        // Nothing but the reason, for the console.
+        assert_eq!(leftovers(&config), ["seed-refused.json"]);
         // And a refusal or an empty medium seeds the factory default too.
         for imported in [Imported::Refused("x".into()), Imported::Nothing("y".into())] {
             let (_dir, factory, config) = scratch("importnone");
@@ -315,6 +335,54 @@ mod tests {
         };
         seed_from(&factory, &config, Seed::Seeded, Some(imported)).unwrap();
         assert_eq!(std::fs::read_to_string(&config).unwrap(), document);
+    }
+
+    #[test]
+    fn a_refused_seed_leaves_its_reason_and_every_other_outcome_none() {
+        use crate::cloud_seed::Imported;
+        use crate::seed_refusal::current;
+        let document = |text: &str| Imported::Document {
+            text: text.into(),
+            origin: "/dev/sr0:/appliance.toml".into(),
+        };
+        let running = Path::new("/nonexistent/running.toml");
+        for (name, imported, reason) in [
+            (
+                "why-refused",
+                Some(Imported::Refused("/dev/sr0:/appliance.toml: x".into())),
+                Some("/dev/sr0:/appliance.toml: x"),
+            ),
+            (
+                "why-unsaved",
+                Some(document("")),
+                Some("/dev/sr0:/appliance.toml: could not be saved"),
+            ),
+            ("why-nothing", Some(Imported::Nothing("y".into())), None),
+            ("why-not-asked", None, None),
+            (
+                "why-imported",
+                Some(document("[system]\nhostname = \"m\"\n")),
+                None,
+            ),
+        ] {
+            let (_dir, factory, config) = scratch(name);
+            // An earlier first boot on this disk was refused for another reason.
+            crate::seed_refusal::record(&config, FACTORY.as_bytes(), "stale").unwrap();
+            seed_from(&factory, &config, Seed::Seeded, imported).unwrap();
+            let said = current(&config, running);
+            match reason {
+                Some(reason) => {
+                    assert!(
+                        said.as_deref().is_some_and(|s| s.starts_with(reason)),
+                        "{name}: {said:?}"
+                    );
+                }
+                None => {
+                    assert_eq!(said, None, "{name}");
+                    assert!(leftovers(&config).is_empty(), "{name}");
+                }
+            }
+        }
     }
 
     #[test]

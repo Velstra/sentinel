@@ -20,13 +20,14 @@
 //!
 //! A document is validated exactly like a received one (strict schema, capacity,
 //! the data plane's own validator). A refused document leaves the box on its
-//! factory default and says why; it is never partly applied. Nothing is read
-//! from the network (no metadata service), the medium is mounted read-only
-//! without devices, set-id or exec, every file is size-bounded and opened
-//! without following a symlink, and the result is installed with the factory
-//! seed's crash-safe writer. The caller only asks when there is no saved
-//! configuration, so an import never replaces one, and a later boot with the
-//! medium still attached changes nothing.
+//! factory default and says why, in the journal and on the console
+//! (`seed_refusal`), without quoting a secret; it is never partly applied.
+//! Nothing is read from the network (no metadata service), the medium is
+//! mounted read-only without devices, set-id or exec, every file is
+//! size-bounded and opened without following a symlink, and the result is
+//! installed with the factory seed's crash-safe writer. The caller only asks
+//! when there is no saved configuration, so an import never replaces one, and a
+//! later boot with the medium still attached changes nothing.
 
 use std::ffi::CString;
 use std::io::Read;
@@ -38,7 +39,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 use crate::config::Appliance;
-use crate::system;
+use crate::{seed_refusal, system};
 
 /// Labels cloud-init accepts, compared without regard to case (vfat stores
 /// them upper case).
@@ -78,7 +79,8 @@ pub(crate) enum Imported {
     Document { text: String, origin: String },
     /// No medium, or nothing on it for this box.
     Nothing(String),
-    /// A document was there and was refused.
+    /// A document was there and was refused, or could not be read. The text
+    /// names the place and quotes no secret.
     Refused(String),
 }
 
@@ -227,16 +229,30 @@ const CLOUD_INIT_MARKERS: [&str; 8] = [
 /// config init` and most hand-written documents start with one, and treating
 /// it as cloud-init left such a box on the factory default, unreachable.
 pub(crate) fn appliance_user_data(bytes: &[u8]) -> Option<&str> {
+    let text = unmarked_text(bytes)?;
+    text.parse::<toml::Table>().ok().map(|_| text)
+}
+
+/// `user_data` that no marker gives to cloud-init.
+fn unmarked_text(bytes: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(bytes).ok()?;
     let head = text.trim_start();
-    if head.is_empty()
+    let not_ours = head.is_empty()
         || CLOUD_INIT_MARKERS
             .iter()
-            .any(|marker| head.starts_with(marker))
-    {
-        return None;
-    }
-    text.parse::<toml::Table>().ok().map(|_| text)
+            .any(|marker| head.starts_with(marker));
+    (!not_ours).then_some(text)
+}
+
+/// Why `user_data` that may have been an appliance document is not even TOML;
+/// `None` for what is clearly somebody else's input.
+fn unparsable_user_data(bytes: &[u8]) -> Option<String> {
+    let text = unmarked_text(bytes)?;
+    let error = text.parse::<toml::Table>().err()?;
+    Some(format!(
+        "neither cloud-init input nor TOML: {}",
+        seed_refusal::explain(text, &error.into())
+    ))
 }
 
 /// A string as a TOML literal (quoted and escaped).
@@ -384,7 +400,11 @@ pub(crate) fn document_from(
             text,
             origin: origin(file),
         },
-        Err(error) => Imported::Refused(format!("{}: {error:#}", origin(file))),
+        Err(error) => Imported::Refused(format!(
+            "{}: {}",
+            origin(file),
+            seed_refusal::explain(&text, &error)
+        )),
     };
     let read =
         |file: &str, limit: u64| read_beneath(root, file, limit).with_context(|| origin(file));
@@ -403,14 +423,24 @@ pub(crate) fn document_from(
     }
     // user_data is shared with cloud-init and other tools: it is ours only
     // when it is a complete, valid appliance document. Anything else is
-    // ignored (and said so), and the metadata route decides.
+    // ignored (and said so), and the metadata route decides. If that does not
+    // configure the box either, user data that may have been meant for it is
+    // the reason.
+    let mut passed_over = None;
     match read(USER_DATA, MAX_USER_DATA_BYTES) {
-        Err(error) => eprintln!("first-boot import: ignoring user_data: {error:#}"),
+        Err(error) => {
+            eprintln!("first-boot import: ignoring user_data: {error:#}");
+            passed_over = Some(format!("{error:#}"));
+        }
         Ok(Some(bytes)) => match appliance_user_data(&bytes) {
-            None => eprintln!(
-                "first-boot import: ignoring {}: cloud-init input, not an appliance document",
-                origin(USER_DATA)
-            ),
+            None => {
+                eprintln!(
+                    "first-boot import: ignoring {}: cloud-init input, not an appliance document",
+                    origin(USER_DATA)
+                );
+                passed_over =
+                    unparsable_user_data(&bytes).map(|why| format!("{}: {why}", origin(USER_DATA)));
+            }
             Some(text) => match validate(text) {
                 Ok(()) => {
                     return Imported::Document {
@@ -418,32 +448,39 @@ pub(crate) fn document_from(
                         origin: origin(USER_DATA),
                     };
                 }
-                Err(error) => eprintln!(
-                    "first-boot import: ignoring {}: not a valid appliance document: {error:#}",
-                    origin(USER_DATA)
-                ),
+                Err(error) => {
+                    let why = format!(
+                        "{}: not a valid appliance document: {}",
+                        origin(USER_DATA),
+                        seed_refusal::explain(text, &error)
+                    );
+                    eprintln!("first-boot import: ignoring {why}");
+                    passed_over = Some(why);
+                }
             },
         },
         Ok(None) => {}
     }
-    match read(META_DATA, MAX_METADATA_BYTES) {
+    let from_metadata = match read(META_DATA, MAX_METADATA_BYTES) {
         Err(error) => Imported::Refused(format!("{error:#}")),
         Ok(None) => Imported::Nothing(format!(
             "{} holds no {APPLIANCE}, appliance user_data or {META_DATA}",
             source.device
         )),
         Ok(Some(bytes)) => {
-            let Some(nic) = first_nic() else {
-                return Imported::Refused(format!(
-                    "{}: this box has no NIC to put the address on",
-                    origin(META_DATA)
-                ));
-            };
-            match metadata_document(&bytes, &nic, factory_hostname) {
+            let document = first_nic()
+                .context("this box has no NIC to put the address on")
+                .and_then(|nic| metadata_document(&bytes, &nic, factory_hostname));
+            match document {
                 Ok(text) => checked(text, META_DATA),
                 Err(error) => Imported::Refused(format!("{}: {error:#}", origin(META_DATA))),
             }
         }
+    };
+    match (from_metadata, passed_over) {
+        (Imported::Nothing(_), Some(why)) => Imported::Refused(why),
+        (Imported::Refused(metadata), Some(why)) => Imported::Refused(format!("{why}; {metadata}")),
+        (imported, _) => imported,
     }
 }
 
@@ -659,6 +696,87 @@ enable = true
             "sentinel-fw",
         );
         assert!(matches!(imported, Imported::Refused(_)), "{imported:?}");
+    }
+
+    fn refusal(imported: Imported) -> String {
+        match imported {
+            Imported::Refused(why) => why,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_place_and_the_reason_and_no_secret() {
+        let invalid = format!("{REACHABLE}\n[services.unknown-thing]\nenable = true\n");
+        let unparsable = format!("{REACHABLE}\n[system.config-sync]\nsecret = \"hunter2\n");
+        for (name, document, reason) in [
+            ("why-invalid", &invalid, "unknown-thing"),
+            ("why-unparsable", &unparsable, "line "),
+        ] {
+            let scratch = medium(name, &[(APPLIANCE, document)]);
+            let why = refusal(document_from(
+                &scratch.0,
+                &source(Kind::NoCloud),
+                || None,
+                "fw",
+            ));
+            assert!(why.starts_with("/dev/sr0:/appliance.toml: "), "{why}");
+            assert!(
+                why.contains(reason) && !why.contains("hunter2"),
+                "{name}: {why}"
+            );
+        }
+        let scratch = medium("why-unreadable", &[]);
+        std::fs::create_dir(scratch.0.join(APPLIANCE)).unwrap();
+        let why = refusal(document_from(
+            &scratch.0,
+            &source(Kind::NoCloud),
+            || None,
+            "fw",
+        ));
+        assert!(
+            why.starts_with("/dev/sr0:/appliance.toml: ") && why.contains("not a regular file"),
+            "{why}"
+        );
+    }
+
+    /// Without usable metadata nothing else configures the box, so user data
+    /// that was meant for it is what the operator has to hear about.
+    #[test]
+    fn passed_over_user_data_is_the_reason_when_nothing_else_configures_the_box() {
+        let invalid = format!("{REACHABLE}\n[services.unknown-thing]\nenable = true\n");
+        let unparsable = REACHABLE.replacen("\"\n", "\n", 1);
+        let oversized = format!("{REACHABLE}\n# {}\n", "x".repeat(70 * 1024));
+        for (name, document, reason) in [
+            ("over-invalid", &invalid, "unknown-thing"),
+            ("over-unparsable", &unparsable, "line "),
+            ("over-oversized", &oversized, "larger than"),
+        ] {
+            for metadata in [None, Some("{}")] {
+                let mut files = vec![(USER_DATA, document.as_str())];
+                files.extend(metadata.map(|m| (META_DATA, m)));
+                let scratch = medium(name, &files);
+                let why = refusal(document_from(
+                    &scratch.0,
+                    &source(Kind::ConfigDrive),
+                    || Some(nic()),
+                    "fw",
+                ));
+                assert!(
+                    why.starts_with("/dev/sr0:/openstack/latest/user_data: ")
+                        && why.contains(reason),
+                    "{name}: {why}"
+                );
+                assert_eq!(why.contains("meta_data.json"), metadata.is_some(), "{why}");
+            }
+        }
+        // Input for cloud-init was never meant for this box.
+        for other in ["#cloud-config\nusers: []\n", "#!/bin/sh\n", ""] {
+            let scratch = medium("over-cloudinit", &[(USER_DATA, other)]);
+            let imported =
+                document_from(&scratch.0, &source(Kind::ConfigDrive), || Some(nic()), "fw");
+            assert!(matches!(imported, Imported::Nothing(_)), "{imported:?}");
+        }
     }
 
     #[test]

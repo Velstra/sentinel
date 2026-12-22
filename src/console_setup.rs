@@ -251,11 +251,16 @@ fn ask_until<F: FnMut() -> bool, T>(
     }
 }
 
-fn banner(console: &str) -> String {
+/// `refused`: why the seed this box found was refused, if it found one.
+fn banner(console: &str, refused: Option<&str>) -> String {
+    let refused = refused.map_or_else(String::new, |why| {
+        format!("{}\n", crate::seed_refusal::notice(why))
+    });
     format!(
         "\n\
          Sentinel first-boot setup (console {console})\n\
          \n\
+         {refused}\
          This box has no configuration yet: no administrator and no address.\n\
          Four questions create an administrator and a management interface that\n\
          serves SSH and the web console. Nothing is saved, and nothing listens on\n\
@@ -270,8 +275,9 @@ fn ask_plan<F: FnMut() -> bool>(
     c: &mut Asker<F>,
     console: &str,
     base: &Appliance,
+    refused: Option<&str>,
 ) -> Result<Option<Plan>> {
-    say(&banner(console));
+    say(&banner(console, refused));
     let nics = nic_choices()?;
     anyhow::ensure!(
         !nics.is_empty(),
@@ -589,7 +595,8 @@ fn attempt(console: &str, config: &Path, factory: &Path) -> Result<Option<Plan>>
     };
     // What the box runs now: the answers are checked as changes to it.
     let base = Appliance::load(factory).context("reading the factory configuration")?;
-    let Some(plan) = ask_plan(&mut c, console, &base)? else {
+    let refused = crate::seed_refusal::current(config, Path::new(Session::RUNNING));
+    let Some(plan) = ask_plan(&mut c, console, &base, refused.as_deref())? else {
         return Ok(None);
     };
     apply(&plan, &base, console, config, factory)?;
@@ -683,6 +690,24 @@ fn session(console: &str, config: &Path, factory: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::config::Appliance;
+
+    #[test]
+    fn the_banner_says_that_a_seed_was_refused_and_nothing_new_without_one() {
+        let plain = "\nSentinel first-boot setup (console tty1)\n\n\
+            This box has no configuration yet: no administrator and no address.\n\
+            Four questions create an administrator and a management interface that\n\
+            serves SSH and the web console. Nothing is saved, and nothing listens on\n\
+            the network, until you confirm at the end. Ctrl-C starts again.\n\
+            The same setup is offered on the box's other console; the first to\n\
+            finish wins.\n";
+        assert_eq!(banner("tty1", None), plain);
+        let refused = banner("tty1", Some("/dev/sr0:/appliance.toml: line 3: bad"));
+        assert!(refused.contains("refused:\n  /dev/sr0:/appliance.toml: line 3: bad\n"));
+        // Beside the setup's own words, none of which is lost.
+        for line in plain.lines() {
+            assert!(refused.contains(line), "{line}");
+        }
+    }
 
     #[test]
     fn only_the_factory_document_itself_is_the_factory_state() {

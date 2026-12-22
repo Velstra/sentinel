@@ -81,6 +81,7 @@ mod relay;
 mod repl;
 mod safe_apply;
 mod secret_prompt;
+mod seed_refusal;
 mod session;
 mod spb;
 mod spb_cli;
@@ -498,6 +499,15 @@ enum Command {
         /// `config-2`) and import what it offers, when there is nothing saved.
         #[arg(long)]
         import_datasource: bool,
+    },
+    /// Put the reason a first-boot seed was refused above the login prompt,
+    /// or take it away once a configuration is committed. Run before each
+    /// getty.
+    #[command(hide = true)]
+    SeedNotice {
+        /// The editable configuration.
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
     },
     /// First-boot setup on a local console (`tty1`, `ttyS0`) of a box still in
     /// the factory state. Run by `sentinel-console-setup@<console>.service`,
@@ -1041,6 +1051,11 @@ async fn main() -> Result<()> {
             config,
             import_datasource,
         } => factory_seed::run(&factory, &config, import_datasource),
+        Command::SeedNotice { config } => seed_refusal::publish_issue(
+            &config,
+            std::path::Path::new(session::Session::RUNNING),
+            std::path::Path::new(seed_refusal::ISSUE),
+        ),
         Command::ConsoleSetup {
             step,
             console,
@@ -2937,6 +2952,15 @@ fn show_op(args: &[String]) -> Result<()> {
                 println!("config:     {}", ui::red(&status.describe()));
             }
             if let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy()) {
+                println!("config:     {}", ui::red(&text));
+            }
+            if let Some(why) = seed_refusal::current(
+                &saved_config_path(),
+                std::path::Path::new(session::Session::RUNNING),
+            ) {
+                let text = format!(
+                    "factory default; the first-boot configuration found was refused: {why}"
+                );
                 println!("config:     {}", ui::red(&text));
             }
             print!("firewall:   ");
