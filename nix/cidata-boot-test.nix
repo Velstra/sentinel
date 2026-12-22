@@ -3,9 +3,12 @@
 #
 # `medium = "nocloud"`: a vfat disk labelled CIDATA carrying appliance.toml.
 #   First a medium whose document is refused (an unknown key): the box must
-#   stay on its factory default and say why. Then, on a fresh disk, a valid
-#   document: it must be the saved configuration (0640 root:wheel), and its
-#   key must log in over the network.
+#   stay on its factory default and say why in the journal, in the console
+#   setup, above a login prompt and in `show system`, after a reboot too and
+#   until a configuration is committed. The same for a document that does not
+#   parse, whose secret must appear in none of them. Then, on a fresh disk, a
+#   valid document: it must be the saved configuration (0640 root:wheel), its
+#   key must log in over the network, and nothing speaks of a refusal.
 # `medium = "configdrive"`: an iso9660 CD-ROM labelled config-2 carrying only
 #   OpenStack metadata (meta_data.json with a public key and a hostname, plus
 #   cloud-init user_data that is not ours). The box must build its minimal
@@ -91,6 +94,11 @@ let
     genisoimage -quiet -o $out -V config-2 -r -J drive
   '';
   refused = noCloud "cidata-refused.img" (document "[services.unknown-thing]\nenable = true");
+  # The line that does not parse holds the secret (its closing quote is missing).
+  secret = "never-on-a-console-0123456789abcdef";
+  unparsable = noCloud "cidata-unparsable.img" (
+    document "[system.config-sync]\nsecret = \"${secret}"
+  );
   accepted = noCloud "cidata.img" (document "");
   tools = lib.makeBinPath [
     pkgs.coreutils
@@ -207,6 +215,32 @@ pkgs.testers.runNixOSTest {
           check(f"{label}: nothing is imported over a saved configuration", "imported" not in boot_log(), boot_log())
           healthy(f"{label} reboot", counted=False)
 
+      issue = "/run/issue.d/50-sentinel-seed.issue"
+
+      def refusal_shown(label, reason):
+          """The console setup on tty1, a login prompt and `show system` say it."""
+          machine.wait_until_succeeds("systemctl is-active sentinel-console-setup@tty1.service", timeout=120)
+          machine.wait_until_tty_matches("1", "Administrator username", timeout=60)
+          setup = machine.get_tty_text("1")
+          check(f"{label}: the console setup says that the seed was refused, where and why",
+                "was refused:" in setup and "/appliance.toml:" in setup and reason in setup, setup)
+          # No setup is offered on tty2, so its getty shows the login prompt.
+          machine.succeed("systemctl restart getty@tty2.service")
+          machine.wait_until_tty_matches("2", "login:", timeout=60)
+          prompt = machine.get_tty_text("2")
+          check(f"{label}: so does the login prompt", "was refused:" in prompt and reason in prompt, prompt)
+          shown = machine.succeed("sentinel show system")
+          check(f"{label}: so does show system", "was refused: /dev/vd" in shown and reason in shown, shown)
+          return setup + prompt + shown
+
+      def refusal_gone(label):
+          machine.succeed("systemctl restart getty@tty2.service")
+          machine.wait_for_unit("getty@tty2.service", timeout=60)
+          shown = machine.succeed("sentinel show system")
+          check(f"{label}: show system speaks of no refusal", "refused" not in shown, shown)
+          check(f"{label}: neither does the login prompt", machine.execute(f"test -e {issue}")[0] != 0,
+                machine.execute(f"cat {issue}")[1])
+
       try:
           if "${medium}" == "nocloud":
               fresh_disk("refused")
@@ -218,6 +252,23 @@ pkgs.testers.runNixOSTest {
                     machine.execute(f"cmp {factory_config} {saved}")[0] == 0, log)
               check("refused: the journal says the document was refused and why",
                     "was refused" in log and "unknown-thing" in log, log)
+              refusal_shown("refused", "unknown-thing")
+              machine.shutdown()
+              machine.start()
+              machine.wait_for_unit("sentinel-boot.service", timeout=300)
+              refusal_shown("refused, after a reboot", "unknown-thing")
+              machine.succeed("printf '%s\\n' 'set system hostname by-hand' commit exit"
+                              " | sentinel configure 2>&1")
+              check("refused: the commit is live", machine.succeed("hostname").strip() == "by-hand")
+              refusal_gone("refused, after a commit")
+              machine.shutdown()
+
+              fresh_disk("unparsable")
+              attach("${unparsable}", cdrom=False)
+              machine.start()
+              machine.wait_for_unit("sentinel-boot.service", timeout=300)
+              said = boot_log() + refusal_shown("unparsable", "line ")
+              check("unparsable: the secret on the bad line is shown nowhere", "${secret}" not in said, said)
               machine.shutdown()
 
               fresh_disk("accepted")
@@ -232,6 +283,7 @@ pkgs.testers.runNixOSTest {
               check("nocloud: the journal names the medium", "imported the first-boot configuration from /dev/vd" in log, log)
               mode = machine.succeed(f"stat -c '%a %U %G' {saved}").strip()
               check("nocloud: saved 0640 root:wheel", mode == "640 root wheel", mode)
+              refusal_gone("nocloud")
               healthy("nocloud")
               ssh_login("nocloud")
               unchanged_on_reboot("nocloud")

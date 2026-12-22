@@ -234,6 +234,8 @@ pkgs.testers.runNixOSTest {
           fw.wait_until_succeeds("systemctl is-active sentinel-console-setup@ttyS0.service", timeout=120)
           fw.wait_until_succeeds("systemctl is-active sentinel-console-setup@tty1.service", timeout=60)
           check("factory: the configuration is the factory default", is_factory())
+          shown = fw.succeed("sentinel show system")
+          check("factory: without a seed nothing speaks of a refused one", "refused" not in shown, shown)
           check("factory: tty1's getty stays away while the setup asks there",
                 never_started("getty@tty1.service"), unit("getty@tty1.service", "ActiveState", "SubState"))
           addresses = fw.succeed("ip -o address show scope global").strip()
