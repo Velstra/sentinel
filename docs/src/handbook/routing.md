@@ -236,6 +236,7 @@ set protocols spb bvid 4052 mode spbm
 set protocols spb bvid 4052 ect 2
 set protocols spb service 10000 bvid 4051
 
+set protocols spb spvid-pool 101-199
 set protocols spb bvid 100 mode spbv
 set protocols spb bvid 100 spvid 101
 set protocols spb spbv-mac 01:00:5e:00:00:01 vid 100
@@ -270,7 +271,31 @@ set protocols spb unicast-entries 65536
 set protocols spb learned-macs 32768
 ```
 
-A bridge is known to its region by its **System ID**, its nodal B-MAC. Set it with `set protocols spb system-id 0200.5e00.0001`, or leave it unset: it is then the address of the SPB interface whose name sorts first, its `mac` if one is set, else its `hw-id`. Both are part of the configuration, so the System ID does not change when the kernel names the NICs in another order, or when the interfaces are listed in another order. It does change when that port is deleted, renamed or given another address, and the region then sees a new bridge. While it is derived, every commit warns and prints the `set protocols spb system-id` line that pins it. `sp-source-id` defaults to the low 20 bits of the System ID and must be unique in the region.
+A bridge is known to its region by its **System ID**, its nodal B-MAC. Set it with `set protocols spb system-id 0200.5e00.0001`, or leave it unset: it is then the address of the SPB interface whose name sorts first, its `mac` if one is set, else its `hw-id`. Both are part of the configuration, so the System ID does not change when the kernel names the NICs in another order, or when the interfaces are listed in another order. It does change when that port is deleted, renamed or given another address, and the region then sees a new bridge. While it is derived, every commit warns and prints the `set protocols spb system-id` line that pins it. `sp-source-id` defaults to the low 20 bits of the System ID and must be unique in the region; see [the region](#spb-region) for `auto`.
+
+### The region: MCID, SPVID pool and automatic identifiers {#spb-region}
+
+The bridges of a region must allocate VIDs in the same way. Each sends a summary of its allocation in its Hellos, the MST Configuration Identifier (MCID, IEEE 802.1Q §13.8): a name, a revision and a digest over the configured VIDs and the SPVID pool. A link whose two ends send different MCIDs stays **SPB operationally down**: the adjacency is up, but no tree uses the link.
+
+```text
+set protocols spb mcid-name Campus North      # default: IEEE802.1 SPB Default
+set protocols spb mcid-revision 1             # default: 0
+set protocols spb spvid-pool 101-199          # VIDs and ranges: 101-105,3600-3999
+set protocols spb bvid 100 spvid auto
+set protocols spb sp-source-id auto
+```
+
+- `mcid-name` (at most 32 bytes) and `mcid-revision` must be the same on every bridge.
+- `spvid-pool` lists the VIDs that SPVIDs are drawn from. It must be the same on every bridge, contain every configured `spvid`, and contain no configured `bvid`. Unset, it is 3600–3999 less the configured VIDs when an SPBV Base VID is configured, and empty otherwise. An `spvid` outside the default pool is still accepted, so older configurations keep loading, and every commit warns until a pool contains it.
+- `bvid <vid> spvid auto` and `sp-source-id auto` let the routing daemon choose a value no other bridge advertises, once it has the region's database. `show spb` prints the value with `(auto)`. An allocated value can change when two networks are joined; configure a value that has to stay.
+- `mcid-check ignore` stops comparing MCIDs. It is not conformant: a neighbour with another VID allocation can then share traffic with this bridge, which can duplicate or lose frames. `strict` is the default.
+- `digest-convention` says what waits after a topology change until the neighbour has computed the same topology (IEEE 802.1Q §28.4.3): multicast and unicast (`loop-free-both`, the default), only multicast (`loop-free-mcast-only`), or nothing (`off`), which allows transient loops.
+
+`show spb adjacency` prints `spb-oper up`, or `spb-oper down` with the reason, for each neighbour, and whether the topology digests match. `show spb` prints the MCID, the pool, and how many forwarding entries are withheld right now. In a settled region that is 0.
+
+**Changing a region.** Adding or removing a `bvid`, changing its `mode`, and changing `spvid-pool`, `mcid-name` or `mcid-revision` all change the MCID. A bridge with the new one is cut off from every neighbour that still has the old one, so make such a change on all bridges in one maintenance window.
+
+**Upgrading an SPB region.** Earlier images run a routing daemon that sends an all-zero MCID. Between an upgraded and a not yet upgraded bridge the MCIDs differ, so the link stays SPB operationally down and a rolling upgrade splits the region. Upgrade all bridges together, or set `mcid-check ignore` on each bridge as soon as it is upgraded and delete it on all of them when the last one is done. A neighbour that sends no topology digest, as those images do, is not waited for: nothing is held back on the link to it.
 
 Two B-VIDs with different ECT algorithms (`ect 1` is `00-80-C2-01`, lowest path ID; `ect 2` is `00-80-C2-02`, highest) split equal-cost paths between them. A service is one I-SID on one SPBM B-VID; `transmit false` or `receive false` makes this bridge a receiver or a sender only. Authentication uses the IS-IS schemes: `set protocols spb auth-type hmac-sha256` and `auth-key`.
 
@@ -293,9 +318,11 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 - a table size out of range: 1–1048576 for `unicast-entries` and `multicast-entries`, 1–262144 for `learned-macs`;
 - where the data plane forwards SPB, a backbone port whose MTU has no room for the backbone header: 22 bytes for SPBM, 4 for SPBV only, on top of the largest customer port's MTU (1500 unless set);
 - no System ID, and nothing to derive one from;
+- an `spvid-pool` that contains a configured `bvid` or lacks a configured `spvid`, and `spvid auto` with an empty pool;
+- an `mcid-name` longer than 32 bytes, or one with control characters, leading, trailing or repeated spaces, or with `"`, `#`, `{`, `}` or `\`;
 - a service on an SPBV Base VID, or an SPBV address on an SPBM B-VID;
 - SPB on an HA pair or with config-sync peers;
-- SPB on an image whose routing daemon predates it.
+- SPB on an image whose routing daemon predates it, and the region settings on one whose daemon predates those.
 
 <details><summary>Why each is refused</summary>
 
@@ -311,13 +338,15 @@ Every rule the routing daemon applies to its `[spb]` table is checked at commit,
 | A table size out of range | The learned-MAC table is allocated in full when the agent starts, so a typo must not ask the kernel for gigabytes. |
 | A backbone MTU without room for the header | Every full-size customer frame would be dropped on the backbone link. |
 | No System ID | The daemon needs one; a bridge without an identity cannot take part in a region. |
+| A pool that contains a `bvid` or lacks an `spvid` | A VID is a B-VID, a Base VID or a pool VID, never two (IEEE 802.1Q §27.11), and every SPVID comes from the pool (§12.25.4.1.2). |
+| Such an `mcid-name` | The MCID has 32 bytes for the name. Bridges compare it byte for byte, and the CLI could not give the others back exactly. |
 | A service or address on the wrong kind of VID | An I-SID travels inside 802.1ah frames on a B-VID; an SPBV address belongs to a Base VID's SPVID trees. |
 | An HA pair or config-sync peers | The other members would receive this bridge's System ID, and an SPB region cannot hold two bridges with one identity. |
 | An older routing daemon, or attachments or table sizes on an older agent | Each refuses a table it does not know, and with it the whole file. An older agent alone leaves the bridge's control plane running. |
 
 </details>
 
-A service is keyed by its I-SID and an SPBV address by its MAC, so one I-SID cannot be carried on two B-VIDs of the same bridge. An attachment is keyed by its port, so within one service a port is attached once: whole, or with one of its VLANs. Not implemented yet, as in the daemon: the agreement protocol (digests are placeholders), and automatic SPSourceID and SPVID allocation.
+A service is keyed by its I-SID and an SPBV address by its MAC, so one I-SID cannot be carried on two B-VIDs of the same bridge. An attachment is keyed by its port, so within one service a port is attached once: whole, or with one of its VLANs.
 
 ## Check the result
 
