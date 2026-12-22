@@ -95,7 +95,8 @@
   setup, the login prompt and `sentinel show system` now give the device, the
   file and the error, also for a document that is not valid TOML or cannot be
   read, and for user data that was passed over when the metadata did not
-  configure the box. The message stays until a configuration is committed.
+  configure the box. The login prompt, which anyone can read, leaves out
+  every configured value. The message stays until a configuration is committed.
   It never carries a secret, and neither does the journal any more: a TOML
   error used to log the line it was on, which could hold a key or a password.
 

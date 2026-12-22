@@ -69,7 +69,7 @@ mcopy -i cidata.img my-appliance.toml ::/appliance.toml
 A document that fails a check, is not valid TOML or cannot be read leaves the box with no address, so the reason is shown where you can read it without a network:
 
 - above the questions of the [first-boot setup](#first-boot-console-setup) on both consoles;
-- above the login prompt, where a console shows one;
+- above the login prompt, where a console shows one, shortened: nobody has signed in there, so every configured value (names, addresses, URLs) reads `…`;
 - in `sentinel show system`, and in the journal (`journalctl -u sentinel-boot`).
 
 ```text
@@ -80,9 +80,9 @@ Nothing of it was applied. A seed is read on the first boot only: correct it
 and boot a fresh disk, or configure this box by hand.
 ```
 
-The message names the device and file, then the first error found. It never repeats a secret: a TOML error gives the line and column instead of the line itself, and the value of any setting that can hold a key or a password reads `__redacted__`. Check a document before you use it with `sentinel config check my-appliance.toml`, which reports the same errors.
+The message names the device and file, then the first error found. It never repeats a secret: a TOML error gives the line and column instead of the line itself, and the value of any setting that can hold a key or a password reads `__redacted__`. An unknown setting in a table that can hold a secret is given by line and table, not by name, because the name may be the secret. Check a document before you use it with `sentinel config check my-appliance.toml`, which reports the same errors.
 
-The message stays across reboots and disappears once a configuration is committed. A commit that was not saved is lost at the next boot, and the message returns with the factory default. A box that found no seed shows none.
+The message stays across reboots and disappears once a configuration is committed. A commit that was not saved is lost at the next boot, and the message returns with the factory default. Saving a configuration ends it for good, even if it is the factory default. A box that found no seed shows none.
 
 A box seeded offline (below) already has a configuration and never imports. An image builder can turn the import off with the NixOS option `services.velstra.importDatasource = false`. A box with neither offers the [first-boot setup](#first-boot-console-setup) on its local consoles.
 
