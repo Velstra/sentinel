@@ -443,13 +443,37 @@ fn scrub(text: &str, secrets: &[String]) -> String {
     })
 }
 
-/// `text` on one line of at most [`MAX_REASON`] characters, control characters
-/// escaped: it goes to a terminal.
+/// Characters that print nothing or change the order of what is printed (soft
+/// hyphen, zero-width, bidirectional, variation selectors, tags): with one, a
+/// message could read as something else than it says.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// `text` on one line of at most [`MAX_REASON`] characters, control and
+/// invisible characters escaped: it goes to a terminal.
 fn one_line(text: &str) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut line = String::new();
     for c in joined.chars() {
-        if crate::textcheck::is_forbidden(c) {
+        if crate::textcheck::is_forbidden(c) || is_invisible(c) {
             line.extend(c.escape_unicode());
         } else {
             line.push(c);
@@ -956,6 +980,35 @@ key = 7
         let long = one_line(&"é".repeat(5000));
         assert!(long.chars().count() <= MAX_REASON + 60, "{}", long.len());
         assert!(long.ends_with("(shortened)"));
+    }
+
+    #[test]
+    fn characters_that_reorder_or_hide_text_are_escaped_in_names_too() {
+        for c in [
+            '\u{ad}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{fe0f}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{e0041}',
+        ] {
+            let line = one_line(&format!("a{c}b"));
+            assert_eq!(line, format!("a{}b", c.escape_unicode()));
+            assert_eq!(one_line(&line), line);
+        }
+        assert_eq!(one_line("zone dmz-ü \"日本\""), "zone dmz-ü \"日本\"");
+        // A login name stands unquoted in this error.
+        let text = explained(
+            "[system]\nhostname = \"fw\"\n[[system.login]]\nusername = \"ad\\u202Emin\"\nssh-key = [\"x\"]\n",
+        );
+        assert!(text.contains("ad\\u{202e}min"), "{text}");
     }
 
     // ── the login prompt ────────────────────────────────────────────────────
