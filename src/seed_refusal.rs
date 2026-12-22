@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::config::UnknownSettings;
 use crate::redact::{REDACTED, SECRET_FIELDS, SECRET_LISTS};
 
 /// Where the login prompt picks the notice up: every getty of the image reads
@@ -37,6 +38,44 @@ const NOTICE_WIDTH: usize = 76;
 /// A secret at least this long is replaced wherever it stands, a shorter one
 /// only as a word of its own: the PIN `1` must not blank out every number.
 const ANYWHERE_MIN_LEN: usize = 8;
+
+/// The tables a secret is set in, list positions left out. A name nobody knows
+/// there may be the secret itself, typed on the wrong side of the `=`.
+const SECRET_TABLES: &[&str] = &[
+    "fleet",
+    "interface",
+    "interface.pppoe",
+    "interface.wireless",
+    "interface.wireless.wpa",
+    "interface.wwan",
+    "pki",
+    "pki.ca",
+    "pki.certificate",
+    "protocols.bfd",
+    "protocols.bgp.neighbor",
+    "protocols.isis",
+    "protocols.ospf",
+    "protocols.spb",
+    "services.alerts",
+    "services.alerts.mail",
+    "services.dyndns",
+    "services.portal",
+    "services.pppoe-server.user",
+    "services.snmp",
+    "system.aaa.ldap",
+    "system.aaa.radius",
+    "system.aaa.tacacs",
+    "system.config-sync",
+    "system.ha-witness",
+    "system.login",
+    "update",
+    "update.channels",
+    "vpn.ipsec",
+    "vpn.openconnect",
+    "vpn.openconnect.user",
+    "vpn.wireguard",
+    "vpn.wireguard.peer",
+];
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
@@ -124,9 +163,120 @@ pub(crate) fn explain(document: &str, error: &anyhow::Error) -> String {
                 None => message,
             }
         }
-        None => format!("{error:#}"),
+        None => match error.downcast_ref::<UnknownSettings>() {
+            Some(UnknownSettings(paths)) => unknown_settings(document, paths),
+            None => format!("{error:#}"),
+        },
     };
-    one_line(&scrub(&text, &document_secrets(document)))
+    let mut secrets = document_secrets(document);
+    secrets.extend(unknown_names_beside_secrets(document));
+    one_line(&scrub(&text, &secrets))
+}
+
+/// Where a setting stands: the tables and list positions above it, its own
+/// name, and the byte offset of that name.
+struct Place {
+    tables: Vec<String>,
+    name: String,
+    at: usize,
+}
+
+impl Place {
+    fn beside_secrets(&self) -> bool {
+        let table: Vec<&str> = self
+            .tables
+            .iter()
+            .map(String::as_str)
+            .filter(|part| part.parse::<usize>().is_err())
+            .collect();
+        SECRET_TABLES.contains(&table.join(".").as_str())
+    }
+}
+
+/// Find the setting `serde_ignored` calls `path`. Its spelling is ambiguous (a
+/// name may hold a dot), so the document decides, not the dots.
+fn place_of(document: &str, path: &str) -> Option<Place> {
+    fn in_table(
+        table: &toml::de::DeTable<'_>,
+        path: &str,
+        tables: &mut Vec<String>,
+    ) -> Option<Place> {
+        table.iter().find_map(|(key, value)| {
+            let name: &str = key.get_ref();
+            let below = path.strip_prefix(name)?;
+            if below.is_empty() {
+                return Some(Place {
+                    tables: tables.clone(),
+                    name: name.to_string(),
+                    at: key.span().start,
+                });
+            }
+            let below = below.strip_prefix('.')?;
+            tables.push(name.to_string());
+            let found = in_value(value.get_ref(), below, tables);
+            tables.pop();
+            found
+        })
+    }
+    fn in_value(
+        value: &toml::de::DeValue<'_>,
+        path: &str,
+        tables: &mut Vec<String>,
+    ) -> Option<Place> {
+        // An optional table is one step of its own.
+        let path = path.trim_start_matches("?.");
+        match value {
+            toml::de::DeValue::Table(table) => in_table(table, path, tables),
+            toml::de::DeValue::Array(items) => {
+                let (index, below) = path.split_once('.')?;
+                let item = items.get(index.parse::<usize>().ok()?)?;
+                tables.push(index.to_string());
+                let found = in_value(item.get_ref(), below, tables);
+                tables.pop();
+                found
+            }
+            _ => None,
+        }
+    }
+    let table = toml::de::DeTable::parse(document).ok()?;
+    in_table(table.get_ref(), path, &mut Vec::new())
+}
+
+/// What [`UnknownSettings`] says, without a name that may be a secret.
+fn unknown_settings(document: &str, paths: &[String]) -> String {
+    let named: Vec<String> = paths
+        .iter()
+        .map(|path| match place_of(document, path) {
+            Some(place) if place.beside_secrets() => format!(
+                "line {}: unknown setting in `{}`",
+                position(document, place.at).0,
+                place.tables.join(".")
+            ),
+            Some(_) => format!("unknown field `{path}`"),
+            None => "an unknown setting".to_string(),
+        })
+        .collect();
+    format!(
+        "{}: not a setting this version of Sentinel knows",
+        named.join(", ")
+    )
+}
+
+/// The unknown names in tables that hold secrets, for every other error.
+fn unknown_names_beside_secrets(document: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Ok(parsed) = toml::Deserializer::parse(document) {
+        // Where it stops with an error, the names before that are known.
+        let _ = serde_ignored::deserialize::<_, _, crate::config::Appliance>(parsed, |path| {
+            paths.push(path.to_string())
+        });
+    }
+    paths
+        .iter()
+        .filter_map(|path| place_of(document, path))
+        .filter(Place::beside_secrets)
+        .map(|place| place.name)
+        .collect()
 }
 
 /// The 1-based line and column of byte `at`.
@@ -575,6 +725,101 @@ key = 7
             document_secrets("[a.password]\nvalue = \"hunter2\"\n[a.password.b]\nc = [\"x9y8\"]\n");
         assert!(secrets.iter().any(|s| s == "hunter2"), "{secrets:?}");
         assert!(secrets.iter().any(|s| s == "x9y8"), "{secrets:?}");
+    }
+
+    #[test]
+    fn a_secret_typed_as_a_setting_name_is_not_echoed() {
+        const HEAD: &str = "[system]\nhostname = \"fw\"\n";
+        for (tail, table) in [
+            (
+                "[[system.login]]\nusername = \"a\"\nhunter2hunter2 = true\n",
+                "system.login.0",
+            ),
+            (
+                "[[system.login]]\nusername = \"a\"\n\"hunter2.hunter2\" = true\n",
+                "system.login.0",
+            ),
+            ("[system.config-sync]\nhunter2 = 1\n", "system.config-sync"),
+            (
+                "[system.config-sync]\nhunter2.hunter2 = 1\n",
+                "system.config-sync",
+            ),
+            ("[protocols.ospf]\nhunter2 = 1\n", "protocols.ospf"),
+        ] {
+            let text = explained(&format!("{HEAD}{tail}"));
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(
+                text.contains("unknown setting") && text.contains(&format!("`{table}`")),
+                "{text}"
+            );
+            assert!(text.contains("line "), "{text}");
+        }
+        // The name of an unknown setting under such a table stays out of every
+        // other error as well.
+        let text = explained(&format!(
+            "{HEAD}[system.config-sync]\nhunter2hunter2 = \"a\\nb\"\n"
+        ));
+        assert!(!text.contains("hunter2"), "{text}");
+        // Where no secret belongs, the name is what the operator needs.
+        let text = explained(&format!("{HEAD}[services.unknown-thing]\nenable = true\n"));
+        assert!(text.contains("`services.unknown-thing`"), "{text}");
+    }
+
+    #[test]
+    fn a_path_is_resolved_by_the_document_not_by_its_dots() {
+        let document = "[a]\nx = 1\n[ab]\n\"c.d\" = 1\n[[ab.e]]\n[[ab.e]]\nf = 1\n";
+        for (path, tables, name) in [
+            ("ab.c.d", "ab", "c.d"),
+            ("ab.e.1.f", "ab/e/1", "f"),
+            ("a.?.x", "a", "x"),
+        ] {
+            let place = place_of(document, path).expect(path);
+            assert_eq!(
+                (place.tables.join("/").as_str(), place.name.as_str()),
+                (tables, name)
+            );
+        }
+        assert!(place_of(document, "ab.nothing").is_none());
+    }
+
+    /// [`SECRET_TABLES`] against the model: every table the fixtures set a
+    /// secret in is listed.
+    #[test]
+    fn every_table_with_a_secret_is_known() {
+        fn tables(value: &toml::Value, at: &str, out: &mut std::collections::BTreeSet<String>) {
+            match value {
+                toml::Value::Table(table) => {
+                    for (key, child) in table {
+                        let secret = child.is_str() && SECRET_FIELDS.contains(&key.as_str());
+                        if secret || SECRET_LISTS.contains(&key.as_str()) {
+                            out.insert(at.to_string());
+                        }
+                        let below = if at.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{at}.{key}")
+                        };
+                        tables(child, &below, out);
+                    }
+                }
+                toml::Value::Array(items) => items.iter().for_each(|item| tables(item, at, out)),
+                _ => {}
+            }
+        }
+        let dir = Scratch::new("tables");
+        let mut found = std::collections::BTreeSet::new();
+        for appliance in [
+            crate::redact::every_secret_fixture(&dir.0.join("full.toml")),
+            crate::redact::spb_secret_fixture(&dir.0.join("spb.toml")),
+        ] {
+            let document = appliance.to_toml().unwrap().parse().unwrap();
+            tables(&toml::Value::Table(document), "", &mut found);
+        }
+        let missing: Vec<_> = found
+            .iter()
+            .filter(|table| !SECRET_TABLES.contains(&table.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     /// Real validation errors about secrets, through the real validation.

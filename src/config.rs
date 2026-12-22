@@ -7698,6 +7698,25 @@ impl Rule {
     }
 }
 
+/// The settings of a document this version does not know, as `serde_ignored`
+/// spells their paths. A type of its own for a reader that must not repeat
+/// every name (`seed_refusal`).
+#[derive(Debug)]
+pub(crate) struct UnknownSettings(pub(crate) Vec<String>);
+
+impl std::fmt::Display for UnknownSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<String> = self.0.iter().map(|path| format!("`{path}`")).collect();
+        write!(
+            f,
+            "unknown field {}: not a setting this version of Sentinel knows",
+            names.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for UnknownSettings {}
+
 /// What an unrecognised configuration key means to a parse.
 ///
 /// The distinction the old `#[serde(deny_unknown_fields)]` could not draw,
@@ -7817,14 +7836,7 @@ impl Appliance {
             // "unknown field" is the phrasing the strict path has always used —
             // an operator greps for it, and a test asserts it — so it is kept
             // verbatim even though the check now lives here rather than in serde.
-            UnknownKeys::Reject => {
-                let names = ignored
-                    .iter()
-                    .map(|p| format!("`{p}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                bail!("unknown field {names}: not a setting this version of Sentinel knows");
-            }
+            UnknownKeys::Reject => Err(UnknownSettings(ignored.to_vec()).into()),
             // A saved config is being applied, not checked. Name each dropped
             // key on stderr — systemd carries it into the journal, so a rollback
             // that silently ignored a newer field still leaves a trail — and
