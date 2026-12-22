@@ -168,6 +168,7 @@ set protocols spb bvid 4051 mode spbm
 set protocols spb service 10000 bvid 4051
 set protocols spb bvid 100 mode spbv
 set protocols spb bvid 100 spvid 101
+set protocols spb spvid-pool 101-199
 set protocols spb spbv-mac 01:00:5e:00:00:01 vid 100
 commit
 save
