@@ -122,7 +122,7 @@
   - HA with a witness: a healthy member that restarted no longer stays fenced
     because the other one lost its data links or its agent but still talks to
     the witness. It takes over with an empty connection table after 10 s
-    (`peer-silence`). Update the witness together with both members.
+    (`peer-silence-ms`). Update the witness together with both members.
   - HA with a witness: a commit that takes longer to apply than the lease no
     longer fences both members when the standby holds no state.
 - **A boot stage that hangs no longer takes the console with it.**
