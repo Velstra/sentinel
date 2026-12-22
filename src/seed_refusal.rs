@@ -241,7 +241,9 @@ pub(crate) fn explain(document: &str, error: &anyhow::Error) -> Reason {
         },
     };
     let mut secrets = document_secrets(document);
-    secrets.extend(unknown_names_beside_secrets(document));
+    secrets.extend(spellings(&unknown_names_beside_secrets(document)));
+    // The longest first, across both: one may hold another.
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     let full = scrub(&text, &secrets);
     Reason {
         full: one_line(&format!("{place}{full}")),
@@ -483,7 +485,8 @@ fn spellings(found: &[String]) -> Vec<String> {
 /// take plain `host/path` addresses and a refused one may be anything. The
 /// user information ends at the last `@`, because a password may hold an
 /// unencoded `/`, `?` or `#`; it is also taken from the authority alone, for a
-/// URL with a later `@`.
+/// URL with a later `@`. A password may hold a `://` too, so what stands before
+/// one is read as user information as well unless it can be a scheme.
 fn url_credentials(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let listed = text.split(|c: char| c == ',' || c.is_whitespace());
@@ -492,8 +495,13 @@ fn url_credentials(text: &str) -> Vec<String> {
             Some((_, rest)) => (true, rest),
             None => (false, address),
         };
+        let is_scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+        let whole = match address.split_once("://") {
+            Some((scheme, _)) if scheme.chars().all(is_scheme) => rest,
+            _ => address,
+        };
         let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-        for part in [rest, authority] {
+        for part in [whole, rest, authority] {
             let Some((user, _)) = part.rsplit_once('@') else {
                 continue;
             };
@@ -991,6 +999,9 @@ key = 7
             ("10.0.0.3, admin:pw@10.0.0.2 other:pw@10.0.0.4", "pw"),
             ("updates.example/x?apikey=pw", "pw"),
             ("https://pw@updates.example/", "pw"),
+            // A "://" in the password does not end a scheme.
+            ("admin:pw://s@10.0.0.2", "pw"),
+            ("https://admin:pw://s@updates.example/x", "pw"),
         ] {
             let document = format!("peer = [{address:?}]\n");
             let secrets = document_secrets(&document);
@@ -1054,6 +1065,17 @@ key = 7
             "{HEAD}[system.config-sync]\nhunter2hunter2 = \"a\\nb\"\n"
         ));
         assert!(!text.contains("hunter2"), "{text}");
+        // However the error spells it: this name holds a newline.
+        let text = explained(&format!(
+            "{HEAD}[system.config-sync]\n\"hunter2\\nhunter2\" = \"a\\nb\"\n"
+        ));
+        assert!(!text.contains("hunter2"), "{text}");
+        // Nor is what is left of it once a shorter secret inside it is gone.
+        let text = explained(&format!(
+            "{HEAD}[system.config-sync]\nsecret = \"hunter2hunter2\"\n\
+             \"hunter2hunter2\\nremainder\" = \"a\\nb\"\n"
+        ));
+        assert!(!text.contains("remainder"), "{text}");
         // Where no secret belongs, the name is what the operator needs.
         let text = explained(&format!("{HEAD}[services.unknown-thing]\nenable = true\n"));
         assert!(text.contains("`services.unknown-thing`"), "{text}");
