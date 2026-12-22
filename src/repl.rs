@@ -3713,9 +3713,29 @@ const SPB_FIELDS: &[Cand] = &[
     ),
     (
         "sp-source-id",
-        "SPSourceID for SPBM multicast (default: low 20 bits of system-id)",
+        "SPSourceID for SPBM multicast, or auto (default: low 20 bits of system-id)",
     ),
     ("mt-id", "the IS-IS topology (default 0)"),
+    (
+        "mcid-name",
+        "the region's MCID name, the same on every bridge (default IEEE802.1 SPB Default)",
+    ),
+    (
+        "mcid-revision",
+        "the region's MCID revision, the same on every bridge (default 0)",
+    ),
+    (
+        "mcid-check",
+        "a neighbour with another MCID: strict keeps the link out of use, ignore does not compare",
+    ),
+    (
+        "spvid-pool",
+        "the VIDs SPVIDs come from, the same on every bridge (default 3600-3999 with SPBV)",
+    ),
+    (
+        "digest-convention",
+        "what waits for a neighbour to agree on a changed topology",
+    ),
     ("area", "the area address in hex (default 00)"),
     ("hello-interval", "seconds between Hellos (default 10)"),
     (
@@ -3768,11 +3788,29 @@ const SPB_IFACE_FIELDS: &[Cand] = &[
 const SPB_BVID_FIELDS: &[Cand] = &[
     ("mode", "spbm (MAC-in-MAC) or spbv (Q-in-Q)"),
     ("ect", "ECT algorithm 1-16 (00-80-C2-01 … 00-80-C2-10)"),
-    ("spvid", "this bridge's SPVID for an spbv Base VID"),
+    (
+        "spvid",
+        "this bridge's SPVID for an spbv Base VID, or auto (from spvid-pool)",
+    ),
     (
         "attachment",
         "an spbv edge: a customer port (or a VLAN on it)",
     ),
+];
+const SPB_MCID_CHECKS: &[Cand] = &[
+    (
+        "strict",
+        "the link carries no SPB traffic until the MCIDs match (default)",
+    ),
+    (
+        "ignore",
+        "do not compare: only while a region is upgraded (not conformant)",
+    ),
+];
+const SPB_DIGEST_CONVENTIONS: &[Cand] = &[
+    ("loop-free-both", "multicast and unicast wait (default)"),
+    ("loop-free-mcast-only", "only multicast waits"),
+    ("off", "nothing waits: transient loops are possible"),
 ];
 const SPB_ATTACHMENT_FIELDS: &[Cand] = &[(
     "vid",
@@ -5698,6 +5736,8 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set", "protocols", "isis", "l2-to-l1-leaking" | "bfd"] => BOOLS,
         ["set" | "delete", "protocols", "spb"] => SPB_FIELDS,
         ["set", "protocols", "spb", "auth-type"] => ISIS_AUTH_TYPES,
+        ["set", "protocols", "spb", "mcid-check"] => SPB_MCID_CHECKS,
+        ["set", "protocols", "spb", "digest-convention"] => SPB_DIGEST_CONVENTIONS,
         ["set" | "delete", "protocols", "spb", "interface", _name] => SPB_IFACE_FIELDS,
         ["set" | "delete", "protocols", "spb", "bvid", _vid] => SPB_BVID_FIELDS,
         ["set", "protocols", "spb", "bvid", _vid, "mode"] => SPB_MODES,
@@ -6167,10 +6207,20 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
         ["set", "protocols", "spb", "bridge-priority"] => {
             own_cands(&[("<0-61440>", "a multiple of 4096")])
         }
-        ["set", "protocols", "spb", "sp-source-id"] => {
-            own_cands(&[("<1-1048575>", "a 20-bit SPSourceID")])
-        }
+        ["set", "protocols", "spb", "sp-source-id"] => own_cands(&[
+            ("<1-1048575>", "a 20-bit SPSourceID"),
+            ("auto", "allocated by the routing daemon"),
+        ]),
         ["set", "protocols", "spb", "mt-id"] => own_cands(&[("<0-4095>", "an IS-IS topology")]),
+        ["set", "protocols", "spb", "mcid-name"] => {
+            own_cands(&[("<text>", "a name of up to 32 bytes")])
+        }
+        ["set", "protocols", "spb", "mcid-revision"] => {
+            own_cands(&[("<0-65535>", "an MCID revision")])
+        }
+        ["set", "protocols", "spb", "spvid-pool"] => {
+            own_cands(&[("<vid|lo-hi,…>", "VIDs and ranges (101-105,3600-3999)")])
+        }
         ["set", "protocols", "spb", "area"] => {
             own_cands(&[("<area-hex>", "1-13 bytes of hex (00, 49.0001)")])
         }
@@ -6198,8 +6248,10 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
         ["set", "protocols", "spb", "bvid", _v, "ect"] => {
             own_cands(&[("<1-16>", "an ECT algorithm index")])
         }
-        ["set", "protocols", "spb", "bvid", _, "spvid"]
-        | ["set", "protocols", "spb", "service", _, "bvid"]
+        ["set", "protocols", "spb", "bvid", _, "spvid"] => {
+            own_cands(&[PH_VLAN, ("auto", "allocated from spvid-pool")])
+        }
+        ["set", "protocols", "spb", "service", _, "bvid"]
         | ["set", "protocols", "spb", "spbv-mac", _, "vid"] => own_cands(&[PH_VLAN]),
         ["set", "protocols", "vrrp", _name, "interface"] => nics("interface"),
         ["set", "protocols", "static", _pfx, "dev"] => nics("interface"),

@@ -325,6 +325,14 @@ const CONTEXT: &[(&str, &[&str])] = &[
         "protocols spb service",
         &["set protocols spb service 10000 bvid 4051"],
     ),
+    // `auto` is a word of its own to the walk, on an SPBV Base VID.
+    (
+        "protocols spb bvid 100 spvid auto",
+        &[
+            "set protocols spb bvid 100 mode spbv",
+            "set protocols spb bvid 100 spvid 101",
+        ],
+    ),
     (
         "protocols spb bvid 100 attachment",
         &[
@@ -433,6 +441,8 @@ fn from_hint(ph: &str) -> &'static str {
         "<2-100>" => "4",
         "<64-32768>" => "2048",
         "<1-16>" => "2",
+        "<0-65535>" => "7",
+        "<vid|lo-hi,…>" => "101-199",
         "<area-hex>" => "49.0001",
         "<xxxx.xxxx.xxxx>" => "0200.5e00.0002",
         "<id,…>" => "100,200",

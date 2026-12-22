@@ -317,6 +317,7 @@ protocols default-originate
 protocols description
 protocols detect-mult
 protocols dev
+protocols digest-convention
 protocols distance
 protocols ebgp-multihop
 protocols ebgp-require-policy
@@ -353,6 +354,9 @@ protocols local-as
 protocols max-length
 protocols max-lsps
 protocols max-prefix
+protocols mcid-check
+protocols mcid-name
+protocols mcid-revision
 protocols member
 protocols metric
 protocols min-rx
@@ -398,6 +402,7 @@ protocols shutdown
 protocols sp-source-id
 protocols spt-threshold
 protocols spvid
+protocols spvid-pool
 protocols srpolicy
 protocols static
 protocols stub-area

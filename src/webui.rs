@@ -4873,6 +4873,8 @@ const PATH_DEFAULTS = {{
     "unicast-entries": "16384", "multicast-entries": "16384", "learned-macs": "8192",
     transmit: "true", receive: "true", mode: "",
     "sp-source-id": "the low 20 bits of the system id",
+    "mcid-name": "IEEE802.1 SPB Default", "mcid-revision": "0", "mcid-check": "strict",
+    "digest-convention": "loop-free-both", "spvid-pool": "3600-3999 with an SPBV VID, else none",
     "system-id": "the first port's MAC",
   }},
   // A burst left alone is one second's worth of the limit, which is what
@@ -5012,7 +5014,7 @@ const PATH_EXAMPLES = {{
   "protocols ospf": {{ area: "0.0.0.0" }},
   "protocols ospf3": {{ area: "0.0.0.0" }},
   "protocols isis": {{ area: "49.0001" }},
-  "protocols spb": {{ "system-id": "0200.5e00.0001" }},
+  "protocols spb": {{ "system-id": "0200.5e00.0001", spvid: "101, or auto" }},
 }};
 function exampleOf(key) {{
   let best = "";
@@ -5125,15 +5127,17 @@ const PATH_NUM = {{
   // appliance already bounds, and a unit that says which of the two is which.
   "nat source": {{ "cgnat-block-size": [1, 65535, "ports"] }},
   // A bridge's figures, from spb.rs. `vid` is 0 on an attachment (the whole
-  // port, untagged); an SPBV address's must be one of the SPBV VIDs.
+  // port, untagged); an SPBV address's must be one of the SPBV VIDs. The
+  // SPSourceID and the SPVID are not here: `auto` is a value of both, which a
+  // number box cannot hold (see PATH_OFFERS).
   "protocols spb": {{
-    "bridge-priority": [0, 61440], "sp-source-id": [1, 1048575], "mt-id": [0, 4094],
+    "bridge-priority": [0, 61440], "mt-id": [0, 4094], "mcid-revision": [0, 65535],
     "hello-interval": [1, 65535, "s"], "hello-multiplier": [2, 100],
     "max-lsps": [64, 32768, "LSPs"], "auth-key-id": [0, 65535],
     "unicast-entries": [1, 1048576], "multicast-entries": [1, 1048576],
     "learned-macs": [1, 262144],
     metric: [1, 16777214], "port-id": [1, 65535], ect: [1, 16],
-    spvid: [1, 4094], bvid: [1, 4094], vid: [0, 4094],
+    bvid: [1, 4094], vid: [0, 4094],
   }},
 }};
 function boundsOf(key) {{
@@ -5337,6 +5341,7 @@ const PATH_OFFERS = {{
     source: anySubnet, destination: anySubnet,
   }},
   "nat destination": {{ to: reservedHosts }},
+  "protocols spb": {{ "sp-source-id": () => ["auto"], spvid: () => ["auto"] }},
 }};
 function offersFor(key) {{
   let best = null;
@@ -8525,6 +8530,13 @@ const IGP_SPB = [
   ["#", "Identity"],
   ["system-id", "System id"], ["bridge-priority", "Bridge priority"],
   ["sp-source-id", "SP source id"], ["area", "Area"], ["mt-id", "Topology id"],
+  // A neighbour whose identifier differs is in another region, and the link to
+  // it carries no SPB traffic.
+  ["#", "The same on every bridge of the region"],
+  ["mcid-name", "MCID name"], ["mcid-revision", "MCID revision"], ["spvid-pool", "SPVID pool"],
+  ["#", "What waits for a neighbour to agree"],
+  ["mcid-check", "MCID check", ["", "strict", "ignore"]],
+  ["digest-convention", "Digest convention", ["", "loop-free-both", "loop-free-mcast-only", "off"]],
   ["#", "How fast it notices"],
   ["hello-interval", "Hello interval"], ["hello-multiplier", "Hello multiplier"],
   ["#", "How much it holds"],

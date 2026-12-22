@@ -438,6 +438,8 @@ await test("what a create panel stages is a command the appliance parses", async
                                   "set interface eth4 mtu 1522"]);
          await refresh();`],
       ["routing", "spb", "togglespbvid", "addspbvidpanel", "4052", { "Mode": "spbm", "ECT algorithm": "2" }],
+      // `auto` is a word, so the box that takes it is not a number box.
+      ["routing", "spb", "togglespbvid", "addspbvidpanel", "90", { "Mode": "spbv", "SPVID": "auto" }],
       ["routing", "spb", "togglespbsvc", "addspbsvcpanel", "10001", { "B-VID": "4051" }],
       ["routing", "spb", "togglespbmac", "addspbmacpanel", "01:00:5e:00:00:02", { "VID": "100" }],
     ] : []),
@@ -590,6 +592,45 @@ await test("emptying a field removes the setting", async () => {
     return out;
   })()`);
   equal(staged, ["delete protocols ospf cost"], "clearing a field did not delete the setting");
+});
+
+// The region's identity is compared between bridges byte for byte, so a name
+// with spaces has to reach the file, and come back to the mask, as typed.
+if (process.env.CONSOLE_SPB === "1") await test("the SPB region settings apply and come back as typed", async () => {
+  const typed = {
+    "SP source id": "auto", "MCID name": "Region one", "MCID revision": "7", "SPVID pool": "101-199,300",
+    "MCID check": "ignore", "Digest convention": "loop-free-mcast-only",
+  };
+  const keys = ["sp-source-id", "mcid-name", "mcid-revision", "spvid-pool", "mcid-check", "digest-convention"];
+  const mask = `const field = (label) => [...document.querySelectorAll("#igp-spb .field")]
+      .find((l) => l.querySelector("span").textContent === label).querySelector("input, select");
+    const stageMask = () => [...document.querySelectorAll("#igp-spb button")]
+      .find((b) => b.textContent.startsWith("Stage")).click();
+    const open = async () => { view = "routing"; tabs.routing = "spb"; panel = null; await refresh(); };`;
+  const applied = await page.evaluate(`(async () => { ${mask}
+    staged = []; dirty.clear(); renderStaged(); await open();
+    for (const [label, value] of Object.entries(${JSON.stringify(typed)})) field(label).value = value;
+    stageMask();
+    const commands = stagedCommands();
+    await applyStaged(["commit", "save"]);
+    const pending = stagedCommands();
+    await open();
+    return { commands, pending, shown: Object.keys(${JSON.stringify(typed)}).map((label) => field(label).value) };
+  })()`);
+  const byKey = (commands) => [...commands].sort();
+  equal(byKey(applied.commands), byKey(Object.values(typed).map((v, i) => `set protocols spb ${keys[i]} ${v}`)),
+    "the SPB mask staged other commands");
+  equal(applied.pending, [], "the region settings were refused");
+  equal(applied.shown, Object.values(typed), "the mask does not show what was applied");
+  if (CONFIG) check(readFileSync(CONFIG, "utf8").includes('mcid-name = "Region one"'), "the MCID name was not persisted");
+  const reset = await page.evaluate(`(async () => { ${mask}
+    for (const label of ${JSON.stringify(Object.keys(typed))}) field(label).value = "";
+    field("SPVID pool").value = "101-199";
+    stageMask();
+    await applyStaged(["commit", "save"]);
+    return stagedCommands();
+  })()`);
+  equal(reset, [], "returning to the defaults was refused");
 });
 
 // A mask that offers a setting the appliance does not have is not a cosmetic

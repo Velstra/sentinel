@@ -463,9 +463,19 @@ struct WrenSpb {
     #[serde(rename = "bridge-priority", skip_serializing_if = "Option::is_none")]
     bridge_priority: Option<u16>,
     #[serde(rename = "sp-source-id", skip_serializing_if = "Option::is_none")]
-    sp_source_id: Option<u32>,
+    sp_source_id: Option<crate::config::AutoOr<u32>>,
     #[serde(rename = "mt-id", skip_serializing_if = "Option::is_none")]
     mt_id: Option<u16>,
+    #[serde(rename = "mcid-name", skip_serializing_if = "Option::is_none")]
+    mcid_name: Option<String>,
+    #[serde(rename = "mcid-revision", skip_serializing_if = "Option::is_none")]
+    mcid_revision: Option<u16>,
+    #[serde(rename = "spvid-pool", skip_serializing_if = "Option::is_none")]
+    spvid_pool: Option<String>,
+    #[serde(rename = "mcid-check", skip_serializing_if = "Option::is_none")]
+    mcid_check: Option<String>,
+    #[serde(rename = "digest-convention", skip_serializing_if = "Option::is_none")]
+    digest_convention: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     area: Option<String>,
     #[serde(rename = "hello-interval", skip_serializing_if = "Option::is_none")]
@@ -508,7 +518,7 @@ struct WrenSpbBvid {
     #[serde(skip_serializing_if = "Option::is_none")]
     ect: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    spvid: Option<u16>,
+    spvid: Option<crate::config::AutoOr<u16>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1086,6 +1096,11 @@ fn compile_spb(appliance: &Appliance, s: &crate::config::Spb) -> WrenSpb {
         bridge_priority: s.bridge_priority,
         sp_source_id: s.sp_source_id,
         mt_id: s.mt_id,
+        mcid_name: s.mcid_name.clone(),
+        mcid_revision: s.mcid_revision,
+        spvid_pool: s.spvid_pool.clone(),
+        mcid_check: s.mcid_check.clone(),
+        digest_convention: s.digest_convention.clone(),
         area: s.area.clone(),
         hello_interval: s.hello_interval,
         hello_multiplier: s.hello_multiplier,

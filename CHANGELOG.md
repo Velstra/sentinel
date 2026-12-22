@@ -41,8 +41,31 @@
   image that cannot run it. An image
   whose routing daemon predates SPB refuses `protocols spb`; one whose agent
   predates it runs the control plane only and refuses attachments and table
-  sizes. The wren
-  pin moves to 547c96f and the fabric pin to 1f27efa, which carry SPB.
+  sizes. The fabric pin moves to 1f27efa and the wren pin to a commit that
+  carries SPB (see the next entry).
+
+- **SPB region settings and the agreement protocol** (`protocols spb`). The
+  wren pin moves to 4528944.
+  - `mcid-name`, `mcid-revision` and `spvid-pool` describe the SPT region and
+    must be the same on every bridge. A link to a bridge that sends another
+    MCID stays SPB operationally down; `mcid-check ignore` stops the
+    comparison.
+  - `digest-convention` selects what waits after a topology change until the
+    neighbour has computed the same topology, so that no transient loop
+    forms: multicast and unicast (`loop-free-both`, the default), only
+    multicast (`loop-free-mcast-only`), or nothing (`off`).
+  - `sp-source-id auto` and `bvid <vid> spvid auto` let the routing daemon
+    allocate the value.
+  - Unset options render nothing, and saved configurations keep loading. An
+    `spvid` outside the default pool (3600–3999) is accepted with a warning
+    at every commit.
+  - **Upgrading a region:** an earlier wren sends an all-zero MCID, so a link
+    between an upgraded and a not yet upgraded bridge stays SPB operationally
+    down unless `mcid-check ignore` is set on the upgraded one until the last
+    bridge is done. A neighbour that sends no topology digest is not held
+    back.
+  - An image whose routing daemon knows SPB but not these options refuses
+    them at commit.
 
 - **Register with a fabric controller as a fabric host** (`[fabric]`,
   Velstra/sentinel#2). A fabric controller programs an EVPN-learned MAC only
@@ -70,7 +93,26 @@
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.
-||||||| 684a68a
+
+### Fixed
+
+- **Routing daemon fixes from the new wren pin.**
+  - IS-IS and SPB: a PSNP that acknowledges an LSP no longer makes the
+    router send that LSP again. Two routers on a point-to-point link could
+    resend the same LSPs to each other without end (ISO 10589 §7.3.15.2).
+  - IS-IS and SPB: a database described in several CSNPs is split into
+    ranges that no longer overlap, so no CSNP covers an LSP it does not list.
+  - SPB: when two bridges claim one SPSourceID or SPVID, the bridge with the
+    least Bridge ID keeps it (IEEE 802.1Q §27.10), and `show spb` names both.
+  - IS-IS and SPB: after a restart of the routing daemon, which every routing
+    commit causes, neighbours could keep the old LSP until its next refresh
+    (up to 15 minutes). They now take the new one at once.
+  - HA with a witness: a healthy member that restarted no longer stays fenced
+    because the other one lost its data links or its agent but still talks to
+    the witness. It takes over with an empty connection table after 10 s
+    (`peer-silence`). Update the witness together with both members.
+  - HA with a witness: a commit that takes longer to apply than the lease no
+    longer fences both members when the standby holds no state.
 
 ## [1.0.8]
 

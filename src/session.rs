@@ -6371,9 +6371,9 @@ impl Session {
                  set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also network <p> | router-id <ip>\n  \
                  set protocols ripng <interface <if> | redistribute <src> | redistribute-metric <n>>\n  \
                  set protocols isis <interface <if> | system-id <id> | area <id> | level <1|2|1-2> | priority <n> | metric <n> | hello-interval <n> | network-type <..> | redistribute <src> | l2-to-l1-leaking <bool> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n> | bfd <bool> | vrf <name>>\n  \
-                 set protocols spb <system-id <mac> | bridge-priority <n> | sp-source-id <n> | mt-id <n> | area <hex> | hello-interval <s> | hello-multiplier <n> | max-lsps <n> | unicast-entries <n> | multicast-entries <n> | learned-macs <n> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n>>\n  \
+                 set protocols spb <system-id <mac> | bridge-priority <n> | sp-source-id <n|auto> | mt-id <n> | mcid-name <text> | mcid-revision <n> | mcid-check <strict|ignore> | spvid-pool <vid|lo-hi,..> | digest-convention <loop-free-both|loop-free-mcast-only|off> | area <hex> | hello-interval <s> | hello-multiplier <n> | max-lsps <n> | unicast-entries <n> | multicast-entries <n> | learned-macs <n> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n>>\n  \
                  set protocols spb interface <if> [metric <n> | port-id <n>]\n  \
-                 set protocols spb bvid <vid> <mode <spbm|spbv> | ect <1-16> | spvid <vid>>\n  \
+                 set protocols spb bvid <vid> <mode <spbm|spbv> | ect <1-16> | spvid <vid|auto>>\n  \
                  set protocols spb service <i-sid> <bvid <vid> | transmit <bool> | receive <bool>>\n  \
                  set protocols spb spbv-mac <mac> <vid <vid> | transmit <bool> | receive <bool>>\n  \
                  set protocols vrrp <name> <interface <if> | vrid <n> | priority <n> | advert-interval <ms> | preempt <bool> | prefix-length <n> | track-interface <if> | priority-decrement <n> | virtual-address <ip>>\n  \
@@ -14515,6 +14515,11 @@ auth-key-id = 1
 [protocols.spb]
 bridge-priority = 4096
 sp-source-id = 42
+mcid-name = "region one"
+mcid-revision = 7
+mcid-check = "ignore"
+spvid-pool = "101-199"
+digest-convention = "loop-free-mcast-only"
 hello-interval = 2
 auth-type = "hmac-sha256"
 auth-key = "spbsecret"
@@ -14668,6 +14673,8 @@ action = "reject"
             "set protocols multicast pim rp-address 10.0.0.9",
             "set protocols multicast pim interface eth0",
             "set protocols spb bridge-priority 4096",
+            "set protocols spb mcid-name region one",
+            "set protocols spb spvid-pool 101-199",
             "set protocols spb interface eth2 port-id 32770",
             "set protocols spb bvid 100 spvid 101",
             "set protocols spb service 10000 transmit false",

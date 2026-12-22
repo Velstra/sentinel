@@ -2471,10 +2471,48 @@ pub struct Spb {
         rename = "sp-source-id",
         skip_serializing_if = "Option::is_none"
     )]
-    pub sp_source_id: Option<u32>,
+    pub sp_source_id: Option<AutoOr<u32>>,
     /// The IS-IS topology the instance runs in. Defaults to 0.
     #[serde(default, rename = "mt-id", skip_serializing_if = "Option::is_none")]
     pub mt_id: Option<u16>,
+    /// The Configuration Name of the region's MST Configuration Identifier
+    /// (IEEE 802.1Q §13.8), at most 32 bytes. The same on every bridge of the
+    /// region. Unset ⇒ `"IEEE802.1 SPB Default"`.
+    #[serde(default, rename = "mcid-name", skip_serializing_if = "Option::is_none")]
+    pub mcid_name: Option<String>,
+    /// The MCID's Revision Level, the same on every bridge. Defaults to 0.
+    #[serde(
+        default,
+        rename = "mcid-revision",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mcid_revision: Option<u16>,
+    /// A neighbour with another MCID: `"strict"` (the default) keeps the link
+    /// out of SPB use, `"ignore"` does not compare (not conformant).
+    #[serde(
+        default,
+        rename = "mcid-check",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mcid_check: Option<String>,
+    /// The VIDs the region's SPVIDs are drawn from (`"101-199"`,
+    /// `"101-105,3600-3999"`), the same on every bridge. Unset ⇒ 3600–3999
+    /// less any configured VID when an SPBV Base VID is configured, else none.
+    #[serde(
+        default,
+        rename = "spvid-pool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub spvid_pool: Option<String>,
+    /// What waits for a neighbour to agree on a changed topology (IEEE 802.1Q
+    /// §28.4.3): `"loop-free-both"` (the default), `"loop-free-mcast-only"` or
+    /// `"off"`.
+    #[serde(
+        default,
+        rename = "digest-convention",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub digest_convention: Option<String>,
     /// The area address, in hex (`"00"`, `"49.0001"`). Defaults to `"00"`, the
     /// area a stand-alone SPB bridge uses (RFC 6329 §9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2584,13 +2622,72 @@ pub struct SpbBvid {
     /// to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ect: Option<u8>,
-    /// SPBV only, and required there: this bridge's SPVID for the Base VID.
+    /// SPBV only, and required there: this bridge's SPVID for the Base VID, or
+    /// `"auto"` to have the routing daemon allocate one from `spvid-pool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spvid: Option<u16>,
+    pub spvid: Option<AutoOr<u16>>,
     /// SPBV only: the customer ports (or VLANs on them) whose frames enter
     /// this Base VID. Data plane only; the routing daemon never sees them.
     #[serde(default, rename = "attachment", skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<SpbAttachment>,
+}
+
+/// A number, or `"auto"` to have the routing daemon allocate one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoOr<T> {
+    Auto,
+    Value(T),
+}
+
+impl<T: std::fmt::Display> std::fmt::Display for AutoOr<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Value(v) => v.fmt(f),
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for AutoOr<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => s.serialize_str("auto"),
+            Self::Value(v) => v.serialize(s),
+        }
+    }
+}
+
+impl<'de, T: TryFrom<u64>> Deserialize<'de> for AutoOr<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visit<T>(std::marker::PhantomData<T>);
+        impl<T: TryFrom<u64>> serde::de::Visitor<'_> for Visit<T> {
+            type Value = AutoOr<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a number or \"auto\"")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<AutoOr<T>, E> {
+                T::try_from(v).map(AutoOr::Value).map_err(|_| {
+                    E::invalid_value(serde::de::Unexpected::Unsigned(v), &"a number in range")
+                })
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<AutoOr<T>, E> {
+                match u64::try_from(v) {
+                    Ok(v) => self.visit_u64(v),
+                    Err(_) => Err(E::invalid_value(
+                        serde::de::Unexpected::Signed(v),
+                        &"a number in range",
+                    )),
+                }
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<AutoOr<T>, E> {
+                match v {
+                    "auto" => Ok(AutoOr::Auto),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(Visit(std::marker::PhantomData))
+    }
 }
 
 /// Where a customer meets the bridge (`[[protocols.spb.service.attachment]]`,

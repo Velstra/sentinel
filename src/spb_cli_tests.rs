@@ -180,3 +180,112 @@ fn a_bridge_with_bare_ports_survives_its_own_commands() {
         toml::to_string(&appliance.protocols.spb).unwrap()
     );
 }
+
+/// The region options go in as typed, come out of `show configuration
+/// commands` and go in again: a name with spaces included, since every bridge
+/// of a region must have the same one.
+#[test]
+fn region_options_survive_their_own_commands() {
+    let mut spb = Spb::default();
+    for path in [
+        "sp-source-id auto",
+        "mcid-name IEEE802.1 SPB Default",
+        "mcid-revision 3",
+        "mcid-check ignore",
+        "spvid-pool 101-105, 3600-3999",
+        "digest-convention off",
+        "bvid 100 spvid auto",
+    ] {
+        let toks: Vec<&str> = path.split_whitespace().collect();
+        set(&mut spb, &toks).unwrap();
+    }
+    assert_eq!(spb.mcid_name.as_deref(), Some("IEEE802.1 SPB Default"));
+    assert_eq!(spb.spvid_pool.as_deref(), Some("101-105,3600-3999"));
+    let shown = format!("protocols {{\n{}}}\n", show(&spb));
+    let mut replayed = Spb::default();
+    for command in crate::session::flatten_config(&shown) {
+        let words = crate::repl::split_line(&command).unwrap();
+        let toks: Vec<&str> = words.iter().skip(3).map(String::as_str).collect();
+        set(&mut replayed, &toks).unwrap_or_else(|e| panic!("{command}: {e:#}"));
+    }
+    assert_eq!(
+        toml::to_string(&replayed).unwrap(),
+        toml::to_string(&spb).unwrap()
+    );
+    // An empty name or pool is a value too, and stays one.
+    set(&mut replayed, &["mcid-name", ""]).unwrap();
+    set(&mut replayed, &["spvid-pool", ""]).unwrap();
+    let shown = format!("protocols {{\n{}}}\n", show(&replayed));
+    let commands = crate::session::flatten_config(&shown);
+    for field in ["mcid-name", "spvid-pool"] {
+        let want = format!("set protocols spb {field} \"\"");
+        assert!(commands.contains(&want), "{want} not in {commands:?}");
+    }
+    // One quoted word is the same name.
+    set(&mut replayed, &["mcid-name", "IEEE802.1 SPB Default"]).unwrap();
+    assert_eq!(replayed.mcid_name, spb.mcid_name);
+    for field in [
+        "sp-source-id",
+        "mcid-name",
+        "mcid-revision",
+        "mcid-check",
+        "spvid-pool",
+        "digest-convention",
+    ] {
+        delete(&mut spb, &[field]).unwrap();
+    }
+    delete(&mut spb, &["bvid", "100", "spvid"]).unwrap();
+    assert_eq!(toml::to_string(&spb).unwrap().trim(), "[[bvid]]\nvid = 100");
+}
+
+#[test]
+fn set_refuses_a_region_value_the_daemon_does_not_know() {
+    let mut spb = Spb::default();
+    for (path, want) in [
+        ("mcid-name", "name a value"),
+        ("mcid-name an-mcid-name-of-more-than-32-bytes", "at most 32"),
+        ("mcid-revision 65536", "out of range"),
+        ("mcid-check loose", "strict or ignore"),
+        ("digest-convention both", "expected one of"),
+        ("spvid-pool 101-x", "not a VID"),
+        // Two VIDs without a comma are not one VID of four digits.
+        ("spvid-pool 36 37", "not a VID"),
+        ("bvid 100 spvid any", "a number or auto"),
+        ("sp-source-id any", "a number or auto"),
+    ] {
+        let toks: Vec<&str> = path.split_whitespace().collect();
+        let e = set(&mut spb, &toks).unwrap_err();
+        assert!(format!("{e:#}").contains(want), "{path}: {e:#}");
+    }
+}
+
+/// Every name `set` takes comes back from its own command, whatever
+/// punctuation is in it.
+#[test]
+fn an_accepted_mcid_name_replays_whatever_is_in_it() {
+    for c in (' '..='~').chain(['ö', '—', '\u{a0}']) {
+        for name in [
+            format!("a{c}b"),
+            format!("{c}ab"),
+            format!("ab{c}"),
+            format!("a {c} b"),
+        ] {
+            if crate::spb_region::check_mcid_name(&name).is_err() {
+                continue;
+            }
+            let spb = Spb {
+                mcid_name: Some(name.clone()),
+                ..Spb::default()
+            };
+            let shown = format!("protocols {{\n{}}}\n", show(&spb));
+            let commands = crate::session::flatten_config(&shown);
+            assert_eq!(commands.len(), 1, "{name:?}: {commands:?}");
+            let words =
+                crate::repl::split_line(&commands[0]).unwrap_or_else(|e| panic!("{name:?}: {e:?}"));
+            let toks: Vec<&str> = words.iter().skip(3).map(String::as_str).collect();
+            let mut replayed = Spb::default();
+            set(&mut replayed, &toks).unwrap_or_else(|e| panic!("{name:?}: {e:#}"));
+            assert_eq!(replayed.mcid_name.as_deref(), Some(name.as_str()));
+        }
+    }
+}

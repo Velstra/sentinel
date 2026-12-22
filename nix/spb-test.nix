@@ -10,12 +10,17 @@
 #
 # SPBM: h1's untagged frames join I-SID 10000 on B-VID 4051 (a port-based
 # attachment on a); h2's VLAN 300 joins it on c (a VLAN attachment). SPBV:
-# both hosts' VLAN 7 joins Base VID 100, each bridge with its own SPVID (101,
-# 102, 103). Each bridge's System ID comes from its SPB port's `hw-id`; the
-# management link is the agent's firewall port, and the SPB ports are zoneless
-# with room for the 22-byte backbone header.
+# both hosts' VLAN 7 joins Base VID 100, each bridge with its own SPVID (a 101,
+# core 102, c whatever it allocates from the region's pool). a allocates its
+# SPSourceID, so its flooding works only if the agent learnt the allocated one.
+# All three name the same region (MCID name, SPVID pool). Each bridge's
+# System ID comes from its SPB port's `hw-id`; the management link is the
+# agent's firewall port, and the SPB ports are zoneless with room for the
+# 22-byte backbone header.
 #
-# Proves the control plane (adjacencies, the far bridge in the FDB) and the
+# Proves the control plane (adjacencies in SPB use whose topology digests
+# match, nothing left withheld, the far bridge in the FDB, an allocated
+# SPSourceID that changes reaching the running agent) and the
 # data plane (each host reaches the other in both services, core forwards
 # without a customer of its own, the backbone carries 802.1ah frames with
 # B-VID 4051 and I-SID 10000 and SPBV frames with the ingress bridge's SPVID).
@@ -110,6 +115,7 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     import re
+    import time
 
     start_all()
     bridges = (a, core, c)
@@ -127,7 +133,7 @@ pkgs.testers.runNixOSTest {
     def mac(m, ifname):
         return m.succeed(f"cat /sys/class/net/{ifname}/address").strip()
 
-    def bridge_lines(m, spvid, customer_vid):
+    def bridge_lines(m, spvid, customer_vid, extra=()):
         customer = customer_vid is not None
         backbone = ["eth1"] if customer else ["eth1", "eth2"]
         lines = [
@@ -143,6 +149,9 @@ pkgs.testers.runNixOSTest {
             "set protocols spb learned-macs 16384",
             "set protocols spb auth-type hmac-sha256",
             "set protocols spb auth-key spb-lab-key",
+            "set protocols spb mcid-name lab region",
+            "set protocols spb spvid-pool 101-110",
+            *extra,
             "set protocols spb bvid 4051 mode spbm",
             "set protocols spb bvid 100 mode spbv",
             f"set protocols spb bvid 100 spvid {spvid}",
@@ -156,9 +165,9 @@ pkgs.testers.runNixOSTest {
             ]
         return lines
 
-    configure(a, bridge_lines(a, 101, 0))
+    configure(a, bridge_lines(a, 101, 0, ["set protocols spb sp-source-id auto"]))
     configure(core, bridge_lines(core, 102, None))
-    configure(c, bridge_lines(c, 103, 300))
+    configure(c, bridge_lines(c, "auto", 300))
 
     # Both halves got their table, from the same section.
     for m in bridges:
@@ -166,14 +175,62 @@ pkgs.testers.runNixOSTest {
         m.succeed("grep -q '^\\[spb\\]' /run/sentinel/velstra.toml")
         m.succeed(f"grep -q 'system-id = \"{mac(m, 'eth1')}\"' /run/sentinel/wren.toml")
         m.succeed("grep -qx 'learned_macs = 16384' /run/sentinel/velstra.toml")
+        m.succeed("grep -qx 'mcid-name = \"lab region\"' /run/sentinel/wren.toml")
+        m.succeed("grep -qx 'spvid-pool = \"101-110\"' /run/sentinel/wren.toml")
     a.succeed("grep -q 'interface = \"eth2\"' /run/sentinel/velstra.toml")
     core.fail("grep -q '\\[\\[spb.service\\]\\]' /run/sentinel/velstra.toml")
 
+    # An adjacency that is up is not yet a link in SPB use (the neighbour must
+    # be in the same region), and one in use forwards nothing on a tree until
+    # both ends computed the same topology.
+    neighbours = {"a": 1, "core": 2, "c": 1}
+
+    def unsettled(m):
+        """Why m is not in its steady state, or None."""
+        # `execute`: a commit may just have restarted the daemon it asks.
+        _, adjacency = m.execute("sentinel show spb adjacency")
+        _, instance = m.execute("sentinel show spb")
+        agreed = [
+            line for line in adjacency.splitlines()
+            if " state Up " in line
+            and " spb-oper up " in line
+            and " digest same match yes " in line
+        ]
+        if len(agreed) != neighbours[m.name]:
+            return f"{m.name}: {len(agreed)} links agree\n{adjacency}"
+        if "spb-oper down" in adjacency:
+            return f"{m.name}: a link is out of SPB use\n{adjacency}"
+        if re.search(r"^  agreement .* withheld 0$", instance, re.M) is None:
+            return f"{m.name}: forwarding is withheld\n{instance}"
+        return None
+
+    def wait_settled():
+        # Several looks in a row: a state that is only passed through is not
+        # the steady one.
+        good, why = 0, None
+        for _ in range(120):
+            why = next((w for w in map(unsettled, bridges) if w), None)
+            good = 0 if why else good + 1
+            if good == 5:
+                return
+            time.sleep(1)
+        raise Exception(f"the region does not settle: {why}")
+
     # Control plane: core has two neighbours, a learns c's B-MAC on the B-VID.
-    core.wait_until_succeeds("sentinel show spb adjacency | grep -ci up | grep -qx 2", timeout=120)
+    wait_settled()
     a.wait_until_succeeds(f"sentinel show spb fdb unicast | grep -qi '{mac(c, 'eth1')}'", timeout=120)
     for m in bridges:
         m.wait_until_succeeds("journalctl -u velstra | grep -q 'spb: snapshot complete'", timeout=60)
+        m.succeed("sentinel show spb | grep -q 'mcid name \"lab region\" revision 0 .* check strict'")
+
+    # Both identifiers left to the daemon: one that is free, from the pool.
+    a.wait_until_succeeds("sentinel show spb | grep -Eq 'sp-source-id 0x[0-9a-f]+ \\(auto\\)'", timeout=60)
+    c.wait_until_succeeds("sentinel show spb | grep -Eq 'vid 100 .*spvid [0-9]+ \\(auto\\)'", timeout=60)
+    allocated = re.search(r"vid 100 .*spvid (\d+) \(auto\)", c.succeed("sentinel show spb"))
+    assert allocated, "c shows no allocated SPVID"
+    c_spvid = allocated.group(1)
+    assert 103 <= int(c_spvid) <= 110, f"c allocated SPVID {c_spvid}"
+    wait_settled()
 
     def capture(name):
         core.succeed(f"rm -f /tmp/{name}.pcap; (tshark -i eth1 -a duration:120 -w /tmp/{name}.pcap >/dev/null 2>&1 &)")
@@ -206,7 +263,47 @@ pkgs.testers.runNixOSTest {
     h2.succeed("ping -c3 -i0.2 -W2 198.51.100.1")
     stop_capture()
     got = fields("spbv", "icmp", "ieee8021ad.id")
-    assert got == ["101", "103"], f"SPBV frames carry {got}"
+    assert got == ["101", c_spvid], f"SPBV frames carry {got}, not 101 and {c_spvid}"
+
+    # The allocated SPSourceID moves while a's daemon and agent keep running.
+    # core configures the value a holds, and a configured value wins, so a
+    # allocates another. The group address of the trees a roots changes with
+    # it. An agent that kept the old value would send h1's broadcasts to an
+    # address no tree has, and the ARP request behind the next ping is one.
+    def source_id():
+        found = re.search(r"sp-source-id (0x[0-9a-f]+) \(auto\)", a.succeed("sentinel show spb"))
+        assert found, "a shows no allocated SPSourceID"
+        return found.group(1)
+
+    def running():
+        return [
+            a.succeed(f"systemctl show -p InvocationID --value {unit}").strip()
+            for unit in ("velstra", "wren")
+        ]
+
+    def group_da(source, isid):
+        value = int(source, 16)
+        octets = [(value >> 16) << 4 | 3, value >> 8 & 255, value & 255, *isid.to_bytes(3, "big")]
+        return ":".join(f"{o:02x}" for o in octets)
+
+    held, before = source_id(), running()
+    configure(core, [f"set protocols spb sp-source-id {held}"])
+    a.wait_until_succeeds(
+        "sentinel show spb | grep -E 'sp-source-id 0x[0-9a-f]+ \\(auto\\)' "
+        f"| grep -qv 'sp-source-id {held} '",
+        timeout=120,
+    )
+    wait_settled()
+    moved = source_id()
+    assert moved != held, f"a kept SPSourceID {held}"
+    capture("moved")
+    h1.succeed("ip neigh flush dev eth1")
+    h1.wait_until_succeeds("ping -c1 -W1 192.0.2.3", timeout=60)
+    stop_capture()
+    sent = fields("moved", f"ieee8021ah.isid && eth.src == {mac(a, 'eth1')}", "eth.dst")
+    groups = [da for da in sent if int(da[:2], 16) & 1]
+    assert groups == [group_da(moved, 10000)], f"a floods to {groups} with SPSourceID {moved}"
+    assert running() == before, "a's daemon or agent was restarted; the change was not followed live"
 
     # An SPB port is no way into the bridge. x sits on a's backbone port and
     # h2 on c's customer port, whose untagged frames no attachment claims.
@@ -286,9 +383,9 @@ pkgs.testers.runNixOSTest {
     h2.succeed(f"ping -6 -c1 -W2 2001:db8:30::3 && nc -6 -z -w3 2001:db8:30::3 {listening(c)[0]}")
     assert not exposed, "reachable through an SPB port: " + "; ".join(exposed)
 
-    # SPB still forwards, and core still holds both adjacencies.
+    # SPB still forwards, over links that still agree.
     h1.succeed("ping -c2 -W2 192.0.2.3")
-    core.succeed("sentinel show spb adjacency | grep -ci up | grep -qx 2")
+    wait_settled()
 
     # What makes them so: no address and no IPv6 on SPB ports, no ARP answers,
     # promiscuous receive, and the host's input path closed to them.
@@ -331,7 +428,7 @@ pkgs.testers.runNixOSTest {
             wrapper = binary.group(1)
             m.succeed(f"grep -aq 'SENTINEL_WREN_FEATURES' {wrapper}")
             m.succeed(f"grep -aq 'SENTINEL_VELSTRA_FEATURES' {wrapper}")
-            m.succeed(f"grep -aq 'routing spb' {wrapper} && grep -aq 'firewall spb' {wrapper}")
+            m.succeed(f"grep -aq 'routing spb spb-region' {wrapper} && grep -aq 'firewall spb' {wrapper}")
 
     # An attachment change is one the agent takes only at start: the commit
     # restarts it, and forwarding resumes.
@@ -346,6 +443,7 @@ pkgs.testers.runNixOSTest {
     a.wait_for_unit("velstra.service")
     a.succeed("grep -q 'isid = 30000' /run/sentinel/velstra.toml")
     h1.wait_until_succeeds("ping -c1 -W1 192.0.2.3", timeout=120)
+    wait_settled()
 
     # A port taken out of SPB is an ordinary port again at once, without a
     # reboot: IPv6 back on, ARP answered, the isolation table without it.
