@@ -182,7 +182,7 @@ fn document_secrets(document: &str) -> Vec<String> {
         match value {
             toml::Value::Table(table) => {
                 for (key, value) in table {
-                    collect(value, key, may_hold_secret(key), out);
+                    collect(value, key, secret || may_hold_secret(key), out);
                 }
             }
             // A BGP `community` is a list of route tags, the SNMP one a
@@ -233,29 +233,42 @@ fn document_secrets(document: &str) -> Vec<String> {
     secrets
 }
 
-/// The user information and the query of a URL: where one carries a password
-/// or an API key.
+/// The user information and the query of every address in `text`: where one
+/// carries a password or an API key. A scheme is not required, since settings
+/// take plain `host/path` addresses and a refused one may be anything. The
+/// user information ends at the last `@`, because a password may hold an
+/// unencoded `/`, `?` or `#`; it is also taken from the authority alone, for a
+/// URL with a later `@`.
 fn url_credentials(text: &str) -> Vec<String> {
-    let Some((_, rest)) = text.split_once("://") else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    if let Some((user, _)) = authority.rsplit_once('@') {
-        found.push(user.to_string());
-        found.extend(
-            user.split_once(':')
-                .map(|(_, password)| password.to_string()),
-        );
-    }
-    if let Some((_, query)) = rest.split_once('?') {
-        found.push(query.to_string());
-        found.extend(
-            query
-                .split('&')
-                .filter_map(|pair| pair.split_once('='))
-                .map(|(_, value)| value.to_string()),
-        );
+    let listed = text.split(|c: char| c == ',' || c.is_whitespace());
+    for address in std::iter::once(text).chain(listed) {
+        let (has_scheme, rest) = match address.split_once("://") {
+            Some((_, rest)) => (true, rest),
+            None => (false, address),
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        for part in [rest, authority] {
+            let Some((user, _)) = part.rsplit_once('@') else {
+                continue;
+            };
+            let password = user.split_once(':').map(|(_, password)| password);
+            if has_scheme || password.is_some() {
+                found.push(user.to_string());
+                found.extend(password.map(str::to_string));
+            }
+        }
+        if let Some((_, query)) = rest.split_once('?')
+            && (has_scheme || query.contains('='))
+        {
+            found.push(query.to_string());
+            found.extend(
+                query
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .map(|(_, value)| value.to_string()),
+            );
+        }
     }
     found
 }
@@ -520,6 +533,48 @@ key = 7
         ] {
             assert_eq!(scrub(plain, &secrets), plain);
         }
+    }
+
+    #[test]
+    fn credentials_in_an_address_are_redacted_with_and_without_a_scheme() {
+        for (address, password) in [
+            ("admin:pw@10.0.0.2", "pw"),
+            ("admin:pw@updates.example/x", "pw"),
+            ("https://admin:pw@updates.example/x", "pw"),
+            ("https://admin:pa/s?s#w@updates.example/x", "pa/s?s#w"),
+            ("admin:pa/s?s#w@updates.example/x", "pa/s?s#w"),
+            ("https://admin:pw@updates.example/x?mail=a@b", "pw"),
+            ("10.0.0.3, admin:pw@10.0.0.2 other:pw@10.0.0.4", "pw"),
+            ("updates.example/x?apikey=pw", "pw"),
+            ("https://pw@updates.example/", "pw"),
+        ] {
+            let document = format!("peer = [{address:?}]\n");
+            let secrets = document_secrets(&document);
+            for said in std::iter::once(address).chain(address.split([',', ' '])) {
+                let text = scrub(&format!("peer {said:?} is not an address"), &secrets);
+                assert!(!text.contains(password), "{address}: {text}");
+                assert!(text.contains("is not an address"), "{text}");
+            }
+        }
+        for plain in [
+            "ops@example.com",
+            "2001:db8::1",
+            "https://updates.example/x",
+        ] {
+            assert!(document_secrets(&format!("a = {plain:?}\n")).is_empty());
+        }
+        let text = explained(
+            "[system]\nhostname = \"fw\"\n[system.config-sync]\npeer = [\"admin:pw@10.0.0.2\"]\n",
+        );
+        assert!(!text.contains("pw") && text.contains("10.0.0.2"), "{text}");
+    }
+
+    #[test]
+    fn everything_below_a_secret_setting_is_a_secret() {
+        let secrets =
+            document_secrets("[a.password]\nvalue = \"hunter2\"\n[a.password.b]\nc = [\"x9y8\"]\n");
+        assert!(secrets.iter().any(|s| s == "hunter2"), "{secrets:?}");
+        assert!(secrets.iter().any(|s| s == "x9y8"), "{secrets:?}");
     }
 
     /// Real validation errors about secrets, through the real validation.
