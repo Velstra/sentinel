@@ -18,6 +18,10 @@
 //! document line a TOML error points at, only its position, never quotes the
 //! value serde rejected, and replaces every value under a secret-looking
 //! setting, the credentials inside URLs included.
+//!
+//! **Before a login.** The login prompt is read by people who are not setting
+//! the box up, so it says less ([`Reason::public`]): the file, the setting and
+//! the rule that was broken, and "…" for every configured value.
 
 use std::path::{Path, PathBuf};
 
@@ -35,6 +39,25 @@ const MAX_REASON: usize = 1000;
 /// Bounds what a damaged record can make a reader load.
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
 const NOTICE_WIDTH: usize = 76;
+/// What stands for a configured value where nobody has signed in.
+const MASK: &str = "…";
+/// The settings that are maps: their keys are names somebody chose.
+const MAPS: &[&str] = &[
+    "zone",
+    "host-override",
+    "txt-record",
+    "import",
+    "sysctl",
+    "interfaces",
+    "address",
+    "port",
+    "domain",
+    "user",
+    "interface",
+    "mac",
+    "feed",
+    "offload",
+];
 /// A secret at least this long is replaced wherever it stands, a shorter one
 /// only as a word of its own: the PIN `1` must not blank out every number.
 const ANYWHERE_MIN_LEN: usize = 8;
@@ -79,10 +102,51 @@ const SECRET_TABLES: &[&str] = &[
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
-    /// Where the document came from and why it was refused.
-    reason: String,
+    reason: Reason,
     /// SHA-256 of the factory default the box was left with.
     factory_sha256: String,
+}
+
+/// Where a document came from and why it was refused. Neither text quotes a
+/// secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Reason {
+    /// For whoever sets the box up or is signed in, and the journal.
+    pub(crate) full: String,
+    /// For the login prompt: no configured value.
+    pub(crate) public: String,
+}
+
+impl Reason {
+    /// A reason that says nothing about what is configured.
+    pub(crate) fn plain(text: &str) -> Self {
+        let line = one_line(text);
+        Self {
+            full: line.clone(),
+            public: line,
+        }
+    }
+
+    /// This reason behind `lead`, which names no configured value either.
+    pub(crate) fn after(self, lead: &str) -> Self {
+        Self {
+            full: one_line(&format!("{lead}: {}", self.full)),
+            public: one_line(&format!("{lead}: {}", self.public)),
+        }
+    }
+
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            full: one_line(&format!("{}; {}", self.full, other.full)),
+            public: one_line(&format!("{}; {}", self.public, other.public)),
+        }
+    }
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.full)
+    }
 }
 
 // ── the record ──────────────────────────────────────────────────────────────
@@ -101,9 +165,9 @@ fn digest(bytes: &[u8]) -> String {
 
 /// Leave `reason` for a box about to start from `factory`. World-readable:
 /// `reason` carries no secret ([`explain`]).
-pub(crate) fn record(config: &Path, factory: &[u8], reason: &str) -> Result<()> {
+pub(crate) fn record(config: &Path, factory: &[u8], reason: &Reason) -> Result<()> {
     let record = Record {
-        reason: one_line(reason),
+        reason: reason.clone(),
         factory_sha256: digest(factory),
     };
     let path = record_path(config);
@@ -124,7 +188,7 @@ pub(crate) fn forget(config: &Path) {
 /// Why this box's seed was refused, while that still explains its state: the
 /// saved configuration is the factory default the refusal left, and nothing
 /// was committed since the boot (`running` is absent until then).
-pub(crate) fn current(config: &Path, running: &Path) -> Option<String> {
+pub(crate) fn current(config: &Path, running: &Path) -> Option<Reason> {
     use std::io::Read;
     let committed = std::fs::symlink_metadata(running)
         .err()
@@ -140,37 +204,46 @@ pub(crate) fn current(config: &Path, running: &Path) -> Option<String> {
         .ok()?;
     let record: Record = serde_json::from_str(&text).ok()?;
     let saved = std::fs::read(config).ok()?;
-    (digest(&saved) == record.factory_sha256).then(|| one_line(&record.reason))
+    (digest(&saved) == record.factory_sha256).then(|| Reason {
+        full: one_line(&record.reason.full),
+        public: one_line(&record.reason.public),
+    })
 }
 
 // ── what is said ────────────────────────────────────────────────────────────
 
-/// `error`, met while checking `document`, as one line that quotes no secret
-/// of the document.
-pub(crate) fn explain(document: &str, error: &anyhow::Error) -> String {
+/// `error`, met while checking `document`, as text that quotes no secret of
+/// the document.
+pub(crate) fn explain(document: &str, error: &anyhow::Error) -> Reason {
     let toml_error = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<toml::de::Error>());
-    let text = match toml_error {
+    // Fixed text apart from what may repeat the document: the number of a line
+    // is not the port that happens to be the same number.
+    let (place, text) = match toml_error {
         // Its Display quotes the whole line the error is on.
         Some(error) => {
             let message = without_value(error.message());
             match error.span() {
                 Some(span) => {
                     let (line, column) = position(document, span.start);
-                    format!("line {line}, column {column}: {message}")
+                    (format!("line {line}, column {column}: "), message)
                 }
-                None => message,
+                None => (String::new(), message),
             }
         }
         None => match error.downcast_ref::<UnknownSettings>() {
             Some(UnknownSettings(paths)) => unknown_settings(document, paths),
-            None => format!("{error:#}"),
+            None => (String::new(), format!("{error:#}")),
         },
     };
     let mut secrets = document_secrets(document);
     secrets.extend(unknown_names_beside_secrets(document));
-    one_line(&scrub(&text, &secrets))
+    let full = scrub(&text, &secrets);
+    Reason {
+        full: one_line(&format!("{place}{full}")),
+        public: one_line(&format!("{place}{}", without_values(&full, document))),
+    }
 }
 
 /// Where a setting stands: the tables and list positions above it, its own
@@ -242,23 +315,37 @@ fn place_of(document: &str, path: &str) -> Option<Place> {
     in_table(table.get_ref(), path, &mut Vec::new())
 }
 
-/// What [`UnknownSettings`] says, without a name that may be a secret.
-fn unknown_settings(document: &str, paths: &[String]) -> String {
+/// What [`UnknownSettings`] says, without a name that may be a secret: the
+/// lines, then the names.
+fn unknown_settings(document: &str, paths: &[String]) -> (String, String) {
+    let places: Vec<_> = paths.iter().map(|path| place_of(document, path)).collect();
+    let lines: Vec<String> = places
+        .iter()
+        .flatten()
+        .map(|place| format!("line {}", position(document, place.at).0))
+        .collect();
     let named: Vec<String> = paths
         .iter()
-        .map(|path| match place_of(document, path) {
-            Some(place) if place.beside_secrets() => format!(
-                "line {}: unknown setting in `{}`",
-                position(document, place.at).0,
-                place.tables.join(".")
-            ),
+        .zip(&places)
+        .map(|(path, place)| match place {
+            Some(place) if place.beside_secrets() => {
+                format!("unknown setting in `{}`", place.tables.join("."))
+            }
             Some(_) => format!("unknown field `{path}`"),
             None => "an unknown setting".to_string(),
         })
         .collect();
-    format!(
-        "{}: not a setting this version of Sentinel knows",
-        named.join(", ")
+    let lead = if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}: ", lines.join(", "))
+    };
+    (
+        lead,
+        format!(
+            "{}: not a setting this version of Sentinel knows",
+            named.join(", ")
+        ),
     )
 }
 
@@ -364,23 +451,28 @@ fn document_secrets(document: &str) -> Vec<String> {
     };
     let mut found = Vec::new();
     collect(&toml::Value::Table(table), "", false, &mut found);
-    let mut secrets: Vec<String> = found
+    spellings(&found)
+}
+
+/// Each of `found` in every way a message may quote it, longest first.
+fn spellings(found: &[String]) -> Vec<String> {
+    let mut spelt: Vec<String> = found
         .iter()
-        .flat_map(|secret| {
-            let json = serde_json::Value::from(secret.as_str()).to_string();
+        .flat_map(|text| {
+            let json = serde_json::Value::from(text.as_str()).to_string();
             [
-                secret.clone(),
-                secret.trim().to_string(),
+                text.clone(),
+                text.trim().to_string(),
                 // As `{:?}` and as JSON would quote it.
-                secret.escape_debug().to_string(),
+                text.escape_debug().to_string(),
                 json[1..json.len() - 1].to_string(),
             ]
         })
-        .filter(|secret| !secret.is_empty())
+        .filter(|text| !text.is_empty())
         .collect();
-    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    secrets.dedup();
-    secrets
+    spelt.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    spelt.dedup();
+    spelt
 }
 
 /// The user information and the query of every address in `text`: where one
@@ -425,9 +517,13 @@ fn url_credentials(text: &str) -> Vec<String> {
 
 /// `text` with every one of `secrets` replaced by the redaction marker.
 fn scrub(text: &str, secrets: &[String]) -> String {
-    secrets.iter().fold(text.to_string(), |text, secret| {
+    replace_each(text, secrets, REDACTED)
+}
+
+fn replace_each(text: &str, found: &[String], by: &str) -> String {
+    found.iter().fold(text.to_string(), |text, secret| {
         if secret.len() >= ANYWHERE_MIN_LEN {
-            return text.replace(secret.as_str(), REDACTED);
+            return text.replace(secret.as_str(), by);
         }
         let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
         let mut out = String::new();
@@ -436,11 +532,131 @@ fn scrub(text: &str, secrets: &[String]) -> String {
             let after = &rest[at + secret.len()..];
             out.push_str(&rest[..at]);
             let inside_a_word = word(out.chars().next_back()) || word(after.chars().next());
-            out.push_str(if inside_a_word { secret } else { REDACTED });
+            out.push_str(if inside_a_word { secret } else { by });
             rest = after;
         }
         out + rest
     })
+}
+
+/// `message` with every configured value of `document` replaced by "…".
+///
+/// A message may also hold what validation derived from a value (the network of
+/// an address, the length of a range), so besides the values themselves this
+/// takes their parts that hold a digit or a dot, everything still in double
+/// quotes, and whatever looks like an address.
+fn without_values(message: &str, document: &str) -> String {
+    // Addresses first, while they are still whole.
+    let masked = mask_addresses(message).replace(REDACTED, MASK);
+    let masked = mask_quoted(&replace_each(&masked, &document_values(document), MASK));
+    // `….…/…` says no more than one "…".
+    let mut out = String::new();
+    let mut held = String::new();
+    for c in masked.chars() {
+        let after_mask = out.ends_with(MASK);
+        if MASK.contains(c) && after_mask {
+            held.clear();
+        } else if after_mask && ".:/@-_,".contains(c) {
+            held.push(c);
+        } else {
+            out.push_str(&std::mem::take(&mut held));
+            out.push(c);
+        }
+    }
+    out + &held
+}
+
+/// What stays in double quotes: the words a rule allows, as in `expected
+/// "none", "text" or "md5"`. Everything else in double quotes is a value.
+fn mask_quoted(message: &str) -> String {
+    let allowed_from = ["expected ", "must be "]
+        .iter()
+        .filter_map(|lead| message.rfind(lead))
+        .max()
+        .unwrap_or(message.len());
+    let mut out = String::new();
+    let mut at = 0;
+    for (index, part) in message.split('"').enumerate() {
+        let word = !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if index > 0 {
+            out.push('"');
+        }
+        let quoted = index % 2 == 1;
+        out.push_str(if quoted && !(word && at >= allowed_from) {
+            MASK
+        } else {
+            part
+        });
+        at += part.len() + 1;
+    }
+    out
+}
+
+fn mask_addresses(message: &str) -> String {
+    message
+        .split(' ')
+        .map(|token| {
+            let bare = token.trim_matches(|c: char| !c.is_alphanumeric() && c != ':');
+            let bare = bare.strip_suffix(':').unwrap_or(bare);
+            let separators = bare.matches(['.', ':']).count();
+            let numeric = separators >= 2
+                && bare.contains(|c: char| c.is_ascii_hexdigit())
+                && bare
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || ".:/-".contains(c));
+            let named = bare.contains('@')
+                || bare
+                    .split_once("://")
+                    .is_some_and(|(_, host)| !host.is_empty());
+            if numeric || named {
+                token.replace(bare, MASK)
+            } else {
+                token.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Everything `document` configures: its values, and the names that are keys
+/// of a map rather than settings.
+fn document_values(document: &str) -> Vec<String> {
+    fn collect(value: &toml::Value, name: &str, out: &mut Vec<String>) {
+        match value {
+            toml::Value::Table(table) => {
+                for (key, value) in table {
+                    if MAPS.contains(&name) {
+                        out.push(key.clone());
+                    }
+                    collect(value, key, out);
+                }
+            }
+            toml::Value::Array(items) => items.iter().for_each(|item| collect(item, "", out)),
+            toml::Value::String(text) => out.push(text.clone()),
+            toml::Value::Boolean(_) => {}
+            number => out.push(number.to_string()),
+        }
+    }
+    let Ok(table) = document.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    collect(&toml::Value::Table(table), "", &mut found);
+    let parts: Vec<String> = found
+        .iter()
+        .flat_map(|value| {
+            let names = value.split(|c: char| !c.is_alphanumeric() && !".-_".contains(c));
+            let words = value.split(|c: char| !c.is_alphanumeric());
+            names.chain(words)
+        })
+        .filter(|part| part.contains(|c: char| c == '.' || c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect();
+    found.extend(parts);
+    spellings(&found)
 }
 
 /// Characters that print nothing or change the order of what is printed (soft
@@ -521,7 +737,10 @@ pub(crate) fn publish_issue(config: &Path, running: &Path, issue: &Path) -> Resu
         };
     };
     // agetty expands backslash escapes in an issue file.
-    let text = format!("{}\n", notice(&why).replace('\\', "\\\\"));
+    let text = format!(
+        "{}Log in and run `sentinel show system` for the full message.\n\n",
+        notice(&why.public).replace('\\', "\\\\")
+    );
     crate::system::install_file(issue, &text)
 }
 
@@ -558,7 +777,7 @@ mod tests {
     }
 
     fn explained(document: &str) -> String {
-        explain(document, &validate(document).expect_err(document))
+        explain(document, &validate(document).expect_err(document)).full
     }
 
     // ── the record ──────────────────────────────────────────────────────────
@@ -569,13 +788,13 @@ mod tests {
         let (config, running) = (dir.config(), dir.running());
         std::fs::write(&config, FACTORY).unwrap();
         assert_eq!(current(&config, &running), None);
-        record(&config, FACTORY, WHY).unwrap();
-        assert_eq!(current(&config, &running).as_deref(), Some(WHY));
+        record(&config, FACTORY, &Reason::plain(WHY)).unwrap();
+        assert_eq!(current(&config, &running), Some(Reason::plain(WHY)));
         // Committed, not saved: gone. Put back (a failed save): true again.
         std::fs::write(&running, "x").unwrap();
         assert_eq!(current(&config, &running), None);
         std::fs::remove_file(&running).unwrap();
-        assert_eq!(current(&config, &running).as_deref(), Some(WHY));
+        assert_eq!(current(&config, &running), Some(Reason::plain(WHY)));
         // Saved: gone for good.
         std::fs::write(&config, "[system]\nhostname = \"edge\"\n").unwrap();
         assert_eq!(current(&config, &running), None);
@@ -586,7 +805,7 @@ mod tests {
         let dir = Scratch::new("damaged");
         let (config, running) = (dir.config(), dir.running());
         std::fs::write(&config, FACTORY).unwrap();
-        record(&config, FACTORY, WHY).unwrap();
+        record(&config, FACTORY, &Reason::plain(WHY)).unwrap();
         forget(&config);
         assert_eq!(current(&config, &running), None);
         forget(&config);
@@ -601,7 +820,7 @@ mod tests {
     fn the_record_is_readable_by_whoever_runs_show() {
         use std::os::unix::fs::PermissionsExt;
         let dir = Scratch::new("mode");
-        record(&dir.config(), FACTORY, WHY).unwrap();
+        record(&dir.config(), FACTORY, &Reason::plain(WHY)).unwrap();
         let mode = std::fs::metadata(record_path(&dir.config()))
             .unwrap()
             .permissions()
@@ -846,6 +1065,114 @@ key = 7
         assert!(missing.is_empty(), "{missing:?}");
     }
 
+    /// [`MAPS`] against the model: every map keyed by a chosen name is listed.
+    #[test]
+    fn every_map_of_the_model_is_known() {
+        let source = include_str!("config.rs");
+        let model = source.split("#[cfg(test)]\nmod ").next().unwrap();
+        let mut rename = None;
+        let mut seen = 0;
+        for line in model.lines().map(str::trim) {
+            if let Some(name) = line.split("rename = \"").nth(1) {
+                rename = name.split('"').next();
+            }
+            let Some(field) = line.strip_prefix("pub ") else {
+                continue;
+            };
+            if let Some((name, _)) = field.split_once(": BTreeMap<String,") {
+                let name = rename.map_or_else(|| name.replace('_', "-"), str::to_string);
+                assert!(MAPS.contains(&name.as_str()), "{name}");
+                seen += 1;
+            }
+            rename = None;
+        }
+        assert!(seen > 10, "{seen}");
+    }
+
+    #[test]
+    fn the_public_text_names_the_setting_and_the_rule_and_no_value() {
+        const HEAD: &str =
+            "[system]\nhostname = \"edge-paris\"\n[[system.login]]\nusername = \"vera\"\n";
+        const RULE: &str = "[zone.guests]\n[zone.cellar]\n[[interface]]\nname = \"enp7s0\"\nzone = \"guests\"\n\
+            address = \"10.99.88.77/22\"\n[[rule]]\nname = \"web to cellar\"\nfrom = \"guests\"\naction = \"accept\"\n";
+        const VALUES: &[&str] = &[
+            "edge-paris",
+            "vera",
+            "guests",
+            "cellar",
+            "enp7s0",
+            "10.99",
+            "88.77",
+            "web to",
+            "60000",
+            "192.0.2.77",
+            "updates.example",
+            "hunter2",
+        ];
+        for (tail, kept) in [
+            ("ssh-key = [\"hunter2\"]\n", "ssh-key"),
+            (
+                "hashed-password = \"hunter2\"\n",
+                "hashed-password: must be a crypt(3) hash",
+            ),
+            (&format!("{RULE}to = \"cellar\"\n"), "has no interface"),
+            (
+                &format!("{RULE}proto = \"tcp\"\nport = \"1-60000\"\n"),
+                "over the 1024 cap",
+            ),
+            (
+                "[update]\nurl = \"admin:hunter2@updates.example/x\"\n",
+                "update",
+            ),
+            (
+                "[zone.guests]\nunknown-thing = 1\n",
+                "line 6: unknown field `zone.….unknown-thing`: not a setting",
+            ),
+            (
+                "[protocols.ospf]\nauth-type = \"cellar\"\n",
+                "expected \"none\", \"text\" or \"md5\"",
+            ),
+            (
+                "[services.ssh]\nport = \"cellar\"\n",
+                "line 6, column 8: invalid type: string, expected",
+            ),
+        ] {
+            let document = format!("{HEAD}{tail}");
+            let Err(error) = validate(&document) else {
+                panic!("accepted: {document}")
+            };
+            let said = explain(&document, &error);
+            println!("{}\n  {}", said.full, said.public);
+            assert!(said.public.contains(kept), "{}", said.public);
+            for value in VALUES {
+                assert!(!said.public.contains(value), "{value}: {}", said.public);
+            }
+        }
+        for (message, document, public) in [
+            // Derived from a value, not equal to one.
+            (
+                "10.99.88.0/22 overlaps",
+                "a = \"10.99.88.77/22\"",
+                "… overlaps",
+            ),
+            ("network 2001:db8::/32 is used", "", "network … is used"),
+            ("host \"Paris\" is used", "", "host \"…\" is used"),
+            ("mail ops@example.com: bad", "", "mail …: bad"),
+            (
+                "must be an https:// or file:// URL",
+                "",
+                "must be an https:// or file:// URL",
+            ),
+            (
+                "port 22 of at most 1024",
+                "p = 22",
+                "port … of at most 1024",
+            ),
+        ] {
+            assert_eq!(without_values(message, document), public);
+        }
+    }
+
     /// Real validation errors about secrets, through the real validation.
     #[test]
     fn no_real_refusal_carries_the_secret_it_is_about() {
@@ -962,7 +1289,10 @@ key = 7
                     continue;
                 };
                 refused += 1;
-                let said = explain(&changed, &error);
+                let Reason { full: said, public } = explain(&changed, &error);
+                for value in ["zq-", "198.51.100.", "10.0.0.", "vera", "tun1"] {
+                    assert!(!public.contains(value), "{value}: {public}");
+                }
                 for at in 0..=MARK.len() - 5 {
                     let part = &MARK[at..at + 5];
                     assert!(!said.contains(part), "{place:?}: {said}");
@@ -1022,12 +1352,20 @@ key = 7
         // A box without a refused seed: no file, no directory.
         publish_issue(&config, &running, &issue).unwrap();
         assert!(!issue.parent().unwrap().exists());
-        record(&config, FACTORY, "/dev/sr0:/appliance.toml: a\\nb").unwrap();
+        let why = Reason {
+            full: "zone lan".into(),
+            public: "/dev/sr0:/appliance.toml: a\\nb".into(),
+        };
+        record(&config, FACTORY, &why).unwrap();
         publish_issue(&config, &running, &issue).unwrap();
         let text = std::fs::read_to_string(&issue).unwrap();
         // The login prompt expands backslash escapes in this file.
         assert!(text.contains("a\\\\nb"), "{text}");
         assert!(text.contains("refused"), "{text}");
+        assert!(
+            !text.contains("lan") && text.contains("show system"),
+            "{text}"
+        );
         std::fs::write(&running, "x").unwrap();
         publish_issue(&config, &running, &issue).unwrap();
         assert!(!issue.exists());

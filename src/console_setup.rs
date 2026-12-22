@@ -596,7 +596,13 @@ fn attempt(console: &str, config: &Path, factory: &Path) -> Result<Option<Plan>>
     // What the box runs now: the answers are checked as changes to it.
     let base = Appliance::load(factory).context("reading the factory configuration")?;
     let refused = crate::seed_refusal::current(config, Path::new(Session::RUNNING));
-    let Some(plan) = ask_plan(&mut c, console, &base, refused.as_deref())? else {
+    let Some(plan) = ask_plan(
+        &mut c,
+        console,
+        &base,
+        refused.as_ref().map(|why| why.full.as_str()),
+    )?
+    else {
         return Ok(None);
     };
     apply(&plan, &base, console, config, factory)?;

@@ -20,6 +20,8 @@ use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::Path;
 
+use crate::seed_refusal::Reason;
+
 /// The mode the former `cp` from the read-only store gave the seeded file.
 /// Every later save replaces it through the regular atomic installer.
 const SEED_MODE: u32 = 0o444;
@@ -157,7 +159,9 @@ fn seed_from(
                         eprintln!(
                             "warning: the first-boot configuration from {origin} could not be saved ({error:#}); the box starts from the factory default"
                         );
-                        refused = Some(format!("{origin}: could not be saved: {error:#}"));
+                        refused = Some(
+                            Reason::plain(&format!("could not be saved: {error:#}")).after(&origin),
+                        );
                     }
                 }
             }
@@ -322,7 +326,10 @@ mod tests {
         // Nothing but the reason, for the console.
         assert_eq!(leftovers(&config), ["seed-refused.json"]);
         // And a refusal or an empty medium seeds the factory default too.
-        for imported in [Imported::Refused("x".into()), Imported::Nothing("y".into())] {
+        for imported in [
+            Imported::Refused(Reason::plain("x")),
+            Imported::Nothing("y".into()),
+        ] {
             let (_dir, factory, config) = scratch("importnone");
             seed_from(&factory, &config, Seed::Seeded, Some(imported)).unwrap();
             assert_eq!(std::fs::read_to_string(&config).unwrap(), FACTORY);
@@ -349,7 +356,9 @@ mod tests {
         for (name, imported, reason) in [
             (
                 "why-refused",
-                Some(Imported::Refused("/dev/sr0:/appliance.toml: x".into())),
+                Some(Imported::Refused(Reason::plain(
+                    "/dev/sr0:/appliance.toml: x",
+                ))),
                 Some("/dev/sr0:/appliance.toml: x"),
             ),
             (
@@ -367,13 +376,14 @@ mod tests {
         ] {
             let (_dir, factory, config) = scratch(name);
             // An earlier first boot on this disk was refused for another reason.
-            crate::seed_refusal::record(&config, FACTORY.as_bytes(), "stale").unwrap();
+            crate::seed_refusal::record(&config, FACTORY.as_bytes(), &Reason::plain("stale"))
+                .unwrap();
             seed_from(&factory, &config, Seed::Seeded, imported).unwrap();
             let said = current(&config, running);
             match reason {
                 Some(reason) => {
                     assert!(
-                        said.as_deref().is_some_and(|s| s.starts_with(reason)),
+                        said.as_ref().is_some_and(|s| s.full.starts_with(reason)),
                         "{name}: {said:?}"
                     );
                 }

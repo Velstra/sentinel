@@ -39,7 +39,8 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 use crate::config::Appliance;
-use crate::{seed_refusal, system};
+use crate::seed_refusal::{self, Reason};
+use crate::system;
 
 /// Labels cloud-init accepts, compared without regard to case (vfat stores
 /// them upper case).
@@ -81,7 +82,7 @@ pub(crate) enum Imported {
     Nothing(String),
     /// A document was there and was refused, or could not be read. The text
     /// names the place and quotes no secret.
-    Refused(String),
+    Refused(Reason),
 }
 
 /// The seed medium in `lsblk -J -l -p -o PATH,LABEL,FSTYPE` output, if there
@@ -246,13 +247,10 @@ fn unmarked_text(bytes: &[u8]) -> Option<&str> {
 
 /// Why `user_data` that may have been an appliance document is not even TOML;
 /// `None` for what is clearly somebody else's input.
-fn unparsable_user_data(bytes: &[u8]) -> Option<String> {
+fn unparsable_user_data(bytes: &[u8]) -> Option<Reason> {
     let text = unmarked_text(bytes)?;
     let error = text.parse::<toml::Table>().err()?;
-    Some(format!(
-        "neither cloud-init input nor TOML: {}",
-        seed_refusal::explain(text, &error.into())
-    ))
+    Some(seed_refusal::explain(text, &error.into()).after("neither cloud-init input nor TOML"))
 }
 
 /// A string as a TOML literal (quoted and escaped).
@@ -400,20 +398,16 @@ pub(crate) fn document_from(
             text,
             origin: origin(file),
         },
-        Err(error) => Imported::Refused(format!(
-            "{}: {}",
-            origin(file),
-            seed_refusal::explain(&text, &error)
-        )),
+        Err(error) => Imported::Refused(seed_refusal::explain(&text, &error).after(&origin(file))),
     };
     let read =
         |file: &str, limit: u64| read_beneath(root, file, limit).with_context(|| origin(file));
     match read(APPLIANCE, MAX_DOCUMENT_BYTES) {
-        Err(error) => return Imported::Refused(format!("{error:#}")),
+        Err(error) => return Imported::Refused(Reason::plain(&format!("{error:#}"))),
         Ok(Some(bytes)) => {
             return match String::from_utf8(bytes) {
                 Ok(text) => checked(text, APPLIANCE),
-                Err(_) => Imported::Refused(format!("{} is not UTF-8", origin(APPLIANCE))),
+                Err(_) => Imported::Refused(Reason::plain("not UTF-8").after(&origin(APPLIANCE))),
             };
         }
         Ok(None) => {}
@@ -430,7 +424,7 @@ pub(crate) fn document_from(
     match read(USER_DATA, MAX_USER_DATA_BYTES) {
         Err(error) => {
             eprintln!("first-boot import: ignoring user_data: {error:#}");
-            passed_over = Some(format!("{error:#}"));
+            passed_over = Some(Reason::plain(&format!("{error:#}")));
         }
         Ok(Some(bytes)) => match appliance_user_data(&bytes) {
             None => {
@@ -438,8 +432,7 @@ pub(crate) fn document_from(
                     "first-boot import: ignoring {}: cloud-init input, not an appliance document",
                     origin(USER_DATA)
                 );
-                passed_over =
-                    unparsable_user_data(&bytes).map(|why| format!("{}: {why}", origin(USER_DATA)));
+                passed_over = unparsable_user_data(&bytes).map(|why| why.after(&origin(USER_DATA)));
             }
             Some(text) => match validate(text) {
                 Ok(()) => {
@@ -449,11 +442,9 @@ pub(crate) fn document_from(
                     };
                 }
                 Err(error) => {
-                    let why = format!(
-                        "{}: not a valid appliance document: {}",
-                        origin(USER_DATA),
-                        seed_refusal::explain(text, &error)
-                    );
+                    let why = seed_refusal::explain(text, &error)
+                        .after("not a valid appliance document")
+                        .after(&origin(USER_DATA));
                     eprintln!("first-boot import: ignoring {why}");
                     passed_over = Some(why);
                 }
@@ -462,7 +453,7 @@ pub(crate) fn document_from(
         Ok(None) => {}
     }
     let from_metadata = match read(META_DATA, MAX_METADATA_BYTES) {
-        Err(error) => Imported::Refused(format!("{error:#}")),
+        Err(error) => Imported::Refused(Reason::plain(&format!("{error:#}"))),
         Ok(None) => Imported::Nothing(format!(
             "{} holds no {APPLIANCE}, appliance user_data or {META_DATA}",
             source.device
@@ -473,13 +464,15 @@ pub(crate) fn document_from(
                 .and_then(|nic| metadata_document(&bytes, &nic, factory_hostname));
             match document {
                 Ok(text) => checked(text, META_DATA),
-                Err(error) => Imported::Refused(format!("{}: {error:#}", origin(META_DATA))),
+                Err(error) => Imported::Refused(
+                    Reason::plain(&format!("{error:#}")).after(&origin(META_DATA)),
+                ),
             }
         }
     };
     match (from_metadata, passed_over) {
         (Imported::Nothing(_), Some(why)) => Imported::Refused(why),
-        (Imported::Refused(metadata), Some(why)) => Imported::Refused(format!("{why}; {metadata}")),
+        (Imported::Refused(metadata), Some(why)) => Imported::Refused(why.and(metadata)),
         (imported, _) => imported,
     }
 }
@@ -556,11 +549,11 @@ pub(crate) fn import(factory_hostname: &str) -> Imported {
     let source = match select_source(&listing) {
         Ok(Some(source)) => source,
         Ok(None) => return Imported::Nothing("no config drive or NoCloud seed is attached".into()),
-        Err(error) => return Imported::Refused(format!("{error:#}")),
+        Err(error) => return Imported::Refused(Reason::plain(&format!("{error:#}"))),
     };
     let mounted = match Mounted::new(&source) {
         Ok(mounted) => mounted,
-        Err(error) => return Imported::Refused(format!("{error:#}")),
+        Err(error) => return Imported::Refused(Reason::plain(&format!("{error:#}"))),
     };
     document_from(&mounted.0, &source, first_nic, factory_hostname)
 }
@@ -700,7 +693,7 @@ enable = true
 
     fn refusal(imported: Imported) -> String {
         match imported {
-            Imported::Refused(why) => why,
+            Imported::Refused(why) => why.full,
             other => panic!("not refused: {other:?}"),
         }
     }
