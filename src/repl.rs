@@ -710,6 +710,7 @@ fn commit_admitted(
         ui::green("✔"),
         ui::dim("(not persisted — `save` to keep across reboot)")
     );
+    warn_of_pending_routes(&appliance);
     if let Some(status) = ha_role
         && let Some(w) = crate::ha::commit_role_warning(
             appliance.system.ha.as_ref().is_some_and(|h| h.enabled),
@@ -729,6 +730,13 @@ fn commit_admitted(
         eprint!("{} {}", ui::yellow("warning:"), u.message());
     }
     false
+}
+
+/// Name the static routes of an applied configuration that are not in use.
+pub(crate) fn warn_of_pending_routes(appliance: &crate::config::Appliance) {
+    for warning in crate::pending_routes::warnings(appliance) {
+        eprintln!("{} {warning}", ui::yellow("warning:"));
+    }
 }
 
 /// `commit-confirm [minutes]`: apply live + arm the auto-rollback timer (roadmap

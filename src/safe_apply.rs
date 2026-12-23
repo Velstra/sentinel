@@ -61,6 +61,9 @@ struct Pending {
     /// decide that is acceptable, so writes stay blocked until one does.
     #[serde(default)]
     recovery_failed: bool,
+    /// What the operator should know before confirming: static routes that are not in use.
+    #[serde(default)]
+    warnings: Vec<String>,
 }
 
 /// How many times the timer reconciles the previous network before it stops.
@@ -268,7 +271,8 @@ pub(crate) fn ensure_boot_recovery(path: &Path) -> Result<()> {
 fn public(p: &Pending) -> Value {
     json!({"id":p.id,"revision":p.candidate_revision,"ready":p.ready,
         "reverting":p.deadline_ms==0,"timeout_seconds":p.timeout_seconds,"remaining_seconds":p.deadline_ms.saturating_sub(now_ms()).div_ceil(1000),
-        "recovery_attempts":p.recovery_attempts,"recovery_failed":p.recovery_failed})
+        "recovery_attempts":p.recovery_attempts,"recovery_failed":p.recovery_failed,
+        "warnings":p.warnings})
 }
 
 pub fn status(path: &Path) -> Result<Value> {
@@ -370,6 +374,7 @@ fn begin_with(
         recovery_attempts: 0,
         retry_at_ms: 0,
         recovery_failed: false,
+        warnings: Vec::new(),
     };
     write(path, &pending)?;
     if act.enabled {
@@ -444,6 +449,7 @@ fn complete_with(
                 Path::new(session::Session::RUNNING),
                 &candidate.to_toml()?,
             )?;
+            pending.warnings = crate::pending_routes::warnings(candidate);
         }
         pending.deadline_ms = now_ms() + u64::from(pending.timeout_seconds) * 1000;
         pending.ready = true;

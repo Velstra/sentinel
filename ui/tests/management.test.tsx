@@ -1037,7 +1037,10 @@ describe("React document editor and safe apply", () => {
     expect(screen.getByText("Keep change")).toBeDisabled();
     await manager.finishTransaction("confirm");
     expect(host.api).not.toHaveBeenCalled();
-    act(() => manager.setPending(pending));
+    expect(screen.queryByRole("note")).toBeNull();
+    const missing = "static route 10.1.0.0/16 via 192.0.2.1 is not in use";
+    act(() => manager.setPending({ ...pending, warnings: [missing] }));
+    expect(screen.getByRole("note")).toHaveTextContent(missing);
     let resolve!: (r: Response) => void;
     vi.mocked(host.api).mockImplementationOnce(
       () => new Promise((r) => (resolve = r)),

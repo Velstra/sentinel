@@ -92,6 +92,7 @@ pub fn commit_confirm(session: &mut Session, act: &Apply, minutes: u32) -> Resul
     )?;
 
     eprintln!("commit-confirm: {summary}; applied live.");
+    crate::repl::warn_of_pending_routes(&appliance);
     eprintln!(
         "  auto-revert to the previous active config within {minutes} min of starting apply — run `confirm` to keep the change \
          (then `save` to persist across reboot)."

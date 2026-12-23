@@ -102,6 +102,13 @@
 
 ### Changed
 
+- **A commit with a static route that cannot be used is kept, and names the route.**
+  With an uplink out of order, a commit that added or changed a static route over
+  it waited 30 seconds and was rolled back. Now the CLI prints a warning with the
+  route and the reason, and the console shows it next to "Keep change". The route
+  is added as soon as its next hop can be reached. A mistyped next hop gives the
+  same warning. While a static route is missing it is not redistributed, and a
+  learned route for the same destination is used.
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.

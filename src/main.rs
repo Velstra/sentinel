@@ -68,6 +68,7 @@ mod openapi;
 mod openconnect;
 mod opwords;
 mod passwd;
+mod pending_routes;
 mod pki;
 mod portal;
 mod portmap;

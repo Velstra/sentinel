@@ -956,6 +956,11 @@ export function Confirmation({ manager }: { manager: Management }) {
         <span id="confirmation-message" role="status">
           {message}
         </span>
+        {pending?.warnings?.map((warning) => (
+          <span key={warning} role="note">
+            Warning: {warning}
+          </span>
+        ))}
         <span id="confirmation-countdown" role="timer" aria-live="off">
           {pending?.recovery_failed
             ? "Automatic recovery stopped"

@@ -115,6 +115,7 @@ pkgs.testers.runNixOSTest {
     def configure(*lines):
         status, output = try_configure(*lines)
         assert status == 0 and "commit ok" in output, output
+        return output
 
     def reaches(*targets, timeout=30):
         for target in targets:
@@ -184,13 +185,13 @@ pkgs.testers.runNixOSTest {
         cable(False)
         cable_out_checks(["203.0.114.1"], "203.0.115.0/24", "203.0.115.1")
         with subtest("a new route over the dead uplink"):
-            # wren waits 30 s for the kernel to take a new route. The commit is
-            # refused after that and must leave the box as it was.
-            status, output = try_configure("set protocols static 203.0.118.0/24 via 192.0.2.1")
-            assert status != 0 and "ROLLED BACK" in output, output
-            wren_stays_up()
+            # The commit is kept and names the route that has to wait.
+            before = main_pid()
+            output = configure("set protocols static 203.0.118.0/24 via 192.0.2.1")
+            assert "static route 203.0.118.0/24 via 192.0.2.1 is not in use" in output, output
+            assert before == main_pid()
             reaches("203.0.114.1", "203.0.115.1")
-            fw.fail("grep -F 203.0.118.0/24 /run/sentinel/wren.toml")
+            fw.succeed("grep -F 203.0.118.0/24 /run/sentinel/wren.toml")
             # Still there and waiting for the cable.
             fw.succeed("grep -F 203.0.113.0/24 /run/sentinel/wren.toml")
         with subtest("cold boot without the cable"):
@@ -200,6 +201,7 @@ pkgs.testers.runNixOSTest {
         with subtest("cable back"):
             cable(True)
             reaches("203.0.113.1", "203.0.114.1", timeout=PASS + 15)
+            fw.succeed("ip route show 203.0.118.0/24 | grep -F 192.0.2.1")
 
     with subtest("static IPv6 routes"):
         configure(
