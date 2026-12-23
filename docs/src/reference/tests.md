@@ -214,7 +214,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `babel` | Babel (RFC 8966) over IPv6 |
 | `isis` | IS-IS (ISO 10589 + RFC 1195) — a link-state IGP running directly over L2 |
 | `isisauth` | Verifies IS-IS authentication between neighbors. |
-| `bfd` | BFD (RFC 5880) under BGP detects a path failure fast; in a zone that drops by default it needs a rule, and the commit names it |
+| `bfd` | BFD (RFC 5880) under BGP detects a path failure fast; in a zone that drops by default it needs a rule, and the lines the commit prints admit the neighbour and nobody else |
 | `vrrp` | two boxes share a virtual IP; the higher priority owns it and hands it over on loss |
 | `staticv6` | static routes are dual-stack — a v6 prefix reaches the kernel IPv6 FIB |
 | `multiwan` | health-checked uplink failover plus policy routing across two upstreams |
