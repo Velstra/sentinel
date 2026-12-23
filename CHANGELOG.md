@@ -138,6 +138,8 @@
     (`peer-silence-ms`). Update the witness together with both members.
   - HA with a witness: a commit that takes longer to apply than the lease no
     longer fences both members when the standby holds no state.
+- The console treats the BFD key of a BGP neighbour as a secret field, with the
+  same input as the other keys.
 - **A boot stage that hangs no longer takes the console with it.**
   `sentinel-boot` had no time limit, and every login prompt, the network and
   the health check of a new image wait for it. It is now ended after ten
