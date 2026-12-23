@@ -22,12 +22,17 @@
   one for a WAN with a static address), both claimed the same place in the
   kernel, and the static route was written back every 15 seconds. A failover
   did not last: the default route returned to the uplink that had failed its
-  check. Multi-WAN now decides, and the static route is the fallback for the
-  time when no uplink can carry the default route; it is installed with metric
-  4000, and a commit says so. **Traffic may move to the preferred uplink with
-  this update**, where the static route points to another gateway. A metric
-  above 0 that you set stays, as do IPv6 routes and routes in a VRF, and
-  `show configuration` does not change.
+  check. Multi-WAN now decides, and the static route is a fallback, used only
+  while no uplink has a link. The same goes for a `blackhole` for `0.0.0.0/0`:
+  it discards traffic only while no uplink has a link. Such a route is
+  installed with metric 4000, and a commit says so. A metric above 0 that you
+  set stays and orders the route among the fallbacks; any metric stays behind
+  multi-WAN. IPv6 routes, routes in a VRF and `show configuration` do not
+  change. **Upgrading:** set check targets and priorities for the uplinks
+  before the update, because a static default route without a metric no longer
+  overrides them. Without check targets multi-WAN follows the priority, also
+  onto an uplink that has a link but no internet, where 1.0.8 in effect
+  followed the static route. Remote access to the box can be lost that way.
 - **A bond notices a dead member without `mii-interval`.** An active-backup
   bond has no link monitoring in the kernel unless somebody asks for it, and
   the appliance did not: with the cable of the active member out, the bond

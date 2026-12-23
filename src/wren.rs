@@ -647,7 +647,7 @@ impl WrenConfig {
 /// owns the default route without a metric in the main table. Wren would write a
 /// static one to that same place, and put it back every time multi-WAN replaced
 /// it. With a metric it stays behind multi-WAN's route, also behind those of
-/// DHCP leases, and carries the traffic while no uplink can.
+/// DHCP leases, and is used while no uplink has a link.
 const MULTIWAN_STATIC_DEFAULT_METRIC: u32 = 4000;
 
 /// Whether `route` would take the place of multi-WAN's default route: an IPv4
@@ -680,11 +680,16 @@ pub(crate) fn multiwan_default_warning(appliance: &Appliance) -> Option<String> 
         .statics
         .iter()
         .find(|r| collides_with_multiwan(appliance, r))?;
+    let effect = if route.blackhole {
+        "discards"
+    } else {
+        "carries"
+    };
     Some(format!(
         "protocols static {}: multi-WAN sets the IPv4 default route, so this one is installed \
-         with metric {MULTIWAN_STATIC_DEFAULT_METRIC} and carries traffic only while no uplink \
-         can. Give it a metric above 0 to choose its place yourself, or delete it if an uplink \
-         already uses that gateway",
+         with metric {MULTIWAN_STATIC_DEFAULT_METRIC} and {effect} traffic only while no uplink \
+         has a link. A metric of your own orders it among the fallbacks, always behind \
+         multi-WAN; the check targets and priorities of the uplinks decide where traffic goes",
         route.prefix
     ))
 }
@@ -1627,7 +1632,13 @@ via = "192.168.1.254"
         ] {
             let (compiled, warning) = static_beside_multiwan(2, route);
             assert_eq!(compiled.metric, Some(4000), "{route}");
-            assert!(warning.unwrap().contains("static 0.0.0.0/0"), "{route}");
+            let warning = warning.unwrap();
+            assert!(warning.contains("static 0.0.0.0/0"), "{warning}");
+            assert_eq!(
+                warning.contains("discards traffic"),
+                compiled.blackhole,
+                "{warning}"
+            );
             // Without an uplink nothing else sets the default route.
             let (compiled, warning) = static_beside_multiwan(0, route);
             assert_ne!(compiled.metric, Some(4000), "{route}");
