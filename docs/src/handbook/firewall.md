@@ -102,6 +102,8 @@ set firewall rule mgmt-ssh action accept
 
 So `from wan proto tcp port 25 action drop` keeps SMTP out without stopping LAN hosts from sending mail.
 
+Traffic that arrives through an [EVPN tunnel](routing.md#evpn-one-tenant-network-across-several-boxes) enters by the underlay zone. A rule on the tenant zone reaches it only with `direction out` or `both`; without a direction it covers what the local tenant port sends.
+
 **A rule without `proto` is a zone default**, not a data-plane rule: `from lan action accept` sets zone `lan`'s default to accept. It cannot be narrowed (`to`, `source`, `destination`, groups, `family`, `direction` and `log` on it are refused), and it is refused itself when the zone sets `default-action` explicitly.
 
 **Overlapping rules** on the same zone, protocol, port and address hold one verdict: the stricter wins (`reject`, then `drop`, then `accept`), in either order, and `sentinel trace` reports that rule. Where the winner's `family` or `direction` does not cover the other's, `config check` says which part is not enforced; between two drop/reject rules the one entry covers both scopes instead, so what either denies stays denied.

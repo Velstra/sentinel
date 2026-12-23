@@ -204,6 +204,10 @@ set evpn ip-vrf blue advertise-prefix 10.20.0.0/24
 set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 ```
 
+### Firewall rules for tunnel traffic
+
+Traffic that arrives through the tunnel enters by the underlay zone. A rule on the tenant zone reaches it only with `direction out` or `both`; without a direction it covers what the local tenant port sends. See [rule directions](firewall.md).
+
 ### What is refused, and why
 
 - no BGP router;

@@ -9,6 +9,7 @@ let
     "velstra_egress_v6_state" "velstra_egress_v4_state" "velstra_masquerade"
     "velstra_bum" "velstra_icmp_nat" "velstra_egress_icmp" "velstra_deferred_snat"
     "velstra_related" "velstra_related_egress" "velstra_related_egress_apply"
+    "velstra_guest_v6" "velstra_guest_v6_state"
   ];
 in pkgs.testers.runNixOSTest {
   name = "sentinel-ebpf-verifier-${label}";
