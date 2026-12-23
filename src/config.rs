@@ -5919,7 +5919,9 @@ pub struct BondOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary: Option<String>,
     /// Milliseconds between MII link checks. This is carrier detection: it
-    /// notices an unplugged cable and nothing else.
+    /// notices an unplugged cable and nothing else. Unset, the bond checks every
+    /// 100 ms, or not at all when ARP monitoring is configured; `0` turns the
+    /// checks off.
     #[serde(
         default,
         rename = "mii-interval",

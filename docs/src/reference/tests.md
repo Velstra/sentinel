@@ -226,6 +226,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | Check | Intended fixture scope |
 |---|---|
 | `l2` | a bridge and a bond, synthesised on the same networkd render path as VLANs |
+| `bond-member-loss` | active-backup and LACP bonds without carrier-check settings notice a member that lost its cable |
 | `c14` | MACVLAN and QinQ, the two remaining networkd-rendered L2 types |
 | `macsec` | 802.1AE link encryption comes up from a pre-shared key |
 | `l2tp` | a static L2TPv3 Ethernet pseudowire over the underlay |

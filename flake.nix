@@ -2146,6 +2146,8 @@
         staticimport = import ./nix/static-import-test.nix { inherit pkgs self; };
         # Multi-WAN sets the default route after a cold boot, whichever cable is in.
         multiwan-boot = import ./nix/multiwan-boot-test.nix { inherit pkgs self; };
+        # A bond that does not configure carrier checks still loses a dead member.
+        bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
         ssh-persistence = import ./nix/ssh-persistence-test.nix { inherit pkgs self; };
         ssh-policy = import ./nix/ssh-policy-test.nix { inherit pkgs self; };
         archive-privacy = import ./nix/archive-privacy-test.nix { inherit pkgs self; };

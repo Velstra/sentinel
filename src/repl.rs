@@ -4581,7 +4581,10 @@ const IFACE_BOND_FIELDS: &[Cand] = &[
     ("lacp-rate", "LACPDU interval: slow (30s) | fast (1s)"),
     ("min-links", "members that must be up for the bond to be up"),
     ("primary", "the member preferred while it is up"),
-    ("mii-interval", "milliseconds between carrier checks"),
+    (
+        "mii-interval",
+        "milliseconds between carrier checks (default 100, 0 = off)",
+    ),
     (
         "arp-interval",
         "milliseconds between ARP probes — catches a link that is up and dead",

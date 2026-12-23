@@ -17,6 +17,14 @@
   `check fail` checks, with or without health-check targets. The daemon logs
   every change and every route or rule the kernel refuses, and `show multiwan`
   lists every uplink, not only those probed in the last round.
+- **A bond notices a dead member without `mii-interval`.** An active-backup
+  bond has no link monitoring in the kernel unless somebody asks for it, and
+  the appliance did not: with the cable of the active member out, the bond
+  kept sending into it. The links are now checked every 100 ms unless
+  `mii-interval` says otherwise; `0` switches the check off. LACP bonds
+  already had that interval from the kernel. A bond with `arp-interval` keeps
+  its ARP monitoring alone: the kernel accepts only one of the two, and the
+  handbook's example, which set both, gave no bond at all.
 
 ## [1.0.8]
 

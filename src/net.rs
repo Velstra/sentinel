@@ -205,6 +205,11 @@ fn millis(ms: u32) -> String {
     format!("{ms}ms")
 }
 
+/// Milliseconds between the carrier checks of a bond that configures none. The
+/// kernel's own default is not to check (except for LACP and the tlb/alb modes),
+/// and then a member that lost its cable stays in use.
+const BOND_MII_INTERVAL: u32 = 100;
+
 /// The interfaces whose device this box creates through the virtual-L2 netdev
 /// renderer: bridges, bonds, dummies and route-based IPsec links.
 ///
@@ -273,7 +278,12 @@ fn virtual_l2_netdev_body(iface: &Interface) -> String {
             if let Some(n) = b.min_links {
                 body.push_str(&format!("MinLinks={n}\n"));
             }
-            if let Some(ms) = b.mii_interval {
+            // Carrier checks unless ARP monitoring is configured: the kernel
+            // does one or the other, and refuses to create a bond asked for both.
+            let mii = b
+                .mii_interval
+                .or_else(|| b.arp_interval.is_none().then_some(BOND_MII_INTERVAL));
+            if let Some(ms) = mii {
                 body.push_str(&format!("MIIMonitorSec={}\n", millis(ms)));
             }
             // ARP monitoring notices the failure carrier detection misses: a link
@@ -6800,6 +6810,23 @@ end = "17:00"
         let mut b2 = bond.clone();
         b2.bond_mode = None;
         assert!(virtual_l2_netdev_body(&b2).contains("Mode=active-backup"));
+        // Carrier checks run without being asked for, in every mode; a value
+        // that was set stays, including the 0 that turns them off.
+        assert!(d.contains("MIIMonitorSec=100ms\n"), "got:\n{d}");
+        assert!(virtual_l2_netdev_body(&b2).contains("MIIMonitorSec=100ms\n"));
+        for ms in [0, 250] {
+            b2.bond.mii_interval = Some(ms);
+            let d = virtual_l2_netdev_body(&b2);
+            assert!(d.contains(&format!("MIIMonitorSec={ms}ms\n")), "got:\n{d}");
+            assert_eq!(d.matches("MIIMonitorSec").count(), 1, "got:\n{d}");
+        }
+        // ARP monitoring excludes them.
+        b2.bond.mii_interval = None;
+        b2.bond.arp_interval = Some(2000);
+        b2.bond.arp_target = vec!["10.0.0.1".into()];
+        let d = virtual_l2_netdev_body(&b2);
+        assert!(d.contains("ARPIntervalSec=2000ms\n"), "got:\n{d}");
+        assert!(!d.contains("MIIMonitorSec"), "got:\n{d}");
         let member = network_body(
             "lan2",
             None,

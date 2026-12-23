@@ -230,7 +230,17 @@ set interface bond0 bond hash-policy layer3+4
 set interface bond0 bond lacp-rate fast
 set interface bond0 bond min-links 2
 set interface bond0 bond primary eth3
-set interface bond0 bond mii-interval 100
+```
+
+A bond checks the carrier of its members every 100 ms, so a member that loses its cable is taken out of use. `mii-interval` sets another interval in milliseconds, and `0` turns the checks off.
+
+```text
+set interface bond0 bond mii-interval 250
+```
+
+A static or active-backup bond can probe an address behind the switch instead, which also notices a link that is up and carries nothing. Use one or the other: a bond with both `mii-interval` and `arp-interval` is not created.
+
+```text
 set interface bond0 bond arp-interval 2000
 set interface bond0 bond arp-target 10.0.0.1
 ```
