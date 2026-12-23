@@ -9,6 +9,7 @@
 
 use crate::config::{Appliance, StaticRoute};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 /// The Wren daemon's top-level config, serialized to `/run/sentinel/wren.toml`.
@@ -671,6 +672,40 @@ fn static_metric(appliance: &Appliance, route: &StaticRoute) -> Option<u32> {
     } else {
         route.metric
     }
+}
+
+/// Says at commit which static routes have no effect. Wren holds one static route per
+/// prefix and routing table, and each replaces the one before it, whatever their
+/// metrics and distances. A saved configuration has to keep loading, so this is not
+/// refused.
+pub(crate) fn replaced_static_warnings(appliance: &Appliance) -> Vec<String> {
+    let mut routes: BTreeMap<_, Vec<&StaticRoute>> = BTreeMap::new();
+    for route in &appliance.protocols.statics {
+        let network = crate::compile::network_of(&route.prefix);
+        let network = network.unwrap_or_else(|| route.prefix.clone());
+        routes.entry((&route.vrf, network)).or_default().push(route);
+    }
+    let mut warnings = Vec::new();
+    for ((vrf, network), routes) in routes {
+        let [_, .., last] = routes.as_slice() else {
+            continue;
+        };
+        let in_vrf = vrf.as_ref().map(|v| format!(" in vrf {v}"));
+        let target = match (&last.via, &last.dev) {
+            (Some(via), _) => format!("via {via}"),
+            (None, Some(dev)) => format!("dev {dev}"),
+            (None, None) => "blackhole".to_owned(),
+        };
+        warnings.push(format!(
+            "protocols static {network}{}: of the {} routes to this prefix only the last one \
+             ({target}) is used. Metric and distance do not make the others a fallback, so \
+             nothing takes over when it fails. Remove the others; for a failover between \
+             uplinks use multi-WAN",
+            in_vrf.unwrap_or_default(),
+            routes.len(),
+        ));
+    }
+    warnings
 }
 
 /// Says at commit what multi-WAN does to a static default route.
@@ -1644,6 +1679,50 @@ via = "192.168.1.254"
             assert_ne!(compiled.metric, Some(4000), "{route}");
             assert_eq!(warning, None, "{route}");
         }
+    }
+
+    #[test]
+    fn warns_that_only_the_last_static_route_for_a_prefix_counts() {
+        let warnings = |routes: &[&str]| {
+            let routes: String = routes
+                .iter()
+                .map(|r| format!("[[protocols.static]]\n{r}\n"))
+                .collect();
+            let appliance = Appliance::from_toml(&format!(
+                "[system]\nhostname = \"r1\"\n\
+                 [[interface]]\nname = \"eth0\"\naddress = \"192.0.2.2/24\"\n\
+                 [[protocols.vrf]]\nname = \"blue\"\ntable = 100\n{routes}"
+            ))
+            .unwrap();
+            let warnings = replaced_static_warnings(&appliance);
+            for warning in &warnings {
+                assert!(appliance.warnings().contains(warning), "{warning}");
+            }
+            warnings
+        };
+        let first = "prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"\nmetric = 10";
+        let last = "prefix = \"0.0.0.0/0\"\nvia = \"198.51.100.1\"\nmetric = 20";
+        let other = "prefix = \"10.0.0.0/8\"\ndev = \"eth0\"";
+
+        let found = warnings(&[first, other, last]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("static 0.0.0.0/0"), "{found:?}");
+        assert!(
+            found[0].contains("the last one (via 198.51.100.1)"),
+            "{found:?}"
+        );
+        assert!(found[0].contains("multi-WAN"), "{found:?}");
+        // Wren ignores the host bits, and equal routes are no different.
+        let found = warnings(&["prefix = \"10.1.2.3/8\"\nblackhole = true", other, other]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("3 routes"), "{found:?}");
+        assert!(found[0].contains("the last one (dev eth0)"), "{found:?}");
+        // The same prefix in another routing table is another route.
+        let blue = format!("{last}\nvrf = \"blue\"");
+        assert_eq!(warnings(&[first, &blue, other]), Vec::<String>::new());
+        let found = warnings(&[first, &blue, &blue]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("in vrf blue"), "{found:?}");
     }
 
     #[test]

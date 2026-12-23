@@ -45,6 +45,13 @@ set protocols static 192.168.50.0/24 via 10.0.0.254
 set protocols static 2001:db8:50::/48 via 2001:db8:0:1::254
 ```
 
+There is one static route per prefix and VRF. If a configuration file or an API
+document holds several for the same prefix, the last one is used, whatever their
+metrics and distances, and a commit warns about it. A second one with a higher
+metric is not a backup: use [multi-WAN](multiwan.md) for a failover between
+uplinks. `distance` ranks a static route against routes to the same prefix from
+other protocols.
+
 Routes belong in the configuration. Wren owns every kernel route tagged with a
 protocol it uses (`static`, `bgp`, `ospf`, `rip`, `isis`, `babel`) and removes
 any it did not install at its next reconcile, so a route added by hand with

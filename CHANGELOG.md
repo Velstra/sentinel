@@ -41,6 +41,11 @@
   already had that interval from the kernel. A bond with `arp-interval` keeps
   its ARP monitoring alone: the kernel accepts only one of the two, and the
   handbook's example, which set both, gave no bond at all.
+- **A commit warns about static routes that have no effect.** Wren holds one
+  static route per prefix and VRF, and the last one in the configuration
+  replaces the others, whatever their metrics and distances. A second default
+  route with a higher metric looked like a backup and never took over. The
+  configuration still loads. For a failover between uplinks use multi-WAN.
 
 ## [1.0.8]
 

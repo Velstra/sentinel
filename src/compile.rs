@@ -455,7 +455,7 @@ fn zone_destination_prefixes(appliance: &Appliance, zone: &str) -> Vec<String> {
         .collect()
 }
 
-fn network_of(cidr: &str) -> Option<String> {
+pub(crate) fn network_of(cidr: &str) -> Option<String> {
     let (addr, prefix) = cidr.split_once('/')?;
     let bits: u32 = prefix.parse().ok()?;
     if let Ok(ip) = addr.parse::<std::net::Ipv4Addr>() {
