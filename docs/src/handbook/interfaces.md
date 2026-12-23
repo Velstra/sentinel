@@ -104,6 +104,8 @@ set interface wan0 pppoe password <isp-password>
 set interface wan0 mtu 1492
 ```
 
+A PPPoE line with a zone comes up only when the firewall is active on it. If that takes longer than 20 seconds, the session is ended and dialled again after a pause of 5 seconds, and the journal says why (`journalctl -u sentinel-pppoe@wan0`). While `velstra.service` does not run, the line stays down. Setting or removing the zone dials the line again once.
+
 ## IPv6 addressing & prefix delegation
 
 Request a delegated prefix upstream, carve a downstream subnet, and check the advertised prefix on a LAN client.

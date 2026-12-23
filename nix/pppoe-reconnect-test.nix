@@ -1,0 +1,286 @@
+# A PPPoE line that reconnects gets a new network device each time, and that
+# device may carry traffic only once the data plane has its programs on it.
+#
+# The concentrator sends two UDP ports into every session it has, a few hundred
+# times a second: 9998, which a rule accepts, proves that the packets arrive,
+# and 9999, which no rule accepts, must never arrive. Both go to the appliance
+# over IPv4 and IPv6 and through it to a host on the LAN.
+{ pkgs, self }:
+let
+  lib = pkgs.lib;
+  python = "${pkgs.python3}/bin/python3";
+
+  # Raw packets, so that sending needs no address and no route on the session.
+  sender = pkgs.writeText "sender.py" ''
+    import os, socket, struct, time
+
+    def total(data):
+        data += b"\0" * (len(data) % 2)
+        value = sum(struct.unpack(f"!{len(data) // 2}H", data))
+        while value >> 16:
+            value = (value & 0xFFFF) + (value >> 16)
+        return ~value & 0xFFFF
+
+    def v4(destination, port):
+        udp = struct.pack("!4H", 9000, port, 12, 0) + b"ping"
+        head = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0)
+        head += socket.inet_aton("10.0.0.1") + socket.inet_aton(destination)
+        return socket.htons(0x0800), head[:10] + struct.pack("!H", total(head)) + head[12:] + udp
+
+    def v6(destination, port):
+        ends = socket.inet_pton(socket.AF_INET6, "2001:db8:9::1") + socket.inet_pton(socket.AF_INET6, destination)
+        udp = struct.pack("!4H", 9000, port, 12, 0) + b"ping"
+        check = total(ends + struct.pack("!II", len(udp), 17) + udp) or 0xFFFF
+        udp = udp[:6] + struct.pack("!H", check) + udp[8:]
+        return socket.htons(0x86DD), struct.pack("!IHBB", 6 << 28, len(udp), 17, 64) + ends + udp
+
+    packets = [
+        packet
+        for port in (9998, 9999)
+        for packet in (v4("10.1.0.1", port), v4("10.1.0.2", port), v6("2001:db8:1::1", port))
+    ]
+    raw = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
+    while True:
+        for link in os.listdir("/sys/class/net"):
+            if link.startswith("ppp"):
+                for protocol, packet in packets:
+                    try:
+                        raw.sendto(packet, (link, socket.ntohs(protocol)))
+                    except OSError:
+                        pass
+        time.sleep(0.003)
+  '';
+
+  # One line per packet: time, port, address family.
+  receiver = pkgs.writeText "receiver.py" ''
+    import select, socket, time
+
+    sockets = {}
+    for port in (9998, 9999):
+        for family, any_address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+            s = socket.socket(family, socket.SOCK_DGRAM)
+            if family == socket.AF_INET6:
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            s.bind((any_address, port))
+            sockets[s] = f"{port} {'v4' if family == socket.AF_INET else 'v6'}"
+    # Appending, because the test empties the file in between.
+    with open("/run/received", "a", buffering=1) as log:
+        while True:
+            for s in select.select(list(sockets), [], [])[0]:
+                s.recv(100)
+                log.write(f"{time.time():.3f} {sockets[s]}\n")
+  '';
+  service = script: {
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig.ExecStart = "${python} ${script}";
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "sentinel-pppoe-reconnect";
+  globalTimeout = 1500;
+  nodes = {
+    fw = {
+      imports = [ self.nixosModules.sentinel ];
+      virtualisation.vlans = [ 1 2 ];
+      virtualisation.memorySize = 2048;
+      networking.firewall.enable = lib.mkForce false;
+      systemd.services.receiver = service receiver;
+      services.velstra.interface = lib.mkForce "eth1";
+      services.velstra.appliance = lib.mkForce ((pkgs.formats.toml { }).generate "pppoe-reconnect.toml" {
+        system.hostname = "pppoe-reconnect";
+        interface = [
+          { name = "eth1"; zone = "lan"; address = "10.1.0.1/24"; address6 = "2001:db8:1::1/64"; }
+          { name = "eth2"; }
+          {
+            name = "ppp0";
+            type = "pppoe";
+            parent = "eth2";
+            zone = "wan";
+            pppoe = { username = "testuser"; password = "testpass"; };
+          }
+        ];
+        zone = { lan = { }; wan = { }; };
+        firewall = { default_action = "drop"; stateful = true; };
+        rule = [
+          { name = "counted"; from = "wan"; proto = "udp"; port = "9998"; action = "accept"; }
+        ];
+      });
+    };
+    lan = {
+      virtualisation.vlans = [ 1 ];
+      virtualisation.memorySize = 512;
+      networking.firewall.enable = false;
+      networking.useDHCP = false;
+      networking.interfaces.eth1.ipv4.addresses = [ { address = "10.1.0.2"; prefixLength = 24; } ];
+      networking.defaultGateway = "10.1.0.1";
+      systemd.services.receiver = service receiver;
+    };
+    concentrator = {
+      virtualisation.vlans = [ 2 ];
+      virtualisation.memorySize = 512;
+      networking.firewall.enable = false;
+      networking.useDHCP = false;
+      environment.etc."ppp/pppoe-server-options".text = ''
+        require-chap
+        +ipv6
+        lcp-echo-interval 10
+        lcp-echo-failure 2
+      '';
+      environment.etc."ppp/chap-secrets" = {
+        mode = "0600";
+        text = ''"testuser" * "testpass" *'' + "\n";
+      };
+      systemd.services.sender = service sender;
+      systemd.services.pppoe-server = {
+        wantedBy = [ "multi-user.target" ];
+        path = [ pkgs.ppp pkgs.rp-pppoe ];
+        serviceConfig = {
+          ExecStartPre = "${pkgs.iproute2}/bin/ip link set eth1 up";
+          ExecStart =
+            "${pkgs.rp-pppoe}/bin/pppoe-server -F -I eth1 -L 10.0.0.1 -R 10.0.0.100 -N 60 "
+            + "-O /etc/ppp/pppoe-server-options";
+        };
+      };
+    };
+  };
+  testScript = ''
+    SESSION = "sentinel-pppoe@ppp0.service"
+    REDIALS = 20
+    problems = []
+
+    def check(what):
+        """Nothing that no rule accepts has arrived since the last look."""
+        for node in (fw, lan):
+            found = node.succeed("grep -a ' 9999 ' /run/received || true").splitlines()
+            if found:
+                problems.append(f"{what}: {len(found)} packets reached {node.name}, {found[0]} to {found[-1]}")
+                print(problems[-1])
+            node.succeed("truncate -s 0 /run/received")
+
+    def dialled(timeout=90, before=""):
+        """Wait for a ppp0 other than `before` with an address; the seconds it took."""
+        return float(fw.succeed(
+            "start=$(date +%s.%N); "
+            f"until i=$(cat /sys/class/net/ppp0/ifindex 2>/dev/null) && [ \"$i\" != '{before}' ] "
+            "&& ip -4 -o address show dev ppp0 2>/dev/null | grep -q 'inet 10[.]'; do sleep 0.05; done; "
+            "echo \"$(date +%s.%N) - $start\" | ${pkgs.bc}/bin/bc",
+            timeout=timeout,
+        ))
+
+    def answers():
+        """Wait until the data plane is through with its start."""
+        fw.wait_until_succeeds("sentinel agent-query status", timeout=60)
+
+    def hang_up():
+        """End the session as a lost line does; pppd dials again by itself."""
+        before = fw.succeed("cat /sys/class/net/ppp0/ifindex").strip()
+        fw.succeed(f"systemctl kill --kill-whom=main -s HUP {SESSION}")
+        return before
+
+    start_all()
+    for node in (concentrator, lan, fw):
+        node.wait_for_unit("multi-user.target")
+    fw.wait_for_unit("velstra.service")
+
+    with subtest("the accepted port arrives everywhere, the other one nowhere"):
+        dialled()
+        for node, family in ((fw, "v4"), (fw, "v6"), (lan, "v4")):
+            node.wait_until_succeeds(f"grep -q ' 9998 {family}$' /run/received", timeout=60)
+        check("first session")
+
+    with subtest("reconnects"):
+        times = []
+        for number in range(REDIALS):
+            times.append(dialled(before=hang_up()))
+            for node, family in ((fw, "v4"), (fw, "v6"), (lan, "v4")):
+                node.wait_until_succeeds(f"grep -q ' 9998 {family}$' /run/received", timeout=30)
+            check(f"reconnect {number + 1}")
+        print("seconds to an address:", " ".join(f"{t:.1f}" for t in sorted(times)))
+        link = fw.succeed("ip link show ppp0; ip -4 route show default")
+        assert "mtu 1492" in link and "default" in link and "dev ppp0" in link, link
+
+    with subtest("the data plane is asked and reloaded over and over during a reconnect"):
+        fw.succeed(
+            "systemd-run -E PATH=$PATH --unit=asking bash -c 'while :; do sentinel agent-query reconcile-links; "
+            "sentinel agent-query reload; done'"
+        )
+        dialled(before=hang_up())
+        link = fw.succeed("cat /sys/class/net/ppp0/ifindex")
+        fw.sleep(10)
+        fw.succeed("systemctl stop asking.service; journalctl -u asking.service | grep -q ok")
+        if fw.succeed("cat /sys/class/net/ppp0/ifindex") != link:
+            problems.append("asking: the session did not last")
+        fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=30)
+        check("asking")
+
+    for late in (False, True):
+        with subtest(f"the data plane restarts, reconnect {'during' if late else 'before'} it"):
+            restart = "systemctl restart --no-block velstra.service"
+            if late:
+                # The script waits while no agent answers yet.
+                fw.succeed(restart)
+            before = hang_up()
+            if not late:
+                fw.succeed(restart)
+            print("seconds to an address:", dialled(before=before))
+            fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=60)
+            check("restart")
+            answers()
+
+    with subtest("a session from before an update is dialled again once"):
+        fw.succeed(f"sed -i /pre-up/d /run/sentinel/ppp/peers/ppp0; systemctl restart {SESSION}")
+        dialled()
+        for number, expected in ((1, True), (2, False)):
+            before = fw.succeed("cat /sys/class/net/ppp0/ifindex").strip()
+            took = float(fw.succeed(
+                "start=$(date +%s.%N); "
+                f"printf '%s\\n' 'set interface eth1 description run{number}' commit exit | sentinel configure >&2; "
+                "echo \"$(date +%s.%N) - $start\" | ${pkgs.bc}/bin/bc"
+            ))
+            print("seconds for the commit:", took)
+            fw.sleep(8)
+            dialled()
+            again = fw.succeed("cat /sys/class/net/ppp0/ifindex").strip() != before
+            if again != expected:
+                problems.append(f"commit {number}: dialled again: {again}")
+        # The session without the script is the one under test above.
+        for node in (fw, lan):
+            node.succeed("truncate -s 0 /run/received")
+
+    with subtest("without the data plane the session does not come up"):
+        fw.succeed("systemctl stop velstra.service")
+        fw.succeed("systemd-run -E PATH=$PATH --unit=links bash -c 'exec ip -o monitor link >/run/links'")
+        hang_up()
+        fw.sleep(65)
+        check("no data plane")
+        fw.succeed("grep -q 'ppp0: <' /run/links")
+        if fw.succeed("grep 'ppp0: <[^>]*[<,]UP[,>]' /run/links || true"):
+            problems.append("no data plane: ppp0 was raised")
+        def times(text):
+            lines = fw.succeed(f"journalctl -b -u {SESSION} -o short-unix --no-pager | grep '{text}' || true")
+            return [float(line.split()[0]) for line in lines.splitlines()]
+        gave_up, calls = times("The line stays down until"), times("Using interface")
+        if len(gave_up) < 2:
+            problems.append(f"no data plane: {len(gave_up)} log lines say why")
+        for end in gave_up:
+            pause = min((call - end for call in calls if call > end), default=60)
+            print("seconds to the next call:", pause)
+            if pause < 5:
+                problems.append(f"no data plane: called again after {pause:.1f} s")
+        print(fw.succeed(f"journalctl -b -u {SESSION} --no-pager -n 40; cat /run/links"))
+        fw.succeed("systemctl start velstra.service")
+        print("seconds to an address after its start:", dialled())
+        answers()
+        fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=60)
+        check("data plane back")
+
+    with subtest("a session without a zone does not wait for the data plane"):
+        fw.succeed(
+            "printf '%s\\n' 'delete firewall rule counted' 'delete interface ppp0 zone' commit exit | sentinel configure >&2"
+        )
+        fw.succeed("systemctl stop velstra.service")
+        print("seconds to an address without a zone:", dialled(before=hang_up(), timeout=30))
+
+    assert not problems, "\n".join(problems)
+  '';
+}

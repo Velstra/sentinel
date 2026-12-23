@@ -238,6 +238,56 @@ fn pinned_hooks_enforce(
     xdp
 }
 
+/// How long a PPP session waits for its hooks. The peer gives up on address
+/// negotiation after about 30 s (RFC 1661: ten requests, 3 s apart).
+const HOOK_WAIT: Duration = Duration::from_secs(20);
+
+/// `sentinel await-hooks`, run by pppd before a session may raise its link: ask
+/// the data plane to hook `link` now, and return once it is filtered.
+///
+/// An error means it is not, and the caller has to end the session. The agent
+/// is asked on a thread, so one that accepts the question and never answers
+/// cannot stretch the wait.
+pub fn await_hooks(link: &str) -> Result<()> {
+    let deadline = Instant::now() + HOOK_WAIT;
+    let (answer, answers) = std::sync::mpsc::channel();
+    let name = link.to_owned();
+    std::thread::spawn(move || {
+        loop {
+            let state = match crate::velstra::query("reconcile-links") {
+                Err(error) => Err(format!("{error:#}")),
+                Ok(reply) if reply.starts_with("error:") => Err(reply.trim().to_owned()),
+                Ok(_)
+                    if pinned_hooks_enforce(
+                        &name,
+                        PINNED_LINKS,
+                        link_index,
+                        pinned_link_ifindex,
+                    ) =>
+                {
+                    Ok(())
+                }
+                Ok(_) => Err("the data plane has not hooked it".to_owned()),
+            };
+            if answer.send(state).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let mut last = "the data plane does not answer".to_owned();
+    while let Ok(state) = answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match state {
+            Ok(()) => return Ok(()),
+            Err(why) => last = why,
+        }
+    }
+    anyhow::bail!(
+        "the firewall is not active on this link after {} s ({last})",
+        HOOK_WAIT.as_secs()
+    )
+}
+
 fn link_index(name: &str) -> Option<u32> {
     std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))
         .ok()?

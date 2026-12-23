@@ -924,6 +924,22 @@
               RestartSec = "5s";
             };
           };
+          # Run by pppd before a session of a zoned link raises it. pppd ignores
+          # the result, so whatever keeps the wait from succeeding ends the
+          # session here. TERM and not HUP: after a HUP pppd dials again at once,
+          # after a TERM it exits and the unit dials after its `RestartSec`, so a
+          # provider does not see one login after the other. OBJECT_PID files the
+          # message under the unit of pppd for `journalctl -u`.
+          environment.etc."sentinel/pppoe-pre-up".source = pkgs.writeShellScript "pppoe-pre-up" ''
+            why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
+            kill -TERM "$PPPD_PID"
+            ${pkgs.util-linux}/bin/logger --journald <<EOF
+            MESSAGE=$1: ''${why#Error: }. The line stays down until the firewall is active on it; next try in 5 s. Check: systemctl status velstra
+            PRIORITY=3
+            SYSLOG_IDENTIFIER=pppd
+            OBJECT_PID=$PPPD_PID
+            EOF
+          '';
           # PPPoE server (roadmap C17): the BNG role — this box terminating
           # subscriber sessions rather than dialling one. `pppoe-server` listens
           # on the subscriber-facing link and hands each session it accepts to
@@ -2148,6 +2164,9 @@
         multiwan-boot = import ./nix/multiwan-boot-test.nix { inherit pkgs self; };
         # A static default route beside multi-WAN is its fallback, not its rival.
         multiwan-static = import ./nix/multiwan-static-test.nix { inherit pkgs self; };
+        # A PPPoE session comes up only once the data plane has hooked it.
+        #   nix build .#checks.x86_64-linux.pppoe-reconnect -L
+        pppoe-reconnect = import ./nix/pppoe-reconnect-test.nix { inherit pkgs self; };
         # A bond that does not configure carrier checks still loses a dead member.
         bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
         ssh-persistence = import ./nix/ssh-persistence-test.nix { inherit pkgs self; };

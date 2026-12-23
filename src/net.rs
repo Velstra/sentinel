@@ -979,8 +979,9 @@ fn ppp_secrets_safe(ifaces: &[Interface], bng: &PppoeServer) -> Result<()> {
 /// firewall can see it, in either address family, however long the agent takes
 /// to notice. The agent is told which links these are (`activate` in its
 /// configuration) and raises each once hooked. Links networkd does not raise
-/// are not held, because it cannot hold them: pppd raises its own session,
-/// ModemManager the modem's link, hostapd the radio.
+/// are not held, because it cannot hold them: pppd raises its own session (and
+/// waits for the hooks itself, [`crate::held_links::await_hooks`]), ModemManager
+/// the modem's link, hostapd the radio.
 ///
 /// The cost is deliberate: with the agent not running, a held link stays down.
 /// An unzoned interface is never filtered and never held, which is what keeps
@@ -3122,6 +3123,10 @@ fn is_active_pppoe(iface: &Interface) -> bool {
     iface.is_pppoe() && !iface.disabled
 }
 
+/// The script that holds a zoned session until its link is filtered, or ends it
+/// (`sentinel await-hooks`; installed by the image).
+const PPPOE_PRE_UP: &str = "/etc/sentinel/pppoe-pre-up";
+
 fn pppoe_peer_body(iface: &Interface) -> String {
     let p = iface
         .pppoe
@@ -3149,6 +3154,12 @@ fn pppoe_peer_body(iface: &Interface) -> String {
     body.push_str(
         "noipdefault\ndefaultroute\npersist\nusepeerdns\nnoauth\nlcp-echo-interval 20\nlcp-echo-failure 3\n",
     );
+    // Every session is a new device, which the data plane has yet to hook.
+    // `net-pre-up` is the one script pppd waits for before it negotiates any
+    // address: IPv6CP raises the link while an `ip-pre-up` still runs.
+    if iface.zone.is_some() {
+        body.push_str(&format!("net-pre-up-script {PPPOE_PRE_UP}\n"));
+    }
     body
 }
 
@@ -7155,6 +7166,16 @@ end = "17:00"
             !body.contains("s3cret"),
             "peer options must not carry the password:\n{body}"
         );
+    }
+
+    #[test]
+    fn only_a_zoned_pppoe_session_waits_for_the_data_plane() {
+        let mut iface = pppoe_iface("eth0", "user@isp.de", "s3cret");
+        iface.zone = Some("wan".into());
+        let waits = format!("\nnet-pre-up-script {PPPOE_PRE_UP}\n");
+        assert!(pppoe_peer_body(&iface).contains(&waits));
+        iface.zone = None;
+        assert!(!pppoe_peer_body(&iface).contains("pre-up"));
     }
 
     #[test]
