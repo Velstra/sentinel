@@ -19,6 +19,7 @@ mod api_listener;
 mod api_session;
 mod api_throttle;
 mod archive;
+mod bfd;
 mod boot_entry;
 mod boot_fallback;
 mod build_info;

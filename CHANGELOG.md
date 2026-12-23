@@ -55,6 +55,17 @@
   (`velstra.service`) does not run. Setting or removing the zone of a PPPoE
   interface dials the line again once.
 
+### Changed
+
+- **`commit` says which firewall rule BFD needs.** The neighbour sends its BFD
+  packets from a port of its own to UDP 3784, so in a zone that drops by default
+  BFD needs a rule, as every other service does. Without one the session stays
+  Down while the routing protocol runs, and a failure is noticed only by that
+  protocol's timers. `commit`, `config check` and the console now name the zone
+  and the neighbours and print the lines to set. The same goes for TCP 179 of a
+  BGP neighbour with `passive true`. Nothing is opened by itself, and nothing
+  changes for a session that is up.
+
 ## [1.0.8]
 
 See the [1.0.8 release notes](docs/src/release-notes-1.0.8.md) for what to do before upgrading.
