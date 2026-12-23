@@ -690,6 +690,10 @@ pub(crate) fn replaced_static_warnings(appliance: &Appliance) -> Vec<String> {
         let [_, .., last] = routes.as_slice() else {
             continue;
         };
+        // [`multiwan_default_warning`] says what happens to this one.
+        if routes.iter().any(|r| collides_with_multiwan(appliance, r)) {
+            continue;
+        }
         let in_vrf = vrf.as_ref().map(|v| format!(" in vrf {v}"));
         let target = match (&last.via, &last.dev) {
             (Some(via), _) => format!("via {via}"),
@@ -1723,6 +1727,29 @@ via = "192.168.1.254"
         let found = warnings(&[first, &blue, &blue]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("in vrf blue"), "{found:?}");
+    }
+
+    #[test]
+    fn multiwan_alone_warns_about_the_default_it_replaces() {
+        let replaced = |uplinks: &str, metric: &str| {
+            let route =
+                |via| format!("[[protocols.static]]\nprefix = \"0.0.0.0/0\"\nvia = \"{via}\"\n");
+            let appliance = Appliance::from_toml(&format!(
+                "[system]\nhostname = \"r1\"\n\
+                 [[interface]]\nname = \"eth0\"\naddress = \"192.0.2.2/24\"\n\
+                 {uplinks}{}{metric}{}{metric}",
+                route("192.0.2.1"),
+                route("192.0.2.254"),
+            ))
+            .unwrap();
+            let multiwan = multiwan_default_warning(&appliance).is_some();
+            (multiwan, replaced_static_warnings(&appliance).len())
+        };
+        let uplink = "[[multiwan.uplink]]\ninterface = \"eth0\"\n";
+        assert_eq!(replaced(uplink, ""), (true, 0));
+        // Multi-WAN says nothing about these.
+        assert_eq!(replaced(uplink, "metric = 50\n"), (false, 1));
+        assert_eq!(replaced("", ""), (false, 1));
     }
 
     #[test]
