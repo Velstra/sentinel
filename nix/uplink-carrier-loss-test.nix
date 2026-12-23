@@ -108,9 +108,12 @@ pkgs.testers.runNixOSTest {
     # Longest pause between two of wren's own passes over the kernel routes.
     PASS = 15
 
-    def configure(*lines):
+    def try_configure(*lines):
         script = "\n".join([*lines, "commit", "save", "exit"]) + "\n"
-        status, output = fw.execute("printf %s " + shlex.quote(script) + " | sentinel configure 2>&1")
+        return fw.execute("printf %s " + shlex.quote(script) + " | sentinel configure 2>&1")
+
+    def configure(*lines):
+        status, output = try_configure(*lines)
         assert status == 0 and "commit ok" in output, output
 
     def reaches(*targets, timeout=30):
@@ -137,6 +140,9 @@ pkgs.testers.runNixOSTest {
         fw.sleep(6)
         assert before == main_pid() != "0", fw.succeed("journalctl -b -u wren.service -n 30 --no-pager")
 
+    # Commits so far that restarted wren; each one has to change something.
+    restarts: list[str] = []
+
     def cable_out_checks(healthy, route, target):
         """What an operator does with one uplink dead; `healthy` go over the other."""
         with subtest("the other uplink forwards and takes a new route"):
@@ -145,6 +151,13 @@ pkgs.testers.runNixOSTest {
             configure(f"set protocols static {route} via 198.51.100.1")
             reaches(target, *healthy)
             assert before == main_pid(), "a static route is a reload, not a restart"
+        with subtest("a commit that restarts wren"):
+            before = main_pid()
+            configure(f"set policy route-map unused rule {len(restarts) + 1} action accept")
+            restarts.append(route)
+            wren_stays_up()
+            assert before != main_pid(), "this commit was meant to restart wren"
+            reaches(target, *healthy)
         with subtest("wren restarts"):
             fw.succeed("systemctl restart wren.service")
             wren_stays_up()
@@ -170,6 +183,16 @@ pkgs.testers.runNixOSTest {
     with subtest("static IPv4 routes"):
         cable(False)
         cable_out_checks(["203.0.114.1"], "203.0.115.0/24", "203.0.115.1")
+        with subtest("a new route over the dead uplink"):
+            # wren waits 30 s for the kernel to take a new route. The commit is
+            # refused after that and must leave the box as it was.
+            status, output = try_configure("set protocols static 203.0.118.0/24 via 192.0.2.1")
+            assert status != 0 and "ROLLED BACK" in output, output
+            wren_stays_up()
+            reaches("203.0.114.1", "203.0.115.1")
+            fw.fail("grep -F 203.0.118.0/24 /run/sentinel/wren.toml")
+            # Still there and waiting for the cable.
+            fw.succeed("grep -F 203.0.113.0/24 /run/sentinel/wren.toml")
         with subtest("cold boot without the cable"):
             cold_boot(False)
             wren_stays_up()
