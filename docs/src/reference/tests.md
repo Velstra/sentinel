@@ -217,6 +217,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `vrrp` | two boxes share a virtual IP; the higher priority owns it and hands it over on loss |
 | `staticv6` | static routes are dual-stack — a v6 prefix reaches the kernel IPv6 FIB |
 | `multiwan` | health-checked uplink failover plus policy routing across two upstreams |
+| `multiwan-boot` | the default route after a cold boot with one DHCP and one static uplink: every cable in, either one out, none until later; and after it was removed by hand |
 | `routingimport` | Checks route import policy against received prefixes. |
 | `ospfinterop` | Establishes an OSPF adjacency with the test peer and checks exchanged routes. |
 

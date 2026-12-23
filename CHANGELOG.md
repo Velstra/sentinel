@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.9]
+
+### Fixed
+
+- **Multi-WAN sets the default route after a boot.** The daemon starts
+  before the uplinks have an address. It tried to set the default route once
+  at that moment, discarded the error and did not try again until an uplink
+  changed its state, so a box with healthy uplinks came up without a default
+  route. The route is now set as soon as one uplink has a carrier, an address
+  and a gateway, compared with the uplinks at least every five seconds and put
+  back when it is missing. That also covers a boot with one cable out, a boot
+  with no cable at all, and both cables out with one coming back: with no
+  uplink up, one that has a link is used at once instead of after its `check
+  rise`. An uplink that loses its carrier is left at once instead of after
+  `check fail` checks, with or without health-check targets. The daemon logs
+  every change and every route or rule the kernel refuses, and `show multiwan`
+  lists every uplink, not only those probed in the last round.
+
 ## [1.0.8]
 
 See the [1.0.8 release notes](docs/src/release-notes-1.0.8.md) for what to do before upgrading.

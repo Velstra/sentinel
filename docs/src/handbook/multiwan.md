@@ -24,6 +24,12 @@ flowchart LR
   chk -->|failing| p20[Use eth1<br/>priority 20]
 ```
 
+The default route follows the uplinks. It is set as soon as one uplink has a carrier, an address and a gateway, also when that happens long after boot, and it is put back within five seconds if something else removes it. An uplink that loses its carrier is left at once; one whose check fails is left after `check fail` failures. Either way it is preferred again after `check rise` good checks. While no uplink passes its check, one that still has a link keeps the default route.
+
+Multi-WAN manages IPv4 only. IPv6 default routes come from router advertisements or static routes.
+
+`journalctl -u sentinel-multiwan` shows each change of an uplink and of the default route, and why an uplink cannot be used.
+
 ## Software updates
 
 Update channels are a separate lifecycle. See [review and stage an appliance update](../operations/update.md) to check trust, inspect a specific offer and verify the new boot slot.
