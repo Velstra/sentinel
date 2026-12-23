@@ -203,6 +203,21 @@ pkgs.testers.runNixOSTest {
             reaches("203.0.113.1", "203.0.114.1", timeout=PASS + 15)
             fw.succeed("ip route show 203.0.118.0/24 | grep -F 192.0.2.1")
 
+    with subtest("a refused route is rolled back without a restart"):
+        # Runs after the daemon has taken the route, and makes the reload fail.
+        fw.succeed(
+            "mkdir -p /run/systemd/system/wren.service.d",
+            "printf '[Service]\\nExecReload=/bin/sh -c \"! grep -qF 203.0.119.0/24 /run/sentinel/wren.toml\"\\n' > /run/systemd/system/wren.service.d/refuse.conf",
+            "systemctl daemon-reload",
+        )
+        before = main_pid()
+        status, output = try_configure("set protocols static 203.0.119.0/24 via 192.0.2.1")
+        assert status != 0 and "ROLLED BACK" in output, output
+        assert before == main_pid()
+        fw.fail("grep -F 203.0.119.0/24 /run/sentinel/wren.toml")
+        reaches("203.0.113.1", "203.0.114.1")
+        fw.succeed("rm /run/systemd/system/wren.service.d/refuse.conf", "systemctl daemon-reload")
+
     with subtest("static IPv6 routes"):
         configure(
             "set protocols static 2001:db8:113::/48 via 2001:db8:1::1",

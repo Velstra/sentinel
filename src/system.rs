@@ -1727,6 +1727,14 @@ pub fn ignore_sigpipe() {
     }
 }
 
+/// Whether systemd reports the unit as active. Needs no privilege.
+pub(crate) fn service_active(unit: &str) -> bool {
+    Command::new(bin("systemctl"))
+        .args(["is-active", "--quiet", unit])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub fn service_restart(unit: &str) -> Result<()> {
     run_priv("systemctl", &["restart", unit])
 }

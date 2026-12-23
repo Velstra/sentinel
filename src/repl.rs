@@ -989,6 +989,9 @@ trait ServiceControl: Clone + 'static {
     fn wait_ready(&self, unit: &str) -> Result<()> {
         self.ready(unit)
     }
+    fn is_running(&self, unit: &str) -> bool {
+        self.ready(unit).is_ok()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1092,6 +1095,10 @@ impl ServiceControl for SystemServiceControl {
             |line| crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line),
         )
     }
+
+    fn is_running(&self, unit: &str) -> bool {
+        system::service_active(unit)
+    }
 }
 
 /// How long a commit waits for a restarted or reloaded service to be ready.
@@ -1141,9 +1148,13 @@ fn restore_compiled_service(
     restart: impl FnOnce(&str) -> Result<()>,
 ) -> Result<()> {
     match ReadinessService::from_unit(unit)? {
-        // A static-only Wren reload sends SIGHUP asynchronously. A generic
-        // routing query can be answered before that pending config is applied,
-        // so recovery must restart from the restored file instead.
+        // The unit's reload ends once the daemon runs the restored file, so only a
+        // reload that fails needs the restart, which drops every session.
+        ReadinessService::Routing
+            if system::static_routes_only_changed(Some(installed), previous) =>
+        {
+            reload(unit, Some(installed), previous).or_else(|_| restart(unit))
+        }
         ReadinessService::Routing => restart(unit),
         ReadinessService::Dataplane => reload(unit, Some(installed), previous),
     }
@@ -1592,6 +1603,35 @@ fn restore_service<C: ServiceControl>(
         "recovered compiled file no longer matches the previous configuration"
     );
     Ok(())
+}
+
+/// Leave the routing daemon on its previous configuration, once the network and the
+/// firewall are back on theirs. `is_restored` says that it already was before that: then a
+/// daemon that still answers is left alone, as a restart drops every session. It follows
+/// the addresses and links that returned.
+fn recover_routing<C: ServiceControl>(
+    out: &Path,
+    unit: &str,
+    installed: &[u8],
+    previous: Option<&[u8]>,
+    control: &C,
+    is_restored: bool,
+) -> Result<()> {
+    if is_restored
+        && read_previous_file(out)?.as_deref() == previous
+        && control.wait_ready(unit).is_ok()
+    {
+        return Ok(());
+    }
+    restore_service(out, unit, installed, previous, control).map_err(|error| {
+        if control.is_running(unit) {
+            error
+        } else {
+            error.context(format!(
+                "{unit} is not running, so all routing protocols are down until it starts"
+            ))
+        }
+    })
 }
 
 /// A failed candidate always remains an error, even when recovery succeeds.
@@ -2163,10 +2203,13 @@ fn apply_live_as(
         wren_rendered.as_bytes(),
         wren_prev.as_deref(),
     ) {
-        // The immediate service-local recovery may have encountered the new
-        // network (the old gateway can be unreachable there). Retry restoring
-        // Wren AFTER last-good network reconciliation AND firewall recovery,
-        // which restores the old uplink's hooks and can bring that link up.
+        // The immediate service-local recovery ran on the new network. Make sure
+        // of Wren again AFTER last-good network reconciliation AND firewall
+        // recovery, which restores the old uplink's hooks and can bring that
+        // link up.
+        let is_restored = error
+            .downcast_ref::<ServiceApplyFailure>()
+            .is_some_and(|failure| matches!(failure.recovery, ServiceRecovery::Restored));
         let out = act.wren_out.clone();
         let unit = act.wren_unit.clone();
         let installed = wren_rendered.into_bytes();
@@ -2175,12 +2218,13 @@ fn apply_live_as(
             (
                 "routing",
                 Box::new(move || {
-                    restore_service(
+                    recover_routing(
                         &out,
                         &unit,
                         &installed,
                         wren_prev.as_deref(),
                         &SystemServiceControl,
+                        is_restored,
                     )
                 }),
             ),
@@ -7542,12 +7586,12 @@ mod tests {
     }
 
     #[test]
-    fn service_recovery_wren_restarts_instead_of_accepting_an_async_static_reload() {
+    fn service_recovery_restarts_wren_for_more_than_static_routes() {
         restore_compiled_service(
             "wren.service",
-            b"candidate-static",
-            b"previous-static",
-            |_, _, _| panic!("Wren recovery must not use asynchronous SIGHUP"),
+            b"router-id = \"192.0.2.1\"",
+            b"router-id = \"192.0.2.2\"",
+            |_, _, _| panic!("a reload does not take every setting"),
             |unit| {
                 assert_eq!(unit, "wren.service");
                 Ok(())
@@ -7576,6 +7620,74 @@ mod tests {
             |_| panic!("dataplane retains its acknowledged reload protocol"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn service_recovery_reloads_wren_when_only_static_routes_differ() {
+        let new = b"[[static]]\nprefix = \"10.1.0.0/16\"\nvia = \"192.0.2.1\"\n";
+        let restarts = std::cell::Cell::new(0);
+        for (reload_works, expected) in [(true, 0), (false, 1)] {
+            restarts.set(0);
+            restore_compiled_service(
+                "wren.service",
+                new,
+                b"",
+                |unit, installed, previous| {
+                    assert_eq!(unit, "wren.service");
+                    assert_eq!(installed, Some(new.as_slice()));
+                    assert_eq!(previous, b"");
+                    anyhow::ensure!(reload_works, "no answer");
+                    Ok(())
+                },
+                |_| {
+                    restarts.set(restarts.get() + 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(restarts.get(), expected);
+        }
+    }
+
+    #[test]
+    fn service_recovery_leaves_a_restored_wren_alone() {
+        let dir = ServiceTestDir::new();
+        let path = dir.config();
+        let recover = |is_restored, is_ready: bool| {
+            std::fs::write(&path, b"old").unwrap();
+            let restores = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = restores.clone();
+            let control = TestServiceControl::new(
+                move |_, _, _| {
+                    counted.set(counted.get() + 1);
+                    Ok(())
+                },
+                move |_| {
+                    anyhow::ensure!(is_ready, "no answer");
+                    Ok(())
+                },
+            );
+            let result = recover_routing(
+                &path,
+                "wren.service",
+                b"new",
+                Some(b"old"),
+                &control,
+                is_restored,
+            );
+            (restores.get(), result)
+        };
+        assert!(matches!(recover(true, true), (0, Ok(()))));
+        assert!(matches!(recover(false, true), (1, Ok(()))));
+        let (restores, result) = recover(true, false);
+        assert_eq!(restores, 1);
+        // This is what a rollback report shows of it.
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .starts_with("wren.service is not running")
+        );
     }
 
     #[test]
