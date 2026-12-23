@@ -115,9 +115,9 @@
   BFD needs a rule, as every other service does. Without one the session stays
   Down while the routing protocol runs, and a failure is noticed only by that
   protocol's timers. `commit`, `config check` and the console now name the zone
-  and the neighbours and print the lines to set. The same goes for TCP 179 of a
-  BGP neighbour with `passive true`. Nothing is opened by itself, and nothing
-  changes for a session that is up.
+  and the neighbours and print the lines to set, with the neighbours as the only
+  source. The same goes for TCP 179 of a BGP neighbour with `passive true`.
+  Nothing is opened by itself, and nothing changes for a session that is up.
 
 ### Fixed
 

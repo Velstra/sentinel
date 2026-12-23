@@ -82,86 +82,32 @@ fn a_zone_that_drops_by_default_is_named_with_the_lines_to_set() {
     );
 }
 
-/// The lines have to work as printed: entered as they are, the warning is gone.
-#[test]
-fn the_lines_in_the_warning_do_what_it_says() {
-    let more = [
-        neighbor("10.10.0.3", "passive = true"),
-        neighbor("2001:db8::2", ""),
-        rule("proto = \"tcp\"\nport = 22"),
-        "[protocols.babel]\ninterfaces = [\"eth2\"]\nbfd = true\n[zone.lan]\ndefault_action = \"drop\""
-            .into(),
-    ];
-    let text = edge("drop", &more.join("\n"));
-    let warned = said(&text);
-    assert_eq!(warned.len(), 3, "{warned:#?}");
-    let all = warned.join("\n");
-    assert!(all.contains("bfd-wan-2 source 10.10.0.0/24"), "{all}");
-    assert!(all.contains("bfd-wan-3 source 2001:db8::2/128"), "{all}");
-    assert!(all.contains("bgp-wan source 10.10.0.3/32"), "{all}");
-    assert!(!all.contains("rule bfd-wan "), "that rule exists: {all}");
-    assert!(!all.contains("bfd-lan source"), "{all}");
-
+/// `text` after entering the lines of its warnings, exactly as printed.
+fn with_the_lines(text: &str) -> Appliance {
     let mut session = crate::session::Session::empty();
-    session.replace_candidate(Appliance::from_toml(&text).unwrap());
+    session.replace_candidate(Appliance::from_toml(text).unwrap());
+    let all = said(text).join("\n");
     for line in all.lines().filter_map(|l| l.strip_prefix("  set ")) {
         let words: Vec<&str> = line.split(' ').collect();
         session.set(&words).expect(line);
     }
-    let after = session.preview().expect("valid");
-    assert_eq!(warnings(&after), [""; 0]);
+    session.preview().expect("valid")
 }
 
-#[test]
-fn a_zone_that_lets_bfd_in_draws_no_warning() {
-    assert_eq!(said(&edge("accept", "")), [""; 0]);
-    // The zone without a default of its own: the global one, or a broad rule.
-    let inherits =
-        |more: &str| edge("drop", more).replace("[zone.wan]\ndefault_action = \"drop\"\n", "");
-    assert_eq!(said(&inherits("")).len(), 1, "drops from the factory");
-    let accepts = "[firewall]\ndefault_action = \"accept\"";
-    for more in [accepts.to_string(), rule("")] {
-        assert_eq!(said(&inherits(&more)), [""; 0], "{more}");
-    }
-    for fields in [
-        "proto = \"udp\"\nport = 3784",
-        "proto = \"tcp_udp\"\nport = 3784",
-        "proto = \"udp\"\nport = \"3780-3790\"",
-        "proto = \"udp\"\nport = 3784\nsource = \"10.10.0.2/32\"",
-        "proto = \"udp\"\nport = 3784\nsource = \"10.0.0.0/8\"",
-        "proto = \"udp\"\nport = 3784\nto = \"firewall\"",
-        "proto = \"udp\"\nport-group = \"ports\"\nsource-group = \"peers\"",
-        "proto = \"udp\"\nport = 3784\ninterface-group = \"links\"",
-        "proto = \"udp\"\nport = 3784\n[rule.schedule]\ndays = [\"mon\"]\nstart = \"08:00\"\nend = \"08:01\"",
-        "source-mac-group = \"routers\"",
-    ] {
-        let groups = "[zone.firewall]\nlocal = true\n[firewall.group.address]\npeers = [\"10.10.0.2/32\"]\n\
-                      [firewall.group.port]\nports = [\"3784\"]\n\
-                      [firewall.group.interface]\nlinks = [\"eth1\"]\n\
-                      [firewall.group.mac]\nrouters = [\"02:00:00:00:00:02\"]\n";
-        let text = edge("drop", &format!("{}{groups}", rule(fields)));
-        assert_eq!(said(&text), [""; 0], "{fields}");
-    }
+/// Who may reach `proto`/`port` from the zone "wan", by the rules in the data plane.
+fn admitted(a: &Appliance, proto: &str, port: u16) -> Vec<String> {
+    let cfg = crate::compile::compile(a);
+    let wan = cfg.policies.iter().find(|p| p.name == "wan").unwrap();
+    let rules = wan.port_rules.iter();
+    let ours = rules.filter(|r| r.proto == proto && r.port == port && r.action == "pass");
+    let mut out: Vec<String> = ours
+        .map(|r| r.src.clone().unwrap_or("anybody".into()))
+        .collect();
+    out.sort();
+    out
 }
 
-#[test]
-fn a_rule_for_something_else_does_not_count() {
-    for fields in [
-        "proto = \"tcp\"\nport = 3784",
-        "proto = \"udp\"\nport = 4784",
-        "proto = \"udp\"\nport = 3784\nsource = \"10.10.0.77/32\"",
-        "proto = \"udp\"\nport = 3784\nfamily = \"ipv6\"",
-        "proto = \"udp\"\nport = 3784\ndirection = \"out\"",
-        "proto = \"udp\"\nport = 3784\ndisabled = true",
-    ] {
-        let said = said(&edge("drop", &rule(fields)));
-        assert_eq!(said.len(), 1, "{fields}: {said:?}");
-    }
-}
-
-#[test]
-fn every_protocol_that_runs_bfd_is_asked_for() {
-    let igps = r#"
+const EVERY_IGP: &str = r#"
 [protocols.ospf]
 interfaces = ["eth1", "eth2"]
 passive-interfaces = ["eth2"]
@@ -181,12 +127,146 @@ system-id = "0000.0000.0001"
 area = "49.0001"
 bfd = true
 "#;
-    let all = said(&edge("drop", igps)).join("\n");
+
+/// Entered as they are, the lines end the warning, and they admit the neighbours
+/// and nobody else.
+#[test]
+fn the_lines_in_the_warning_admit_the_neighbours_only() {
+    let one = with_the_lines(&edge("drop", ""));
+    assert_eq!(admitted(&one, "udp", 3784), ["10.10.0.2/32"]);
+
+    let taken = rule("proto = \"tcp\"\nport = 22");
+    let several = edge(
+        "drop",
+        &[
+            neighbor("10.10.0.3", "passive = true"),
+            neighbor("2001:db8::2", ""),
+            taken,
+        ]
+        .concat(),
+    );
+    let after = with_the_lines(&several);
+    assert_eq!(warnings(&after), [""; 0]);
+    assert_eq!(
+        admitted(&after, "udp", 3784),
+        ["10.10.0.2/32", "10.10.0.3/32", "2001:db8::2/128"]
+    );
+    assert_eq!(admitted(&after, "tcp", 179), ["10.10.0.3/32"]);
+    assert_eq!(admitted(&after, "tcp", 22), ["anybody"], "the rule there");
+}
+
+/// An IGP finds its neighbours by itself: their source is the subnet of the link,
+/// or the link-local addresses. A BGP neighbour beside it keeps its own.
+#[test]
+fn an_igp_gets_no_more_than_its_link() {
+    let with = |igp: &str| {
+        let after = with_the_lines(&edge("drop", igp));
+        assert_eq!(warnings(&after), [""; 0], "{igp}");
+        admitted(&after, "udp", 3784)
+    };
+    let (own, link, local) = ("10.10.0.2/32", "10.10.0.0/24", "fe80::/10");
+    assert_eq!(with(EVERY_IGP), [link, own, local]);
+    let on_eth1 = "interfaces = [\"eth1\"]\nbfd = true";
+    for (igp, source) in [
+        ("ospf", link),
+        ("rip", link),
+        ("ospf3", local),
+        ("babel", local),
+    ] {
+        let mut want = [own, source];
+        want.sort();
+        assert_eq!(
+            with(&format!("[protocols.{igp}]\n{on_eth1}")),
+            want,
+            "{igp}"
+        );
+    }
+    let isis =
+        format!("[protocols.isis]\nsystem-id = \"0000.0000.0001\"\narea = \"49.0001\"\n{on_eth1}");
+    assert_eq!(with(&isis), [link, own]);
+    // Without an IPv4 address on the link IS-IS runs BFD over link-local ones.
+    let v6_only = edge("drop", &isis)
+        .replace("address = \"10.10.0.1/24\"\n", "")
+        .replace("bfd = true\n[protocols.isis]", "[protocols.isis]");
+    assert_eq!(admitted(&with_the_lines(&v6_only), "udp", 3784), [local]);
+}
+
+#[test]
+fn a_zone_that_lets_bfd_in_draws_no_warning() {
+    assert_eq!(said(&edge("accept", "")), [""; 0]);
+    // The zone without a default of its own: the global one, or a broad rule.
+    let inherits =
+        |more: &str| edge("drop", more).replace("[zone.wan]\ndefault_action = \"drop\"\n", "");
+    assert_eq!(said(&inherits("")).len(), 1, "drops from the factory");
+    let accepts = "[firewall]\ndefault_action = \"accept\"";
+    for more in [accepts.to_string(), rule("")] {
+        assert_eq!(said(&inherits(&more)), [""; 0], "{more}");
+    }
+    for fields in [
+        "proto = \"udp\"\nport = 3784",
+        "proto = \"tcp_udp\"\nport = 3784",
+        "proto = \"udp\"\nport = \"3780-3790\"",
+        "proto = \"udp\"\nport = 3784\nsource = \"10.10.0.2/32\"",
+        "proto = \"udp\"\nport = 3784\nsource = \"10.0.0.0/8\"",
+        "proto = \"udp\"\nport = 3784\nsource = \"10.10.0.2\"",
+        "proto = \"udp\"\nport = 3784\nto = \"firewall\"",
+        "proto = \"udp\"\nport-group = \"ports\"\nsource-group = \"peers\"",
+        "proto = \"udp\"\nport = 3784\ninterface-group = \"links\"",
+        "proto = \"udp\"\nport = 3784\n[rule.schedule]\ndays = [\"mon\"]\nstart = \"08:00\"\nend = \"08:01\"",
+        "source-mac-group = \"routers\"",
+    ] {
+        let groups = "[zone.firewall]\nlocal = true\n[firewall.group.address]\npeers = [\"10.10.0.2/32\"]\n\
+                      [firewall.group.port]\nports = [\"3784\"]\n\
+                      [firewall.group.interface]\nlinks = [\"eth1\"]\n\
+                      [firewall.group.mac]\nrouters = [\"02:00:00:00:00:02\"]\n";
+        let text = edge("drop", &format!("{}{groups}", rule(fields)));
+        assert_eq!(said(&text), [""; 0], "{fields}");
+    }
+}
+
+/// A scheduled drop beside an accept closes the way in for a while, not for good.
+#[test]
+fn a_scheduled_drop_draws_no_warning() {
+    let night = "[rule.schedule]\ndays = [\"mon\"]\nstart = \"01:00\"\nend = \"02:00\"";
+    for port in ["3784", "\"3780-3790\""] {
+        let drop = format!(
+            "[[rule]]\nname = \"night\"\nfrom = \"wan\"\naction = \"drop\"\nproto = \"udp\"\n\
+             port = {port}\n{night}\n"
+        );
+        let accept = rule("proto = \"udp\"\nport = 3784");
+        assert_eq!(
+            said(&edge("drop", &format!("{accept}{drop}"))),
+            [""; 0],
+            "{port}"
+        );
+        assert_eq!(said(&edge("drop", &drop)).len(), 1, "nothing accepts");
+    }
+}
+
+#[test]
+fn a_rule_for_something_else_does_not_count() {
+    for fields in [
+        "proto = \"tcp\"\nport = 3784",
+        "proto = \"udp\"\nport = 4784",
+        "proto = \"udp\"\nport = 3784\nsource = \"10.10.0.77/32\"",
+        "proto = \"udp\"\nport = 3784\nfamily = \"ipv6\"",
+        "proto = \"udp\"\nport = 3784\ndirection = \"out\"",
+        "proto = \"udp\"\nport = 3784\nsource = \"fe80::/10\"",
+        "proto = \"udp\"\nport = 3784\ndisabled = true",
+    ] {
+        let said = said(&edge("drop", &rule(fields)));
+        assert_eq!(said.len(), 1, "{fields}: {said:?}");
+    }
+}
+
+#[test]
+fn every_protocol_that_runs_bfd_is_asked_for() {
+    let all = said(&edge("drop", EVERY_IGP)).join("\n");
     for who in ["ospf", "ospf3", "rip", "babel", "isis"] {
         assert!(all.contains(&format!("{who} on eth1")), "{who}: {all}");
     }
     assert!(!all.contains("eth2"), "no neighbour there: {all}");
-    let off = edge("drop", igps).replace("bfd = true", "bfd = false");
+    let off = edge("drop", EVERY_IGP).replace("bfd = true", "bfd = false");
     assert_eq!(said(&off), [""; 0]);
 }
 
