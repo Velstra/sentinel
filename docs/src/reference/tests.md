@@ -218,6 +218,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `staticv6` | static routes are dual-stack — a v6 prefix reaches the kernel IPv6 FIB |
 | `multiwan` | health-checked uplink failover plus policy routing across two upstreams |
 | `multiwan-boot` | the default route after a cold boot with one DHCP and one static uplink: every cable in, either one out, none until later; and after it was removed by hand |
+| `multiwan-static` | a static default route beside multi-WAN: an uplink whose check fails with the cable in stays out of use for a minute, a third gateway takes over only when both uplinks are gone, and the static route is back in its place without multi-WAN |
 | `routingimport` | Checks route import policy against received prefixes. |
 | `ospfinterop` | Establishes an OSPF adjacency with the test peer and checks exchanged routes. |
 

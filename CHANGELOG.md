@@ -17,6 +17,17 @@
   `check fail` checks, with or without health-check targets. The daemon logs
   every change and every route or rule the kernel refuses, and `show multiwan`
   lists every uplink, not only those probed in the last round.
+- **Multi-WAN holds a failover beside a static default route.** On a box with
+  multi-WAN and a static `0.0.0.0/0` without a metric (the setup wizard writes
+  one for a WAN with a static address), both claimed the same place in the
+  kernel, and the static route was written back every 15 seconds. A failover
+  did not last: the default route returned to the uplink that had failed its
+  check. Multi-WAN now decides, and the static route is the fallback for the
+  time when no uplink can carry the default route; it is installed with metric
+  4000, and a commit says so. **Traffic may move to the preferred uplink with
+  this update**, where the static route points to another gateway. A metric
+  above 0 that you set stays, as do IPv6 routes and routes in a VRF, and
+  `show configuration` does not change.
 - **A bond notices a dead member without `mii-interval`.** An active-backup
   bond has no link monitoring in the kernel unless somebody asks for it, and
   the appliance did not: with the cable of the active member out, the bond

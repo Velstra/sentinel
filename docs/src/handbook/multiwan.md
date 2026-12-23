@@ -26,6 +26,8 @@ flowchart LR
 
 The default route follows the uplinks. It is set as soon as one uplink has a carrier, an address and a gateway, also when that happens long after boot, and it is put back within five seconds if something else removes it. An uplink that loses its carrier is left at once; one whose check fails is left after `check fail` failures. Either way it is preferred again after `check rise` good checks. While no uplink passes its check, one that still has a link keeps the default route.
 
+A static `0.0.0.0/0` beside multi-WAN is the fallback for the time when no uplink can carry the default route. Without a metric of its own it is installed with metric 4000, and a commit says so; a metric above 0 stays as you set it. A default route learned by OSPF or from a BGP neighbour in another AS has a metric and is a fallback too. Do not accept one that a BGP neighbour in your own AS originates itself: it has no metric, claims the same place in the routing table, and the default route changes back and forth.
+
 Multi-WAN manages IPv4 only. IPv6 default routes come from router advertisements or static routes.
 
 `journalctl -u sentinel-multiwan` shows each change of an uplink and of the default route, and why an uplink cannot be used.

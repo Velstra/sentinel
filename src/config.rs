@@ -12123,6 +12123,7 @@ impl Appliance {
         out.extend(crate::ha::witness_warnings(self));
         out.extend(crate::compile::destination_zone_warnings(self));
         out.extend(crate::compile::rule_key_warnings(self));
+        out.extend(crate::wren::multiwan_default_warning(self));
         out.extend(self.compile_contract_warnings());
         // An encrypted upstream named by hostname cannot be reached until
         // something resolves that hostname, and that something has to be
