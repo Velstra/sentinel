@@ -727,6 +727,10 @@ enum Command {
     /// by pppd through `/etc/sentinel/pppoe-pre-up`, not by hand.
     #[command(hide = true)]
     AwaitHooks { link: String },
+    /// Wait until the data plane runs, before a session of a zoned link is
+    /// dialled. Run by `sentinel-pppoe@.service`, not by hand.
+    #[command(hide = true)]
+    AwaitFirewall { link: String },
     /// Alert when zoned links stay held down because the data plane has not
     /// hooked them. Run by `sentinel-link-watch.service`, not by hand.
     #[command(hide = true)]
@@ -1125,6 +1129,10 @@ async fn main() -> Result<()> {
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
         Command::AwaitHooks { link } => held_links::await_hooks(&link),
+        Command::AwaitFirewall { link } => {
+            held_links::await_firewall(&link);
+            Ok(())
+        }
         Command::BroadcastRelay => {
             system::ignore_sigpipe();
             relay::run()

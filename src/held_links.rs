@@ -288,6 +288,45 @@ pub fn await_hooks(link: &str) -> Result<()> {
     )
 }
 
+/// `sentinel await-firewall`, run before a PPP session of a zoned link is
+/// dialled: return once the data plane answers with its configuration in force.
+///
+/// Without it no session could come up, and each try would be a login at the
+/// provider. There is no limit: the unit counts as started meanwhile, so
+/// neither a commit nor the boot waits for this.
+pub fn await_firewall(link: &str) {
+    let start = Instant::now();
+    let mut told = false;
+    loop {
+        let state = crate::velstra::query("status");
+        if firewall_ready(&state) {
+            break;
+        }
+        if !told && start.elapsed() >= HELD_ALERT_AFTER {
+            let why = match state {
+                Ok(reply) => reply.trim().replace('\n', "; "),
+                Err(error) => format!("{error:#}"),
+            };
+            // `<3>` is the priority, for journald.
+            eprintln!(
+                "<3>{link}: not dialled until the firewall runs ({why}). \
+                 Check: systemctl status velstra"
+            );
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if told {
+        eprintln!("{link}: the firewall runs, dialling");
+    }
+}
+
+fn firewall_ready(status: &Result<String>) -> bool {
+    status
+        .as_ref()
+        .is_ok_and(|reply| reply.lines().next() == Some("Ready"))
+}
+
 fn link_index(name: &str) -> Option<u32> {
     std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))
         .ok()?
@@ -425,6 +464,21 @@ mod tests {
             |_| Some(7)
         ));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_dialled_only_with_the_configuration_in_force() {
+        for (reply, ready) in [
+            ("Ready\n", true),
+            ("Ready\nLast update: refused\n", true),
+            ("Updating\n", false),
+            ("Failed (traffic blocked)\nLast update: Ready\n", false),
+            ("error: Ready\n", false),
+            ("", false),
+        ] {
+            assert_eq!(firewall_ready(&Ok(reply.to_owned())), ready, "{reply:?}");
+        }
+        assert!(!firewall_ready(&Err(anyhow::anyhow!("no socket"))));
     }
 
     fn names(list: &[&str]) -> Vec<String> {

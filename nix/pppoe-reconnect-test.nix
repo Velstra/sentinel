@@ -37,7 +37,7 @@ let
     packets = [
         packet
         for port in (9998, 9999)
-        for packet in (v4("10.1.0.1", port), v4("10.1.0.2", port), v6("2001:db8:1::1", port))
+        for packet in (v4("10.1.0.1", port), v4("10.1.0.2", port), v6("2001:db8:1::1", port), v6("2001:db8:1::2", port))
     ]
     raw = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
     while True:
@@ -112,6 +112,7 @@ pkgs.testers.runNixOSTest {
       networking.firewall.enable = false;
       networking.useDHCP = false;
       networking.interfaces.eth1.ipv4.addresses = [ { address = "10.1.0.2"; prefixLength = 24; } ];
+      networking.interfaces.eth1.ipv6.addresses = [ { address = "2001:db8:1::2"; prefixLength = 64; } ];
       networking.defaultGateway = "10.1.0.1";
       systemd.services.receiver = service receiver;
     };
@@ -146,6 +147,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     SESSION = "sentinel-pppoe@ppp0.service"
     REDIALS = 20
+    EVERYWHERE = [(node, family) for node in (fw, lan) for family in ("v4", "v6")]
     problems = []
 
     def check(what):
@@ -171,6 +173,18 @@ pkgs.testers.runNixOSTest {
         """Wait until the data plane is through with its start."""
         fw.wait_until_succeeds("sentinel agent-query status", timeout=60)
 
+    def journal(node, options, text):
+        """When the journal of this boot says `text`, in seconds."""
+        lines = node.succeed(f"journalctl -b {options} -o short-unix --no-pager | grep '{text}' || true")
+        return [float(line.split()[0]) for line in lines.splitlines()]
+
+    def logins():
+        return len(journal(concentrator, "", "Peer testuser authenticated with CHAP"))
+
+    def truncate():
+        for node in (fw, lan):
+            node.succeed("truncate -s 0 /run/received")
+
     def hang_up():
         """End the session as a lost line does; pppd dials again by itself."""
         before = fw.succeed("cat /sys/class/net/ppp0/ifindex").strip()
@@ -184,7 +198,11 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the accepted port arrives everywhere, the other one nowhere"):
         dialled()
-        for node, family in ((fw, "v4"), (fw, "v6"), (lan, "v4")):
+        # pppd goes on without a word if its script is missing.
+        fw.succeed("test -x $(sed -n 's/^net-pre-up-script //p' /run/sentinel/ppp/peers/ppp0)")
+        assert logins() > 0, "the log of the concentrator names no login"
+        assert not journal(fw, "", "ordering cycle"), "the boot has an ordering cycle"
+        for node, family in EVERYWHERE:
             node.wait_until_succeeds(f"grep -q ' 9998 {family}$' /run/received", timeout=60)
         check("first session")
 
@@ -192,7 +210,7 @@ pkgs.testers.runNixOSTest {
         times = []
         for number in range(REDIALS):
             times.append(dialled(before=hang_up()))
-            for node, family in ((fw, "v4"), (fw, "v6"), (lan, "v4")):
+            for node, family in EVERYWHERE:
                 node.wait_until_succeeds(f"grep -q ' 9998 {family}$' /run/received", timeout=30)
             check(f"reconnect {number + 1}")
         print("seconds to an address:", " ".join(f"{t:.1f}" for t in sorted(times)))
@@ -244,29 +262,72 @@ pkgs.testers.runNixOSTest {
             if again != expected:
                 problems.append(f"commit {number}: dialled again: {again}")
         # The session without the script is the one under test above.
-        for node in (fw, lan):
-            node.succeed("truncate -s 0 /run/received")
+        truncate()
 
-    with subtest("without the data plane the session does not come up"):
-        fw.succeed("systemctl stop velstra.service")
-        fw.succeed("systemd-run -E PATH=$PATH --unit=links bash -c 'exec ip -o monitor link >/run/links'")
-        hang_up()
+    fw.succeed("systemd-run -E PATH=$PATH --unit=links bash -c 'exec ip -o monitor link >/run/links'")
+
+    def lose_line():
+        """hang_up(), with a new log of the links."""
+        fw.succeed("truncate -s 0 /run/links")
+        return hang_up()
+
+    def never_raised(what, before):
+        """There were links after the lost one, number `before`, and none was up."""
+        lines = fw.succeed("grep -a 'ppp0: <' /run/links").splitlines()
+        later = [line for line in lines if f"{before}: ppp0:" not in line]
+        assert later, f"{what}: no later link in the log"
+        raised = [line for line in later if "UP" in line.split("<")[1].split(">")[0].split(",")]
+        if raised:
+            problems.append(f"{what}: ppp0 was raised: {raised[0]}")
+
+    with subtest("a data plane that runs but does not hook the link"):
+        fw.succeed(
+            "cp /run/sentinel/velstra.toml /run/agent.toml; "
+            "sed -i 's/\"ppp0\"/\"ppp9\"/' /run/sentinel/velstra.toml; sentinel agent-query reload | grep -q ok"
+        )
+        lost = lose_line()
         fw.sleep(65)
+        check("not hooked")
+        never_raised("not hooked", lost)
+        gave_up = journal(fw, f"-u {SESSION}", "The line stays down until")
+        calls = journal(fw, f"-u {SESSION}", "Using interface")
+        pauses = [min((call - end for call in calls if call > end), default=None) for end in gave_up]
+        print("seconds to the next call:", pauses)
+        # The last try may still be open.
+        pauses = [pause for pause in pauses if pause is not None]
+        if not pauses or min(pauses) < 5:
+            problems.append(f"not hooked: seconds to the next call: {pauses}")
+        fw.succeed("cp /run/agent.toml /run/sentinel/velstra.toml; sentinel agent-query reload | grep -q ok")
+        print("seconds to an address:", dialled())
+        fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=60)
+        check("hooked again")
+
+    with subtest("without the data plane the line is not dialled"):
+        fw.succeed("systemctl stop velstra.service")
+        # A lost line: pppd dials once more by itself.
+        already = logins()
+        waits = len(journal(fw, f"-u {SESSION}", "not dialled until the firewall runs"))
+        lost = lose_line()
+        fw.wait_until_succeeds(
+            f"[ $(journalctl -b -u {SESSION} | grep -c 'not dialled until the firewall runs') -gt {waits} ]", timeout=90
+        )
+        more = logins() - already
+        print("logins after the line was lost:", more)
+        if more > 1:
+            problems.append(f"no data plane: {more} logins after the line was lost")
+        # A start of the unit, as a commit or a boot does it: nobody waits.
+        took = float(fw.succeed(
+            f"start=$(date +%s.%N); systemctl restart {SESSION} >&2; "
+            "echo \"$(date +%s.%N) - $start\" | ${pkgs.bc}/bin/bc"
+        ))
+        print("seconds for the start:", took)
+        if took > 5:
+            problems.append(f"no data plane: the start of the unit took {took:.1f} s")
+        fw.sleep(40)
+        if logins() != already + more:
+            problems.append(f"no data plane: {logins() - already - more} logins after the start")
         check("no data plane")
-        fw.succeed("grep -q 'ppp0: <' /run/links")
-        if fw.succeed("grep 'ppp0: <[^>]*[<,]UP[,>]' /run/links || true"):
-            problems.append("no data plane: ppp0 was raised")
-        def times(text):
-            lines = fw.succeed(f"journalctl -b -u {SESSION} -o short-unix --no-pager | grep '{text}' || true")
-            return [float(line.split()[0]) for line in lines.splitlines()]
-        gave_up, calls = times("The line stays down until"), times("Using interface")
-        if len(gave_up) < 2:
-            problems.append(f"no data plane: {len(gave_up)} log lines say why")
-        for end in gave_up:
-            pause = min((call - end for call in calls if call > end), default=60)
-            print("seconds to the next call:", pause)
-            if pause < 5:
-                problems.append(f"no data plane: called again after {pause:.1f} s")
+        never_raised("no data plane", lost)
         print(fw.succeed(f"journalctl -b -u {SESSION} --no-pager -n 40; cat /run/links"))
         fw.succeed("systemctl start velstra.service")
         print("seconds to an address after its start:", dialled())
@@ -274,12 +335,33 @@ pkgs.testers.runNixOSTest {
         fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=60)
         check("data plane back")
 
+    def configure(*lines):
+        commands = " ".join(f"'{line}'" for line in (*lines, "commit", "exit"))
+        fw.succeed(f"printf '%s\\n' {commands} | sentinel configure >&2")
+
     with subtest("a session without a zone does not wait for the data plane"):
-        fw.succeed(
-            "printf '%s\\n' 'delete firewall rule counted' 'delete interface ppp0 zone' commit exit | sentinel configure >&2"
-        )
+        # What flows without a zone is no part of the next case.
+        concentrator.succeed("systemctl stop sender.service")
+        configure("delete firewall rule counted", "delete interface ppp0 zone")
         fw.succeed("systemctl stop velstra.service")
         print("seconds to an address without a zone:", dialled(before=hang_up(), timeout=30))
+        fw.succeed("systemctl start velstra.service")
+        answers()
+
+    with subtest("a zone for a line that is up"):
+        before = fw.succeed("cat /sys/class/net/ppp0/ifindex").strip()
+        truncate()
+        configure(
+            "set interface ppp0 zone wan",
+            "set firewall rule counted from wan", "set firewall rule counted proto udp",
+            "set firewall rule counted port 9998", "set firewall rule counted action accept",
+        )
+        # Not earlier: until the commit the line had no filter.
+        concentrator.succeed("systemctl start sender.service")
+        dialled(before=before)
+        fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=60)
+        fw.sleep(5)
+        check("zone added")
 
     assert not problems, "\n".join(problems)
   '';

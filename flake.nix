@@ -919,7 +919,18 @@
             ];
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.ppp}/bin/pppd file /run/sentinel/ppp/peers/%i nodetach";
+              # A session of a zoned link is dialled once the data plane runs,
+              # not to be ended again by the script below. The wait belongs to
+              # the main process: as an ExecStartPre it would hold up whoever
+              # starts the unit, a commit or the boot.
+              ExecStart = "${pkgs.writeShellScript "pppoe-session" ''
+                peer=/run/sentinel/ppp/peers/$1
+                if grep -q '^net-pre-up-script ' "$peer"; then
+                  ${sentinel}/bin/sentinel await-firewall "$1" || exit
+                fi
+                exec ${pkgs.ppp}/bin/pppd file "$peer" nodetach
+              ''} %i";
+              SyslogIdentifier = "pppd";
               Restart = "on-failure";
               RestartSec = "5s";
             };
@@ -934,7 +945,7 @@
             why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
             kill -TERM "$PPPD_PID"
             ${pkgs.util-linux}/bin/logger --journald <<EOF
-            MESSAGE=$1: ''${why#Error: }. The line stays down until the firewall is active on it; next try in 5 s. Check: systemctl status velstra
+            MESSAGE=$1: ''${why#Error: }. The line stays down until the firewall is active on it; next try in 5 s if the firewall runs. Check: systemctl status velstra
             PRIORITY=3
             SYSLOG_IDENTIFIER=pppd
             OBJECT_PID=$PPPD_PID

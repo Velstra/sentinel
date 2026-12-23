@@ -96,15 +96,15 @@ set interface gre1 address 10.255.0.1/30
 The session runs over a physical parent with the ISP-assigned credentials; put zone and address on the appropriate logical interface.
 
 ```text
-set interface wan0 type pppoe
-set interface wan0 parent eth0             # the raw NIC the session runs over
-set interface wan0 zone wan
-set interface wan0 pppoe username user@isp
-set interface wan0 pppoe password <isp-password>
-set interface wan0 mtu 1492
+set interface ppp0 type pppoe
+set interface ppp0 parent eth0             # the raw NIC the session runs over
+set interface ppp0 zone wan
+set interface ppp0 pppoe username user@isp
+set interface ppp0 pppoe password <isp-password>
+set interface ppp0 mtu 1492
 ```
 
-A PPPoE line with a zone comes up only when the firewall is active on it. If that takes longer than 20 seconds, the session is ended and dialled again after a pause of 5 seconds, and the journal says why (`journalctl -u sentinel-pppoe@wan0`). While `velstra.service` does not run, the line stays down. Setting or removing the zone dials the line again once.
+A PPPoE line with a zone is dialled once the firewall runs, and comes up only when the firewall is active on it. If that takes longer than 20 seconds, the session is ended and dialled again after a pause of 5 seconds. While `velstra.service` does not run, the line is not dialled and stays down. The journal says what a line waits for (`journalctl -u sentinel-pppoe@ppp0`). Setting or removing the zone dials the line again once.
 
 ## IPv6 addressing & prefix delegation
 

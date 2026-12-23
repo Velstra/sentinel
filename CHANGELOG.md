@@ -46,10 +46,11 @@
   replaces the others, whatever their metrics and distances. A second default
   route with a higher metric looked like a backup and never took over. The
   configuration still loads. For a failover between uplinks use multi-WAN.
-- **A PPPoE line with a zone waits for the firewall.** It comes up only when
-  the firewall is active on it, as other links with a zone do. If that takes
-  longer than 20 seconds, the session is ended and dialled again after a pause
-  of 5 seconds, and the journal of `sentinel-pppoe@<interface>` says why.
+- **A PPPoE line with a zone waits for the firewall.** It is dialled once the
+  firewall runs, and comes up only when the firewall is active on it, as other
+  links with a zone do. If that takes longer than 20 seconds, the session is
+  ended and dialled again after a pause of 5 seconds. The journal of
+  `sentinel-pppoe@<interface>` says what a line waits for.
   **Upgrading:** such a line stays down while the firewall service
   (`velstra.service`) does not run. Setting or removing the zone of a PPPoE
   interface dials the line again once.
