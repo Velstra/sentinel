@@ -1,11 +1,19 @@
-//! What BFD needs from the firewall: a rule that lets the neighbour's packets in.
+//! What BFD needs besides `bfd true`: a key that can be used, and a firewall
+//! rule that lets the neighbour's packets in.
 //!
-//! Each end of a session sends from a port of its own to the other end's
-//! control port. The neighbour's packets are a flow of their own and not the
-//! answer to ours, so connection tracking does not admit them, and a zone that
-//! drops by default needs a rule, as it does for every other service. BGP comes
-//! up without one when this end opens the connection, which makes a BFD session
-//! that never does easy to miss.
+//! **The key.** The routing daemon refuses a type without a key, a key without
+//! a type, an empty key and a simple password over 16 bytes, and with one of
+//! those it does not start: the box would lose all of its routing over a BFD
+//! setting. Commit therefore refuses them too. A configuration saved by an
+//! earlier version may still hold one; it boots, and the key is left out of
+//! what the routing daemon gets, which is how that version ran it.
+//!
+//! **The firewall.** Each end of a session sends from a port of its own to the
+//! other end's control port. The neighbour's packets are a flow of their own
+//! and not the answer to ours, so connection tracking does not admit them, and
+//! a zone that drops by default needs a rule, as it does for every other
+//! service. BGP comes up without one when this end opens the connection, which
+//! makes a BFD session that never does easy to miss.
 //!
 //! Only what is certain is said. A neighbour outside the subnets this file
 //! knows (a DHCP link, a tunnel) draws no warning.
@@ -13,8 +21,130 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
+use anyhow::{Result, bail};
+
 use crate::compile::{Policy, PortRule, Schedules, VelstraConfig, cidr_contains, network_of};
-use crate::config::Appliance;
+use crate::config::{Appliance, Bfd, BgpNeighbor};
+
+/// The longest key of the type `simple` (RFC 5880 §4.2).
+const SIMPLE_KEY_MAX: usize = 16;
+
+/// A BFD key as configured, in `protocols bfd` or on a BGP neighbour.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Key {
+    pub(crate) auth_type: Option<String>,
+    pub(crate) id: Option<u8>,
+    pub(crate) secret: Option<String>,
+}
+
+impl Key {
+    fn of_bfd(bfd: &Bfd) -> Self {
+        Self {
+            auth_type: bfd.auth_type.clone(),
+            id: bfd.auth_key_id,
+            secret: bfd.auth_key.clone(),
+        }
+    }
+
+    fn of_neighbor(n: &BgpNeighbor) -> Self {
+        Self {
+            auth_type: n.bfd_auth_type.clone(),
+            id: n.bfd_auth_key_id,
+            secret: n.bfd_auth_key.clone(),
+        }
+    }
+
+    /// Why the routing daemon would refuse it. `prefix` is what the names of
+    /// the settings start with there. Never repeats the key.
+    fn problem(&self, prefix: &str) -> Option<String> {
+        let Some(auth_type) = &self.auth_type else {
+            return (self.secret.is_some() || self.id.is_some()).then(|| {
+                format!(
+                    "{prefix}auth-key or {prefix}auth-key-id is set, but {prefix}auth-type is not"
+                )
+            });
+        };
+        match self.secret.as_deref() {
+            None => Some(format!(
+                "{prefix}auth-type is set, but {prefix}auth-key is not"
+            )),
+            Some("") => Some(format!("{prefix}auth-key must not be empty")),
+            Some(key) if auth_type == "simple" && key.len() > SIMPLE_KEY_MAX => Some(format!(
+                "{prefix}auth-key must be at most {SIMPLE_KEY_MAX} bytes with \
+                 {prefix}auth-type \"simple\""
+            )),
+            Some(_) => None,
+        }
+    }
+
+    fn usable(self) -> Self {
+        if self.problem("").is_some() {
+            return Self::default();
+        }
+        self
+    }
+}
+
+/// The key of `protocols bfd` as the routing daemon gets it: none if it cannot
+/// be used, which only a saved configuration can still say.
+pub(crate) fn rendered_key(bfd: &Bfd) -> Key {
+    Key::of_bfd(bfd).usable()
+}
+
+/// [`rendered_key`] for a BGP neighbour, whose session then uses the key of
+/// `protocols bfd`.
+pub(crate) fn rendered_neighbor_key(n: &BgpNeighbor) -> Key {
+    Key::of_neighbor(n).usable()
+}
+
+/// A key that cannot be used: the CLI path it is under, and why.
+struct Unusable {
+    path: String,
+    why: String,
+    instead: &'static str,
+}
+
+fn unusable_keys(a: &Appliance) -> Vec<Unusable> {
+    let general = a.protocols.bfd.iter().filter_map(|b| {
+        Some(Unusable {
+            path: "protocols bfd".to_string(),
+            why: Key::of_bfd(b).problem("")?,
+            instead: "without authentication",
+        })
+    });
+    let neighbors = a.protocols.bgp.iter().flat_map(|b| &b.neighbors);
+    let own = neighbors.filter_map(|n| {
+        Some(Unusable {
+            path: format!("protocols bgp neighbor {}", n.address),
+            why: Key::of_neighbor(n).problem("bfd-")?,
+            instead: "with the key of `protocols bfd`, if there is one",
+        })
+    });
+    general.chain(own).collect()
+}
+
+/// Refuse a key the routing daemon would not start with. Not asked of the
+/// saved configuration at boot, see [`boot_notes`].
+pub(crate) fn validate_keys(a: &Appliance) -> Result<()> {
+    if let Some(u) = unusable_keys(a).first() {
+        bail!("{}: {}", u.path, u.why);
+    }
+    Ok(())
+}
+
+/// For each key a saved configuration holds and commit refuses: the CLI path,
+/// and what the boot does with it.
+pub(crate) fn boot_notes(a: &Appliance) -> Vec<(String, String)> {
+    let note = |u: Unusable| {
+        let message = format!(
+            "{}: {}. BFD runs {}, as the previous version ran it; `commit` refuses the \
+             configuration until this is fixed",
+            u.path, u.why, u.instead
+        );
+        (u.path, message)
+    };
+    unusable_keys(a).into_iter().map(note).collect()
+}
 
 /// A port the neighbour has to reach.
 #[derive(Clone, Copy)]
@@ -47,7 +177,7 @@ struct Neighbour<'a> {
 
 fn bgp_neighbours<'a>(
     a: &'a Appliance,
-    wanted: impl Fn(&crate::config::BgpNeighbor) -> bool + 'a,
+    wanted: impl Fn(&BgpNeighbor) -> bool + 'a,
 ) -> impl Iterator<Item = Neighbour<'a>> + 'a {
     let all = a.protocols.bgp.iter().flat_map(|b| &b.neighbors);
     all.filter(move |n| !n.shutdown && wanted(n))

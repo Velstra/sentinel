@@ -51,6 +51,20 @@ fn said(text: &str) -> Vec<String> {
     ours
 }
 
+fn refusal(text: &str) -> String {
+    format!("{:#}", Appliance::from_toml(text).expect_err("refused"))
+}
+
+/// The saved configuration as the boot loads it.
+fn booted(text: &str) -> (Appliance, Vec<crate::config::BootLegacy>) {
+    Appliance::saved_lenient_noted(std::path::Path::new("appliance.toml"), text)
+        .expect("a saved configuration has to boot")
+}
+
+fn rendered(a: &Appliance) -> toml::Value {
+    toml::from_str(&crate::wren::compile_wren(a).to_toml().unwrap()).unwrap()
+}
+
 #[test]
 fn a_zone_that_drops_by_default_is_named_with_the_lines_to_set() {
     assert_eq!(
@@ -225,4 +239,98 @@ fn a_passive_bgp_neighbour_needs_the_way_in_for_bgp_too() {
         said(&passive(&rule("proto = \"tcp\"\nport = 179"))),
         [""; 0]
     );
+}
+
+/// Each key the routing daemon does not start with, as `[protocols.bfd]`
+/// spells it, and what the refusal has to say.
+const UNUSABLE: [(&str, &str); 5] = [
+    ("auth-type = \"keyed-sha1\"", "auth-key is not"),
+    ("auth-key = \"zq-secret\"", "auth-type is not"),
+    ("auth-key-id = 7", "auth-type is not"),
+    (
+        "auth-type = \"keyed-sha1\"\nauth-key = \"\"",
+        "must not be empty",
+    ),
+    (
+        "auth-type = \"simple\"\nauth-key = \"zq-secret-over-16\"",
+        "at most 16 bytes",
+    ),
+];
+
+fn for_neighbor(fields: &str) -> String {
+    fields.replace("auth-", "bfd-auth-")
+}
+
+#[test]
+fn commit_refuses_a_key_that_cannot_be_used() {
+    for (fields, why) in UNUSABLE {
+        let general = refusal(&edge("accept", &format!("[protocols.bfd]\n{fields}")));
+        assert!(general.contains("protocols bfd: "), "{general}");
+        assert!(general.contains(why), "{fields}: {general}");
+        let own = refusal(&edge("accept", &for_neighbor(fields)));
+        assert!(own.contains("protocols bgp neighbor 10.10.0.2: "), "{own}");
+        assert!(own.contains(why), "{fields}: {own}");
+        assert!(!format!("{general}{own}").contains("zq-secret"), "the key");
+    }
+}
+
+#[test]
+fn a_key_that_can_be_used_is_accepted_and_rendered() {
+    let key = "auth-type = \"simple\"\nauth-key = \"exactly-16-bytes\"\nauth-key-id = 7";
+    let text = edge(
+        "accept",
+        &format!("{}\n[protocols.bfd]\n{key}", for_neighbor(key)),
+    );
+    let out = rendered(&Appliance::from_toml(&text).unwrap());
+    assert_eq!(out["bfd"]["auth-key"].as_str(), Some("exactly-16-bytes"));
+    assert_eq!(out["bfd"]["auth-key-id"].as_integer(), Some(7));
+    let n = &out["bgp"]["neighbor"][0];
+    assert_eq!(n["bfd-auth-type"].as_str(), Some("simple"));
+    assert_eq!(n["bfd-auth-key"].as_str(), Some("exactly-16-bytes"));
+}
+
+#[test]
+fn a_saved_key_that_cannot_be_used_boots_without_it_and_says_so() {
+    for (fields, why) in UNUSABLE {
+        let text = edge(
+            "accept",
+            &format!(
+                "{}\n[protocols.bfd]\nmin-tx = 250\n{fields}",
+                for_neighbor(fields)
+            ),
+        );
+        let (a, notes) = booted(&text);
+        // The routing daemon gets everything but the key.
+        let out = rendered(&a);
+        assert_eq!(out["bfd"]["min-tx"].as_integer(), Some(250));
+        let n = &out["bgp"]["neighbor"][0];
+        assert_eq!(n["bfd"].as_bool(), Some(true));
+        for name in ["auth-type", "auth-key", "auth-key-id"] {
+            assert!(out["bfd"].get(name).is_none(), "{fields}: {name}");
+            assert!(n.get(format!("bfd-{name}")).is_none(), "{fields}: {name}");
+        }
+        // It is said, without the key: the note is world-readable.
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes.iter().all(|n| n.message.contains(why)), "{notes:?}");
+        let stored = serde_json::to_string(&notes).unwrap();
+        assert!(!stored.contains("zq-secret"), "{stored}");
+        let shown = crate::boot_fallback::describe_legacy(&notes).unwrap();
+        assert!(shown.contains("SAVED BFD KEYS"), "{shown}");
+        assert!(
+            shown.contains("protocols bgp neighbor 10.10.0.2"),
+            "{shown}"
+        );
+        assert!(!shown.contains("SAVED RULES"), "{shown}");
+        // The configuration still holds what was written, and commit refuses it.
+        assert!(a.validate().is_err());
+        assert!(Appliance::from_toml(&a.to_toml().unwrap()).is_err());
+    }
+}
+
+#[test]
+fn a_saved_key_that_can_be_used_is_no_note() {
+    let key = "[protocols.bfd]\nauth-type = \"keyed-sha1\"\nauth-key = \"k\"";
+    let (a, notes) = booted(&edge("accept", key));
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(rendered(&a)["bfd"]["auth-key"].as_str(), Some("k"));
 }

@@ -158,21 +158,34 @@ pub(crate) fn read_legacy_at(path: &Path) -> Vec<crate::config::BootLegacy> {
 
 /// The operator-facing summary for `show system` and the `configure` banner.
 pub(crate) fn describe_legacy(notes: &[crate::config::BootLegacy]) -> Option<String> {
-    if notes.is_empty() {
-        return None;
-    }
-    let names: Vec<String> = notes
-        .iter()
-        .filter_map(|n| n.written.get("name").and_then(|v| v.as_str()))
-        .map(|n| format!("{n:?}"))
-        .collect();
-    Some(format!(
-        "SAVED RULES THIS VERSION REFUSES: {} booted as the previous version enforced them, \
+    let named = |key: &str| -> Vec<String> {
+        notes
+            .iter()
+            .filter_map(|n| n.written.get(key).and_then(|v| v.as_str()))
+            .map(|n| format!("{n:?}"))
+            .collect()
+    };
+    let (rules, settings) = (named("name"), named("setting"));
+    let rules = (!rules.is_empty()).then(|| {
+        format!(
+            "SAVED RULES THIS VERSION REFUSES: {} booted as the previous version enforced them, \
          which reaches further than they read (`journalctl -b -u sentinel-boot` says how). \
          A `configure` session shows them as written and `commit` refuses them until they are \
          fixed; `save` refuses to keep them as booted. Fix them, `commit`, then `save`.",
-        names.join(", ")
-    ))
+            rules.join(", ")
+        )
+    });
+    let settings = (!settings.is_empty()).then(|| {
+        format!(
+            "SAVED BFD KEYS THIS VERSION REFUSES: {} booted without the key that cannot be used, \
+             as the previous version ran it (`journalctl -b -u sentinel-boot` says why). \
+             `commit` refuses the configuration until this is fixed. Fix it, `commit`, then \
+             `save`.",
+            settings.join(", ")
+        )
+    });
+    let all: Vec<String> = rules.into_iter().chain(settings).collect();
+    (!all.is_empty()).then(|| all.join("\n"))
 }
 
 /// Put each rule a boot neutralised back the way it is written, wherever

@@ -7361,15 +7361,15 @@ impl<'de> Deserialize<'de> for PortSpec {
     }
 }
 
-/// A saved rule the boot applied differently from how it is written, because
-/// this version refuses it as written (DP-14, audit 2026-11-27 P0-2).
+/// A saved rule or setting the boot applied differently from how it is written,
+/// because this version refuses it as written (DP-14, audit 2026-11-27 P0-2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BootLegacy {
     /// The operator-facing sentence: what was refused and what was booted.
     pub(crate) message: String,
-    /// The rule as saved.
+    /// The rule as saved, or the path of the setting.
     pub(crate) written: serde_json::Value,
-    /// The rule as booted; `None` when it was dropped.
+    /// The rule as booted; `None` when it was dropped, and for a setting.
     pub(crate) booted: Option<serde_json::Value>,
 }
 
@@ -7379,6 +7379,17 @@ impl BootLegacy {
             message,
             written: serde_json::to_value(written).unwrap_or_default(),
             booted: booted.map(|b| serde_json::to_value(b).unwrap_or_default()),
+        }
+    }
+
+    /// A setting that is no rule. The configuration keeps it as written, and
+    /// only the renderer leaves it out, so there is nothing to put back. The
+    /// value stays out of the note: the file it goes to is world-readable.
+    fn setting(path: &str, message: String) -> Self {
+        Self {
+            message,
+            written: serde_json::json!({ "setting": path }),
+            booted: None,
         }
     }
 }
@@ -7791,8 +7802,10 @@ impl Appliance {
             for note in &legacy {
                 eprintln!("error: {}", note.message);
             }
+            appliance.validate_saved()?;
+        } else {
+            appliance.validate()?;
         }
-        appliance.validate()?;
         Ok((appliance, legacy))
     }
 
@@ -7821,8 +7834,10 @@ impl Appliance {
             for note in &legacy {
                 eprintln!("error: {}", note.message);
             }
+            appliance.validate_saved()?;
+        } else {
+            appliance.validate()?;
         }
-        appliance.validate()?;
         Ok((appliance, legacy))
     }
 
@@ -8027,6 +8042,15 @@ impl Appliance {
     /// check that lives here holds everywhere, and one that lives only in a CLI
     /// `set` handler holds nowhere else (audit 8b6181, CTRL-08).
     pub fn validate(&self) -> Result<()> {
+        self.validate_saved()?;
+        crate::bfd::validate_keys(self)
+    }
+
+    /// [`Self::validate`] for the box's own saved configuration, without what
+    /// an earlier version accepted and the renderers can leave out: refusing
+    /// that at boot would cost the box its configuration.
+    /// [`Self::neutralise_for_boot_noted`] reports it instead.
+    fn validate_saved(&self) -> Result<()> {
         self.validate_structure()?;
         crate::textcheck::check_appliance(self)?;
         crate::fieldcheck::validate(self)
@@ -12290,6 +12314,8 @@ impl Appliance {
         }
         self.rules = kept;
         said.extend(self.neutralise_destination_zones_for_boot());
+        let keys = crate::bfd::boot_notes(self).into_iter();
+        said.extend(keys.map(|(path, message)| BootLegacy::setting(&path, message)));
         said
     }
 
@@ -16683,6 +16709,7 @@ import = "from-peer"
 export = "to-peer"
 bfd = true
 bfd-auth-type = "meticulous-sha1"
+bfd-auth-key = "bfd-s3cret"
 [[policy.route-map]]
 name = "from-peer"
 default = "reject"
@@ -16869,6 +16896,7 @@ vrf = "blue"
 [protocols.bfd]
 min-tx = 250
 auth-type = "meticulous-sha1"
+auth-key = "bfd-s3cret"
 echo = true
 [protocols.multicast]
 enabled = true

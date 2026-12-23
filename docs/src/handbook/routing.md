@@ -107,6 +107,8 @@ set firewall rule bfd-wan action accept
 
 BGP itself needs TCP 179 on the end that accepts the connection. The end that opens it gets the answers without a rule, so BGP can be up while BFD is not. With `passive true` an end opens no connection and always needs the rule.
 
+**Keys.** `auth-type` and `auth-key` belong together, under `protocols bfd` for all sessions or as `bfd-auth-type` and `bfd-auth-key` on a BGP neighbour. `commit` refuses one without the other, an empty key, and a key over 16 bytes with the type `simple`. A configuration saved by an earlier version that holds such a key still boots: BFD runs without that key, as it did before, and `show system` names it.
+
 ## VRFs, multicast & policy
 
 Use a VRF when address space overlaps; prefix lists and route maps control redistribution and advertisements.

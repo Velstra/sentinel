@@ -555,11 +555,13 @@ const EVERY_SECRET: &[&str] = &[
     // Routing.
     "protocols ospf auth-key zq-ospf",
     "protocols isis auth-key zq-isis-key",
+    "protocols bfd auth-type keyed-sha1",
     "protocols bfd auth-key zq-bfd-key",
     "protocols bgp local-as 65001",
     "protocols bgp router-id 10.0.0.1",
     "protocols bgp neighbor 10.0.0.20 remote-as 65002",
     "protocols bgp neighbor 10.0.0.20 password zq-bgp-md5",
+    "protocols bgp neighbor 10.0.0.20 bfd-auth-type keyed-sha1",
     "protocols bgp neighbor 10.0.0.20 bfd-auth-key zq-bgp-bfd",
     "protocols bgp neighbor 10.0.0.21 remote-as 65002",
     "protocols bgp neighbor 10.0.0.21 ao-key zq-bgp-ao-key",

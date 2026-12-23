@@ -105,6 +105,11 @@
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.
+- **`commit` refuses a BFD key that cannot be used**, under `protocols bfd` and on
+  a BGP neighbour: a type without a key, a key or key id without a type, an
+  empty key, and a `simple` key over 16 bytes. A saved configuration that holds
+  one still boots. BFD then runs without that key, as before, and `show system`
+  and the journal name the setting.
 - **`commit` says which firewall rule BFD needs.** The neighbour sends its BFD
   packets from a port of its own to UDP 3784, so in a zone that drops by default
   BFD needs a rule, as every other service does. Without one the session stays
