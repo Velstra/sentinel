@@ -2211,6 +2211,8 @@
         ota-journal = import ./nix/ota-journal-test.nix { inherit pkgs self; };
         react-ui = sentinelFrontend;
         staticimport = import ./nix/static-import-test.nix { inherit pkgs self; };
+        # One uplink without carrier must not take routing down on the other.
+        uplink-carrier-loss = import ./nix/uplink-carrier-loss-test.nix { inherit pkgs self; };
         ssh-persistence = import ./nix/ssh-persistence-test.nix { inherit pkgs self; };
         ssh-policy = import ./nix/ssh-policy-test.nix { inherit pkgs self; };
         archive-privacy = import ./nix/archive-privacy-test.nix { inherit pkgs self; };
