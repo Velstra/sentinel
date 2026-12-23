@@ -460,7 +460,7 @@ fn zone_destination_prefixes(appliance: &Appliance, zone: &str) -> Vec<String> {
         .collect()
 }
 
-fn network_of(cidr: &str) -> Option<String> {
+pub(crate) fn network_of(cidr: &str) -> Option<String> {
     let (addr, prefix) = cidr.split_once('/')?;
     let bits: u32 = prefix.parse().ok()?;
     if let Ok(ip) = addr.parse::<std::net::Ipv4Addr>() {
@@ -1664,7 +1664,7 @@ pub fn parse_flows(text: &str) -> Vec<Flow> {
 
 /// Whether `addr` is inside `cidr`, and how specific that was. `None` when it is
 /// not, or when the two are different address families.
-fn cidr_contains(cidr: &str, addr: std::net::IpAddr) -> Option<u8> {
+pub(crate) fn cidr_contains(cidr: &str, addr: std::net::IpAddr) -> Option<u8> {
     let (net, len) = cidr.split_once('/')?;
     let len: u8 = len.parse().ok()?;
     match (net.parse().ok()?, addr) {

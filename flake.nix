@@ -16682,8 +16682,9 @@
 
         # BFD (RFC 5880, wren) fast failure detection under BGP: two Sentinels peer
         # over BGP with `bfd true` on the neighbour. The BFD control session (UDP
-        # 3784, passed by the WAN policy under default-action accept) comes up
-        # alongside the BGP session. A BGP hold-time of 180s means BGP's OWN failure
+        # 3784) needs a rule in a zone that drops by default: the check shows that it
+        # stays down without one, that the commit says so, and that it comes up with
+        # the lines the commit prints. A BGP hold-time of 180s means BGP's OWN failure
         # detection is minutes away, so when the peer's link drops, BFD — with its
         # sub-second detection — is what tears the session down and withdraws the
         # peer's route within seconds. That gap is the point of BFD.
@@ -16726,24 +16727,73 @@
 
               # BGP with a BFD-tracked neighbour and a long hold-time (so BGP's own
               # keepalive detection stays out of the way — BFD is the fast path).
-              def configure(m, myaddr, myas, mynet, peer, peeras):
-                  m.succeed(
-                      "su admin -c \"printf '%s\\n' "
-                      "'set firewall global default-action accept' "
-                      "'set interface eth1 zone wan' "
-                      f"'set protocols router-id {myaddr}' "
-                      f"'set protocols bgp local-as {myas}' "
-                      f"'set protocols bgp network {mynet}' "
-                      f"'set protocols bgp neighbor {peer} remote-as {peeras}' "
-                      f"'set protocols bgp neighbor {peer} hold-time 180' "
-                      f"'set protocols bgp neighbor {peer} bfd true' "
-                      "commit save exit "
-                      "| sentinel configure\""
+              def cli(m, *lines):
+                  """Commit and save `lines`; what the commit said."""
+                  words = " ".join(f"'{line}'" for line in lines)
+                  return m.succeed(
+                      f"su admin -c \"printf '%s\\n' {words} commit save exit "
+                      "| sentinel configure 2>&1\""
+                  )
+
+              def configure(m, myaddr, myas, mynet, peer, peeras, *more):
+                  said = cli(
+                      m,
+                      "set firewall zone wan default-action drop",
+                      "set interface eth1 zone wan",
+                      f"set interface eth1 address {myaddr}/24",
+                      f"set protocols router-id {myaddr}",
+                      f"set protocols bgp local-as {myas}",
+                      f"set protocols bgp network {mynet}",
+                      f"set protocols bgp neighbor {peer} remote-as {peeras}",
+                      f"set protocols bgp neighbor {peer} hold-time 180",
+                      f"set protocols bgp neighbor {peer} bfd true",
+                      *more,
                   )
                   m.wait_for_unit("wren.service")
+                  assert "drops BFD (udp/3784)" in said, said
+                  assert f"set firewall rule bfd-wan source {peer}/32" in said, said
+                  return said
 
-              configure(bfd1, "10.10.0.1", 65001, "10.11.0.0/24", "10.10.0.2", 65002)
-              configure(bfd2, "10.10.0.2", 65002, "10.12.0.0/24", "10.10.0.1", 65001)
+              def dropped(m):
+                  """Packets the default of a zone dropped."""
+                  for line in m.succeed("sentinel show firewall statistics").splitlines():
+                      if "dropped_default" in line:
+                          return int(next(w for w in line.split() if w.isdigit()))
+                  raise AssertionError("no counter for the default action")
+
+              def stays_down(m, watch, state):
+                  """For 10 s the zone of `m` drops packets and `state` is not reached."""
+                  before = dropped(m)
+                  m.succeed("sleep 10")
+                  assert dropped(m) > before, "nothing was dropped"
+                  m.succeed(f"wren show {watch}")
+                  m.fail(f"wren show {watch} | grep -qiwE '{state}'")
+
+              # Until the agent is live, a commit has nothing to reload.
+              for m in (bfd1, bfd2):
+                  m.wait_until_succeeds(
+                      "journalctl -u velstra.service -o cat | grep -qF 'Velstra is live.'",
+                      timeout=120,
+                  )
+
+              # bfd2 admits BGP. bfd1 admits nothing, and at first it does not open
+              # the connection either.
+              said = configure(
+                  bfd1, "10.10.0.1", 65001, "10.11.0.0/24", "10.10.0.2", 65002,
+                  "set protocols bgp neighbor 10.10.0.2 passive true",
+              )
+              assert "drops the connection (tcp/179)" in said, said
+              said = configure(
+                  bfd2, "10.10.0.2", 65002, "10.12.0.0/24", "10.10.0.1", 65001,
+                  "set firewall rule bgp from wan",
+                  "set firewall rule bgp proto tcp",
+                  "set firewall rule bgp port 179",
+                  "set firewall rule bgp action accept",
+              )
+              assert "tcp/179" not in said, said
+              stays_down(bfd1, "bgp neighbors", "established")
+              said = cli(bfd1, "set protocols bgp neighbor 10.10.0.2 passive false")
+              assert "tcp/179" not in said, said
 
               # The neighbour's config carries the BFD flag.
               bfd1.succeed("grep -q 'bfd = true' /run/sentinel/wren.toml")
@@ -16755,6 +16805,21 @@
               bfd2.wait_until_succeeds(
                   "ip -4 route show proto bgp | grep -q '10.11.0.0/24'", timeout=90
               )
+
+              # BGP is up and BFD is not: both zones drop what the other end sends.
+              for m in (bfd1, bfd2):
+                  stays_down(m, "bfd", "init|up")
+              # The lines the commit printed let it in.
+              for m, peer in ((bfd1, "10.10.0.2"), (bfd2, "10.10.0.1")):
+                  said = cli(
+                      m,
+                      "set firewall rule bfd-wan from wan",
+                      "set firewall rule bfd-wan proto udp",
+                      "set firewall rule bfd-wan port 3784",
+                      f"set firewall rule bfd-wan source {peer}/32",
+                      "set firewall rule bfd-wan action accept",
+                  )
+                  assert "udp/3784" not in said, said
 
               # Headline 1 — the BFD control session comes Up on both ends (proves
               # BFD runs end-to-end over the datapath, not just BGP).

@@ -93,6 +93,20 @@ set protocols vrrp lan-vip prefix-length 24
 
 Match the session on both ends; confirm its state before coupling it to route withdrawal.
 
+```text
+set protocols bgp neighbor 10.0.0.2 bfd true
+
+set firewall rule bfd-wan from wan
+set firewall rule bfd-wan proto udp
+set firewall rule bfd-wan port 3784
+set firewall rule bfd-wan source 10.0.0.2/32
+set firewall rule bfd-wan action accept
+```
+
+**BFD needs a firewall rule** in a zone that drops by default. The neighbour sends its BFD packets from a port of its own, so they are not the answer to ours, and connection tracking does not admit them. Without the rule the session stays Down while the routing protocol runs, and a failure is noticed only by that protocol's own timers. `commit` names the zone and prints the lines to set; it opens nothing by itself. It stays silent where it cannot tell, for example on a link with DHCP. With `echo true`, UDP 3785 needs a rule as well.
+
+BGP itself needs TCP 179 on the end that accepts the connection. The end that opens it gets the answers without a rule, so BGP can be up while BFD is not. With `passive true` an end opens no connection and always needs the rule.
+
 ## VRFs, multicast & policy
 
 Use a VRF when address space overlaps; prefix lists and route maps control redistribution and advertisements.
