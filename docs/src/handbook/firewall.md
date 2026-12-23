@@ -222,7 +222,7 @@ Countries select prefixes from the GeoIP database in the image; review its cover
 - **Not stopped:** LAN hosts reaching listed addresses; the answers are let back in. There is no outbound blocklist in this release: use `direction out` rules for the protocols and ports concerned.
 - **Newly listed** addresses lose the connections they opened at once, but keep answering ones opened towards them. On a `stateful false` zone there is no connection to answer, so they cannot answer anything.
 
-The global blocklist (`set firewall blocklist`) works the same on every zone. Each zone's policy carries its own copy of the global blocklist and global GeoIP countries, so a global entry costs one data-plane entry per zone plus one; `config check` refuses a total over the [blocklist capacity](#inspect-state-map-occupancy).
+The global blocklist (`set firewall global block`) works the same on every zone. Each zone's policy carries its own copy of the global blocklist and global GeoIP countries, so a global entry costs one data-plane entry per zone plus one; `config check` refuses a total over the [blocklist capacity](#inspect-state-map-occupancy).
 
 ## Source validation (anti-spoofing)
 
