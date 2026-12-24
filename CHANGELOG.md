@@ -109,6 +109,11 @@
 - **A box holds its links on every configuration that it boots.** When the
   firewall stops, a link with a zone goes down also if the saved file has a
   setting or a rule that only the boot accepts and nothing was committed since.
+- **A link that only carries others has no IPv6 of its own.** That is a trunk
+  port, a bridge or the port below a PPPoE line that has no zone and no address
+  and that no routing protocol or service uses. The VLANs on it keep their IPv6.
+  Where IPv6 has to stay on without a zone, the commit warns and says what to do.
+  `set system sysctl net.ipv6.conf.<interface>.disable_ipv6 value 0` keeps it on.
 - **A port that leaves a bond is set down first.** It comes up again on its own
   settings, with a zone once the firewall is active on it.
 - **A VLAN whose zone cannot be enforced on its bond is refused.** On bonds of

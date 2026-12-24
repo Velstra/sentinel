@@ -12124,6 +12124,7 @@ impl Appliance {
         out.extend(crate::compile::destination_zone_warnings(self));
         out.extend(crate::compile::rule_key_warnings(self));
         out.extend(crate::vlan_tags::warnings(self));
+        out.extend(crate::carriers::warnings(self));
         out.extend(crate::bond_zones::refusals(self));
         out.extend(crate::bond_zones::warnings(self));
         out.extend(crate::wren::multiwan_default_warning(self));

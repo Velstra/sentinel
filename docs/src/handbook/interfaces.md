@@ -59,6 +59,10 @@ set interface eth1.20 zone iot          # infers parent eth1, vlan 20
 set interface eth1.20 address 10.0.20.1/24
 ```
 
+The parent needs no zone and no address of its own. Without them, and if no routing protocol or service uses it, Sentinel switches IPv6 off on it, so what arrives without a tag goes nowhere. The VLANs keep their IPv6. The same goes for a bridge and for the port below a PPPoE line. As soon as the parent has an address, give it a zone: a link without one is not filtered. `set system sysctl net.ipv6.conf.eth1.disable_ipv6 value 0` keeps IPv6 on without a zone; the commit warns about it.
+
+The zone of a port judges only what arrives without a tag. The zone of a **bridge** judges the traffic of its VLANs as well: with both in a zone, a connection from the VLAN needs a rule in each.
+
 ## Virtual interface types
 
 Set the `type` and its parent or members. Build bridges, bonds, tagged interfaces and tunnels one end-to-end hop at a time.

@@ -26,6 +26,7 @@ mod boot_entry;
 mod boot_fallback;
 mod build_info;
 mod capture;
+mod carriers;
 mod clock;
 mod cloud_seed;
 mod commit_guard;

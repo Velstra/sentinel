@@ -4307,6 +4307,10 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
         .map(|t| (t.name.as_str(), t))
         .collect();
 
+    // Before a link comes up, and before networkd gives one its addresses back.
+    crate::carriers::apply(appliance)?;
+    let without_ipv6 = crate::carriers::without_ipv6(appliance);
+
     system::ensure_dir(Path::new(NETWORKD_RUNTIME_DIR))?;
 
     let mut keep: HashSet<String> = HashSet::new();
@@ -4450,6 +4454,11 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                 .pd_from
                 .as_deref()
                 .map(|up| (up, i.pd_subnet.unwrap_or(0)));
+            // networkd would wait for an address the kernel does not make there.
+            let ipv6 = Ip6Options {
+                no_link_local: i.ipv6.no_link_local || without_ipv6.contains(&i.name),
+                ..i.ipv6.clone()
+            };
             let name = network_name(&i.name);
             let mut body = network_unit_body(
                 &i.name,
@@ -4472,7 +4481,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                     .map(|(_, uri)| uri.as_str()),
                 &LinkTunables {
                     ip: Some(&i.ip),
-                    ipv6: Some(&i.ipv6),
+                    ipv6: Some(&ipv6),
                     dhcp: Some(&i.dhcp),
                     dhcpv6: Some(&i.dhcpv6),
                     bridge_port: Some(&i.bridge_port),
@@ -4868,6 +4877,7 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     // Kernel parameters (`[system.sysctl]`) — after the links exist, because a
     // per-interface parameter needs its interface.
     apply_sysctl(appliance)?;
+    crate::carriers::apply(appliance)?;
     // Multi-WAN failover daemon (roadmap C6) — rendered + (re)started last, after
     // the uplinks it steers are addressed/up.
     apply_multiwan(appliance)?;
