@@ -193,6 +193,25 @@ pkgs.testers.runNixOSTest {
             fw.fail("grep -F 203.0.118.0/24 /run/sentinel/wren.toml")
             # Still there and waiting for the cable.
             fw.succeed("grep -F 203.0.113.0/24 /run/sentinel/wren.toml")
+        with subtest("commit-confirm goes back to a route over the dead uplink"):
+            before = main_pid()
+            script = "\n".join([
+                "delete protocols static 203.0.113.0/24",
+                "set protocols static 203.0.113.0/24 via 198.51.100.1",
+                "commit-confirm 10", "exit",
+            ]) + "\n"
+            fw.succeed("printf %s " + shlex.quote(script) + " | sentinel configure 2>&1")
+            fw.succeed("ip route show 203.0.113.0/24 | grep -F 198.51.100.1")
+            assert before == main_pid()
+            # The kernel refuses the old route now, so the reload fails after 30 s.
+            fw.execute("sentinel confirm-rollback")
+            fw.wait_until_succeeds("grep -F 192.0.2.1 /run/sentinel/wren.toml"
+                " && ! systemctl is-active --quiet sentinel-confirm.service", timeout=120)
+            fw.fail("systemctl is-failed --quiet sentinel-confirm.service")
+            assert before != main_pid(), "the daemon was restarted"
+            wren_stays_up()
+            fw.fail("ip route show 203.0.113.0/24 | grep -F 198.51.100.1")
+            reaches("203.0.114.1", "203.0.115.1")
         with subtest("cold boot without the cable"):
             cold_boot(False)
             wren_stays_up()

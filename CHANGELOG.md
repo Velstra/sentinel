@@ -33,6 +33,13 @@
   overrides them. Without check targets multi-WAN follows the priority, also
   onto an uplink that has a link but no internet, where 1.0.8 in effect
   followed the static route. Remote access to the box can be lost that way.
+- **`commit-confirm` also goes back when an uplink is down.** If the
+  configuration it returns to differs in static routes only and one of them
+  needs an uplink that is down, the routing daemon refuses the reload. The box
+  then stayed on the configuration that was not confirmed. The routing daemon
+  is now restarted once in that case and takes the rest of the configuration;
+  the route returns with the uplink. The journal says so. The same holds for a
+  change in the console that is not confirmed.
 - **A bond notices a dead member without `mii-interval`.** An active-backup
   bond has no link monitoring in the kernel unless somebody asks for it, and
   the appliance did not: with the cable of the active member out, the bond

@@ -1086,6 +1086,47 @@ impl ServiceControl for SystemServiceControl {
     }
 }
 
+/// The routing daemon for a configuration the box ran before, as when `commit-confirm`
+/// reverts. The operator may have no other way in, so a failed reload is not the end.
+#[derive(Clone, Copy)]
+struct RevertingRouting;
+
+impl ServiceControl for RevertingRouting {
+    fn reload(&self, unit: &str, previous: Option<&[u8]>, next: &[u8]) -> Result<()> {
+        let reload = system::reload_compiled;
+        revert_routing(unit, previous, next, reload, system::service_restart)
+    }
+
+    fn ready(&self, unit: &str) -> Result<()> {
+        SystemServiceControl.ready(unit)
+    }
+
+    fn wait_ready(&self, unit: &str) -> Result<()> {
+        SystemServiceControl.wait_ready(unit)
+    }
+}
+
+/// `reload` fails if the kernel refuses a static route that it brings back, for example
+/// because its uplink is down. A daemon that starts takes the rest of the file, and the
+/// route once it is possible.
+fn revert_routing(
+    unit: &str,
+    previous: Option<&[u8]>,
+    next: &[u8],
+    reload: impl FnOnce(&str, Option<&[u8]>, &[u8]) -> Result<()>,
+    restart: impl FnOnce(&str) -> Result<()>,
+) -> Result<()> {
+    reload(unit, previous, next).or_else(|error| {
+        if !system::static_routes_only_changed(previous, next) {
+            return Err(error); // This was a restart already.
+        }
+        let line = format!("reloading {unit} failed, restarting it: {error:#}");
+        eprintln!("{} {line}", ui::yellow("warning:"));
+        crate::journal::note(crate::journal::Severity::Error, "sentinel-commit", &line);
+        restart(unit)
+    })
+}
+
 /// How long a commit waits for a restarted or reloaded service to be ready.
 const READINESS_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -1594,8 +1635,14 @@ fn apply_service(
     unit: &str,
     new: &[u8],
     prev: Option<&[u8]>,
+    verify: crate::net::Verify,
 ) -> Result<Box<dyn FnOnce() -> Result<()>>> {
-    apply_service_with(out, unit, new, prev, SystemServiceControl)
+    match verify {
+        crate::net::Verify::Forward => {
+            apply_service_with(out, unit, new, prev, SystemServiceControl)
+        }
+        crate::net::Verify::Restore => apply_service_with(out, unit, new, prev, RevertingRouting),
+    }
 }
 
 fn apply_service_with<C: ServiceControl>(
@@ -2154,6 +2201,7 @@ fn apply_live_as(
         &act.wren_unit,
         wren_rendered.as_bytes(),
         wren_prev.as_deref(),
+        verify,
     ) {
         // The immediate service-local recovery may have encountered the new
         // network (the old gateway can be unreachable there). Retry restoring
@@ -6759,6 +6807,37 @@ mod tests {
     impl Drop for ServiceTestDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_revert_whose_reload_fails_restarts_the_routing_daemon_once() {
+        let route = b"[[static]]\nprefix = \"10.1.0.0/16\"\nvia = \"192.0.2.1\"\n".as_slice();
+        let bgp = b"[bgp]\nlocal-as = 65000\n".as_slice();
+        for (next, is_refused, restarts, is_done) in [
+            (route, false, 0, true),
+            (route, true, 1, true),
+            // The daemon was restarted at once, so another time is of no use.
+            (bgp, true, 0, false),
+        ] {
+            let restarted = std::cell::Cell::new(0);
+            let result = revert_routing(
+                "wren.service",
+                Some(b""),
+                next,
+                |_, _, _| {
+                    if is_refused {
+                        anyhow::bail!("refused")
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_| {
+                    restarted.set(restarted.get() + 1);
+                    Ok(())
+                },
+            );
+            assert_eq!((restarted.get(), result.is_ok()), (restarts, is_done));
         }
     }
 
