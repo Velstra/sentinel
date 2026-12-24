@@ -239,6 +239,8 @@ fn read_pinned_hooks(
     pinned: impl Fn(&Path) -> Option<u32>,
 ) -> PinnedHooks {
     let mut hooks = PinnedHooks::default();
+    // The kernel takes no name with a dot there, and no link name has a colon.
+    let pin = link.replace('.', ":");
     let Some(current) = index(link) else {
         return hooks;
     };
@@ -250,8 +252,8 @@ fn read_pinned_hooks(
         let file = file.to_string_lossy();
         let is_xdp = ["xdp-drv-", "xdp-skb-", "xdp-hw-"]
             .iter()
-            .any(|prefix| file.strip_prefix(prefix) == Some(link));
-        let is_egress = file.strip_prefix("egress-") == Some(link);
+            .any(|prefix| file.strip_prefix(prefix) == Some(&*pin));
+        let is_egress = file.strip_prefix("egress-") == Some(&*pin);
         if !is_xdp && !is_egress {
             continue;
         }
@@ -376,7 +378,12 @@ mod tests {
     fn a_link_whose_pinned_hooks_are_attached_is_not_held_down() {
         let dir = std::env::temp_dir().join(format!("sentinel-pins-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for file in ["xdp-skb-wan0", "egress-wan0", "xdp-drv-lan0"] {
+        for file in [
+            "xdp-skb-wan0",
+            "egress-wan0",
+            "xdp-drv-lan0",
+            "xdp-skb-lan0:20",
+        ] {
             std::fs::write(dir.join(file), b"").unwrap();
         }
         let dir_text = dir.to_str().unwrap();
@@ -392,10 +399,14 @@ mod tests {
             "wan0" => Some(7),
             "lan0" => Some(8),
             "dmz0" => Some(9),
+            "lan0.20" => Some(10),
             _ => None,
         };
         // Both of wan0's pins on its current ifindex: still enforcing.
         assert!(pinned_hooks_enforce("wan0", dir_text, index, |_| Some(7)));
+        assert!(pinned_hooks_enforce("lan0.20", dir_text, index, |_| Some(
+            10
+        )));
         // lan0's pin belongs to an earlier incarnation: hold it.
         assert!(!pinned_hooks_enforce("lan0", dir_text, index, |_| Some(3)));
         // An egress pin that is detached spoils an attached XDP pin.
