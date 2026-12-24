@@ -353,7 +353,7 @@ fn settle(
                 ready.get_or_insert_with(Instant::now);
             }
             Err(why) if start.elapsed() >= patience.agent => return Err(why),
-            Err(_) => {}
+            Err(_) => ready = None,
         }
         std::thread::sleep(patience.pause);
     }
@@ -886,6 +886,27 @@ zone = "lan"
         );
         assert_eq!(found, Ok(open()));
         assert!(looks > 1, "{looks}");
+    }
+
+    #[test]
+    fn an_agent_that_goes_on_working_gets_its_time_again() {
+        // Ready once, then at work for longer than the hooks may take. The look
+        // that began in the meantime does not count.
+        let mut asked = 0;
+        let looks = std::cell::Cell::new(0);
+        let look = || {
+            looks.set(looks.get() + 1);
+            if looks.get() > 3 { Vec::new() } else { open() }
+        };
+        let agent = || {
+            asked += 1;
+            if asked == 2 {
+                std::thread::sleep(HASTE.hooks);
+                return Err("Updating".into());
+            }
+            Ok(())
+        };
+        assert_eq!(settle(&HASTE, look, agent), Ok(Vec::new()));
     }
 
     #[test]
