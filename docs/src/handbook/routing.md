@@ -75,6 +75,8 @@ set protocols ospf redistribute static
 set protocols ospf3 interface eth1 area 0.0.0.0     # IPv6
 ```
 
+If a neighbour stays in ExStart or Exchange, compare the MTU of both ends: a router accepts no neighbour whose interface MTU is larger than its own. Set the same MTU. Where that is not possible, `set protocols ospf mtu-ignore true` (also under `ospf3`) on the router with the smaller MTU accepts the neighbour. It applies to every OSPF interface, and packets larger than the MTU can still be lost.
+
 ### A link that comes up late {#late-links}
 
 A routing protocol does not need all its links when the routing daemon starts. It runs
@@ -92,7 +94,10 @@ Limit it to the intended interfaces. Babel on a transit link:
 ```text
 set protocols babel interface eth1
 set protocols babel network 10.0.0.0/24
+set protocols babel interface eth2 rxcost 512       # avoid this link
 ```
+
+`rxcost` is what it costs to receive on that interface, 1 to 65534, by default 256. The neighbours use it for the way towards this box; for the other direction, set it on the neighbour.
 
 ## VRRP (first-hop redundancy) {#vrrp}
 

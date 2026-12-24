@@ -2679,6 +2679,13 @@ pub fn page() -> String {
 
       <div class="tabpane hidden" data-tab="babel">
         <div class="card"><div class="grid" id="igp-babel"></div></div>
+        <div class="section">
+          <h3>Link costs</h3>
+          <span class="spacer"></span>
+          <button class="btn" id="togglebabelif" disabled data-config-loading aria-busy="true" title="Loading configuration…">New link cost</button>
+        </div>
+        <div class="card addpanel hidden" id="addbabelifpanel"></div>
+        <div id="babeliflist"></div>
         <div class="card"><h3>State</h3><pre class="out" id="show-babel">…</pre></div>
       </div>
 
@@ -5126,7 +5133,7 @@ const NUM = {{
   "check jitter": [0, null, "ms"], "check latency": [0, null, "ms"],
   "ethernet rx-usecs": [0, null, "µs"], "ethernet tx-usecs": [0, null, "µs"],
   // counts and weights
-  cost: [0, 65535], metric: [0, null], "redistribute-metric": [0, null],
+  cost: [0, 65535], rxcost: [1, 65534], metric: [0, null], "redistribute-metric": [0, null],
   "set metric": [0, null], "set add-metric": [0, null],
   "set preference": [0, null], distance: [1, 255],
   priority: [0, null], "router-priority": [0, 255],
@@ -8540,6 +8547,7 @@ const IGP_OSPF = [
   ["interface", "Interfaces", null, "list"], ["area", "Area"],
   ["network-type", "Network type", ["", "broadcast", "point-to-point"]],
   ["passive-interface", "Passive", null, "list"], ["vrf", "VRF"],
+  ["mtu-ignore", "Accept a larger MTU", ["", "true", "false"]],
   ["#", "How it is preferred"],
   ["cost", "Cost"], ["router-priority", "Priority"],
   ["stub-area", "Stub areas", null, "list"], ["nssa-area", "NSSA areas", null, "list"],
@@ -8565,6 +8573,7 @@ const IGP_OSPF3 = [
   ["interface", "Interfaces", null, "list"], ["area", "Area"],
   ["network-type", "Network type", ["", "broadcast", "point-to-point"]],
   ["instance-id", "Instance id"],
+  ["mtu-ignore", "Accept a larger MTU", ["", "true", "false"]],
   ["#", "How it is preferred"],
   ["cost", "Cost"], ["router-priority", "Priority"],
   ["#", "What it carries in"],
@@ -8694,6 +8703,7 @@ const IGP_RIPNG = [
   ["interface", "Interfaces", null, "list"], redist("rip"),
   ["redistribute-metric", "Redistribute metric"],
 ];
+const BABEL_LINK = [["rxcost", "Receive cost"]];
 const IGP_BABEL = [
   ["interface", "Interfaces", null, "list"], ["network", "Networks", null, "list"], ["router-id", "Router id"],
   redist("babel"), ["redistribute-metric", "Redistribute metric"],
@@ -9247,6 +9257,17 @@ async function refreshRouting() {{
   ]) {{
     settingsPanel(box, fields, fieldsOf(ls, path), path, label, shape);
   }}
+
+  renderObjects({{
+    listId: "babeliflist", required: "rxcost", toggleId: "togglebabelif",
+    toggleLabel: "New link cost", addId: "addbabelifpanel", noun: "Link cost",
+    fields: BABEL_LINK, nameHint: "eth2", nameLabel: "Interface",
+    nameHelp: "Babel runs on it, whether or not the list above names it.",
+    path: (n) => `protocols babel interface ${{n}}`,
+    rows: entriesUnder(ls, ["protocols", "babel", "interface"]),
+    badge: (r) => ({{ text: "cost " + r.rxcost }}),
+    empty: "Every link has the default cost of 256.",
+  }});
 
   // The two protocols that have objects as well as settings.
   renderObjects({{

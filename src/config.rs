@@ -375,6 +375,7 @@ port = 443
 # graceful-restart = true
 # bfd = true
 # vrf = "blue"
+# mtu-ignore = true             # accept a neighbour with a larger interface MTU
 # [[protocols.ospf.interface]]
 # name = "eth1"
 # area = "0.0.0.1"
@@ -2270,6 +2271,15 @@ pub struct Ospf {
     /// The VRF this OSPF instance runs in (a `[[protocols.vrf]]` name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrf: Option<String>,
+    /// Accept a neighbour whose interface MTU is larger than ours. The check
+    /// (RFC 2328 §10.6) keeps such an adjacency from forming, because packets
+    /// that do not fit would be lost.
+    #[serde(
+        default,
+        rename = "mtu-ignore",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub mtu_ignore: bool,
 }
 
 /// One OSPF/OSPFv3 interface placed in a specific area (`[[…ospf.interface]]`).
@@ -2329,6 +2339,15 @@ pub struct Ospf3 {
     /// Run a BFD session to each Full neighbour for fast failure detection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bfd: bool,
+    /// Accept a neighbour whose interface MTU is larger than ours. The check
+    /// (RFC 2328 §10.6) keeps such an adjacency from forming, because packets
+    /// that do not fit would be lost.
+    #[serde(
+        default,
+        rename = "mtu-ignore",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub mtu_ignore: bool,
 }
 
 /// RIP-family configuration shared by RIPv2, RIPng and Babel: which interfaces to
@@ -2362,6 +2381,21 @@ pub struct Rip {
     /// only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrf: Option<String>,
+    /// Interfaces with a cost of their own (Babel only). Babel runs on them
+    /// whether or not `interfaces` lists them, too.
+    #[serde(default, rename = "interface", skip_serializing_if = "Vec::is_empty")]
+    pub interface: Vec<BabelInterface>,
+}
+
+/// One Babel interface with settings of its own (`[[protocols.babel.interface]]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BabelInterface {
+    /// The interface name.
+    pub name: String,
+    /// What it costs to receive on this interface, 1 to 65534. The neighbours
+    /// use it as the cost of the link towards this box. Wren's default is 256.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rxcost: Option<u16>,
 }
 
 /// IS-IS configuration: the interfaces, this router's identity (system-id / area)
@@ -10590,6 +10624,14 @@ impl Appliance {
         if let Some(rip) = &self.protocols.rip {
             check_vrf_ref(&rip.vrf, "rip vrf")?;
         }
+        for (name, section) in [
+            ("rip", &self.protocols.rip),
+            ("ripng", &self.protocols.ripng),
+        ] {
+            if section.as_ref().is_some_and(|s| !s.interface.is_empty()) {
+                bail!("protocols {name}: only Babel has settings per interface");
+            }
+        }
         if let Some(ripng) = &self.protocols.ripng
             && (ripng.bfd
                 || ripng.vrf.is_some()
@@ -10607,6 +10649,14 @@ impl Appliance {
             }
             if let Some(rid) = &babel.router_id {
                 validate_ipv4(rid).with_context(|| "protocols babel router-id (dotted quad)")?;
+            }
+            for i in &babel.interface {
+                if matches!(i.rxcost, Some(0 | u16::MAX)) {
+                    bail!(
+                        "protocols babel interface {}: rxcost must be 1 to 65534",
+                        i.name
+                    );
+                }
             }
         }
         if let Some(isis) = &self.protocols.isis {

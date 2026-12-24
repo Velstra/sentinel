@@ -342,7 +342,8 @@ fn igp_neighbours(a: &Appliance) -> Vec<Neighbour<'_>> {
         on_links("rip", r.interfaces.iter().collect(), &v4);
     }
     if let Some(b) = p.babel.as_ref().filter(|b| b.bfd) {
-        on_links("babel", b.interfaces.iter().collect(), &v6);
+        let detailed = b.interface.iter().map(|i| &i.name);
+        on_links("babel", b.interfaces.iter().chain(detailed).collect(), &v6);
     }
     if let Some(i) = p.isis.as_ref().filter(|i| i.bfd) {
         on_links("isis", i.interfaces.iter().collect(), &either);

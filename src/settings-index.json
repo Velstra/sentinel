@@ -1,4 +1,6 @@
 [
+["Accept a larger MTU","routing:ospf","protocols ospf mtu-ignore"],
+["Accept a larger MTU","routing:ospf3","protocols ospf3 mtu-ignore"],
 ["Accept decap from","evpn","evpn srv6-peer"],
 ["Access concentrator","interfaces","interface <name> pppoe ac-name"],
 ["Account attribute","users","system aaa ldap <name> user-attribute"],
@@ -484,6 +486,7 @@
 ["Rapid commit","interfaces","interface <name> dhcpv6 rapid-commit"],
 ["Re-register every (seconds)","evpn","fabric reassert-interval"],
 ["Receive","routing:spb","protocols spb service <name> receive"],
+["Receive cost","routing:babel","protocols babel interface <name> rxcost"],
 ["Redistribute","routing:babel","protocols babel redistribute"],
 ["Redistribute","routing:bgp","protocols bgp redistribute"],
 ["Redistribute","routing:isis","protocols isis redistribute"],

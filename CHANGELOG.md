@@ -99,6 +99,14 @@
   It never carries a secret, and neither does the journal any more: a TOML
   error used to log the line it was on, which could hold a key or a password.
 
+- **OSPF with a neighbour of a larger MTU** (`protocols ospf mtu-ignore`, also
+  under `ospf3`), for the router with the smaller MTU. Without it, such an
+  adjacency stays in ExStart or Exchange.
+- **A cost per Babel link** (`protocols babel interface <if> rxcost <n>`, default
+  256). The console has it under Routing → Babel → Link costs.
+- **`delete protocols babel interface <if>`** takes one interface out; before,
+  only the whole list could be cleared.
+
 - **Multihop BFD (RFC 5883) for BGP neighbours behind other routers.**
   `protocols bgp neighbor <ip> bfd-multihop` and `bfd-min-ttl`, and the timing
   under `protocols bfd multihop` (`min-tx`, `min-rx`, `detect-mult`). Without

@@ -366,6 +366,7 @@ protocols min-tx
 protocols mld
 protocols mode
 protocols mt-id
+protocols mtu-ignore
 protocols multicast-entries
 protocols multipath
 protocols network
@@ -400,6 +401,7 @@ protocols router-priority
 protocols rp-address
 protocols rtr
 protocols rtr-refresh
+protocols rxcost
 protocols shutdown
 protocols sp-source-id
 protocols spt-threshold

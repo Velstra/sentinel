@@ -336,6 +336,8 @@ struct WrenOspf {
     #[serde(skip_serializing_if = "Option::is_none")]
     vrf: Option<String>,
     // Array-of-tables — must serialize after every scalar field of `[ospf]`.
+    #[serde(rename = "mtu-ignore", skip_serializing_if = "std::ops::Not::not")]
+    mtu_ignore: bool,
     #[serde(rename = "interface", skip_serializing_if = "Vec::is_empty")]
     interface: Vec<WrenOspfInterface>,
 }
@@ -384,6 +386,8 @@ struct WrenOspf3 {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     bfd: bool,
     // Array-of-tables — must serialize after every scalar field of `[ospf3]`.
+    #[serde(rename = "mtu-ignore", skip_serializing_if = "std::ops::Not::not")]
+    mtu_ignore: bool,
     #[serde(rename = "interface", skip_serializing_if = "Vec::is_empty")]
     interface: Vec<WrenOspfInterface>,
 }
@@ -410,6 +414,9 @@ struct WrenRip {
     bfd: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     vrf: Option<String>,
+    /// Babel only.
+    #[serde(rename = "interface", skip_serializing_if = "Vec::is_empty")]
+    interface: Vec<crate::config::BabelInterface>,
 }
 
 #[derive(Debug, Serialize)]
@@ -990,6 +997,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         graceful_restart_period: o.graceful_restart_period,
         bfd: o.bfd,
         vrf: o.vrf.clone(),
+        mtu_ignore: o.mtu_ignore,
         interface: ospf_interfaces(&o.interface),
     });
 
@@ -1013,6 +1021,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
             .collect(),
         redistribute_metric: o.redistribute_metric,
         bfd: o.bfd,
+        mtu_ignore: o.mtu_ignore,
         interface: ospf_interfaces(&o.interface),
     });
 
@@ -1028,6 +1037,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         redistribute_metric: r.redistribute_metric,
         bfd: r.bfd,
         vrf: r.vrf.clone(),
+        interface: Vec::new(),
     });
     let ripng = p.ripng.as_ref().map(|r| WrenRip {
         enabled: true,
@@ -1038,6 +1048,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         redistribute_metric: r.redistribute_metric,
         bfd: false,
         vrf: None,
+        interface: Vec::new(),
     });
     let babel = p.babel.as_ref().map(|r| WrenRip {
         enabled: true,
@@ -1048,6 +1059,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         redistribute_metric: r.redistribute_metric,
         bfd: r.bfd,
         vrf: r.vrf.clone(),
+        interface: r.interface.clone(),
     });
 
     let isis = p.isis.as_ref().map(|i| WrenIsis {
@@ -1745,6 +1757,48 @@ virtual-address = ["10.0.0.254"]
             .unwrap();
         assert!(!ripng.contains("bfd"), "ripng must not emit bfd:\n{ripng}");
         assert!(!ripng.contains("vrf"), "ripng must not emit vrf:\n{ripng}");
+    }
+
+    #[test]
+    fn mtu_ignore_and_rxcost_are_rendered_only_when_set() {
+        let plain = r#"
+[system]
+hostname = "r1"
+[protocols]
+router-id = "10.0.0.1"
+[protocols.ospf]
+interfaces = ["eth1"]
+[protocols.ospf3]
+interfaces = ["eth1"]
+[protocols.babel]
+interfaces = ["eth1"]
+"#;
+        let out = compile_wren(&Appliance::from_toml(plain).unwrap());
+        let out = out.to_toml().unwrap();
+        assert!(!out.contains("mtu-ignore"), "{out}");
+        assert!(!out.contains("[[babel.interface]]"), "{out}");
+
+        let set = plain
+            .replace("[protocols.ospf]", "[protocols.ospf]\nmtu-ignore = true")
+            .replace("[protocols.ospf3]", "[protocols.ospf3]\nmtu-ignore = true")
+            + "[[protocols.babel.interface]]\nname = \"eth2\"\nrxcost = 96\n";
+        let out = compile_wren(&Appliance::from_toml(&set).unwrap());
+        let out = out.to_toml().unwrap();
+        assert_eq!(out.matches("mtu-ignore = true").count(), 2, "{out}");
+        let babel = "[[babel.interface]]\nname = \"eth2\"\nrxcost = 96";
+        assert!(out.contains(babel), "{out}");
+
+        for (from, to) in [
+            ("rxcost = 96", "rxcost = 0"),
+            ("rxcost = 96", "rxcost = 65535"),
+            (
+                "[[protocols.babel.interface]]",
+                "[[protocols.rip.interface]]",
+            ),
+        ] {
+            let refused = Appliance::from_toml(&set.replace(from, to));
+            assert!(refused.and_then(|a| a.validate()).is_err(), "{to}");
+        }
     }
 
     #[test]

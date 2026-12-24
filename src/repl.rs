@@ -3671,6 +3671,10 @@ const OSPF_FIELDS: &[Cand] = &[
         "graceful-restart-period",
         "the advertised grace period (seconds)",
     ),
+    (
+        "mtu-ignore",
+        "accept a neighbour with a larger MTU (true/false)",
+    ),
     ("bfd", "run a BFD session to each neighbour (true/false)"),
     ("vrf", "the VRF this instance runs in"),
 ];
@@ -3683,6 +3687,10 @@ const OSPF3_FIELDS: &[Cand] = &[
     ("instance-id", "the OSPFv3 Instance ID"),
     ("redistribute", "inject a route source (static)"),
     ("redistribute-metric", "metric for redistributed routes"),
+    (
+        "mtu-ignore",
+        "accept a neighbour with a larger MTU (true/false)",
+    ),
     ("bfd", "run a BFD session to each neighbour (true/false)"),
 ];
 const OSPF_IFACE_FIELDS: &[Cand] = &[("area", "the area this interface belongs to (dotted quad)")];
@@ -3710,8 +3718,12 @@ const RIPNG_FIELDS: &[Cand] = &[
     ("redistribute", "inject a route source"),
     ("redistribute-metric", "metric for redistributed routes"),
 ];
+const BABEL_IFACE_FIELDS: &[Cand] = &[(
+    "rxcost",
+    "what it costs to receive here, 1-65534 (default 256)",
+)];
 const BABEL_FIELDS: &[Cand] = &[
-    ("interface", "a NIC Babel runs on"),
+    ("interface", "a NIC Babel runs on (add `rxcost <n>`)"),
     ("network", "a prefix to originate"),
     ("router-id", "the Babel Router-ID (dotted quad)"),
     ("redistribute", "inject a route source"),
@@ -5775,7 +5787,7 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
             "set",
             "protocols",
             "ospf",
-            "auth-replay-protection" | "graceful-restart" | "bfd",
+            "auth-replay-protection" | "graceful-restart" | "mtu-ignore" | "bfd",
         ] => BOOLS,
         // A per-interface area: `ospf interface <name> area <id>`.
         [
@@ -5788,10 +5800,11 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set" | "delete", "protocols", "ospf3"] => OSPF3_FIELDS,
         ["set", "protocols", "ospf3", "redistribute"] => REDIST,
         ["set", "protocols", "ospf3", "network-type"] => OSPF_NETWORK_TYPES,
-        ["set", "protocols", "ospf3", "bfd"] => BOOLS,
+        ["set", "protocols", "ospf3", "mtu-ignore" | "bfd"] => BOOLS,
         ["set" | "delete", "protocols", "rip"] => RIP_FIELDS,
         ["set" | "delete", "protocols", "ripng"] => RIPNG_FIELDS,
         ["set" | "delete", "protocols", "babel"] => BABEL_FIELDS,
+        ["set" | "delete", "protocols", "babel", "interface", _name] => BABEL_IFACE_FIELDS,
         [
             "set",
             "protocols",
@@ -6017,6 +6030,7 @@ fn value_hint(field: &str) -> &'static [Cand] {
         | "max-prefix"
         | "max-length"
         | "redistribute-metric"
+        | "rxcost"
         | "stub-default-cost"
         | "spt-threshold"
         | "cache-size"

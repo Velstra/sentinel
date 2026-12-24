@@ -286,6 +286,14 @@ fn every_protocol_that_runs_bfd_is_asked_for() {
     assert_eq!(said(&off), [""; 0]);
 }
 
+/// Babel also runs on a link that only its own cost names.
+#[test]
+fn a_babel_link_with_a_cost_is_asked_for_too() {
+    let babel = "[protocols.babel]\nbfd = true\n[[protocols.babel.interface]]\nname = \"eth1\"\nrxcost = 96\n";
+    let all = said(&edge("drop", babel));
+    assert!(all.iter().any(|s| s.contains("babel on eth1")), "{all:?}");
+}
+
 /// Nothing is said about a neighbour whose way in is not known.
 #[test]
 fn a_neighbour_that_may_come_in_another_way_draws_no_warning() {
