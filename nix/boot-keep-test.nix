@@ -51,6 +51,7 @@ in pkgs.testers.runNixOSTest {
       imports = [ (image old "1-qa-old") ];
       system.name = "machine";
       virtualisation.qemu.options = [ "-device qemu-xhci,id=update-usb" ];
+      environment.etc."qa-refused.toml".source = refused;
       environment.etc."qa-release-proof".source = pkgs.runCommand "qa-keep-release-proof"
         { nativeBuildInputs = [ pkgs.openssl ]; } ''
           mkdir -p $out
@@ -103,7 +104,7 @@ in pkgs.testers.runNixOSTest {
         machine.succeed(f"printf '%s\\n' {rule} commit save exit | sentinel configure")
 
     with subtest("the file also holds a rule and a key a commit refuses now"):
-        machine.succeed(f"cat ${refused} >> {saved}")
+        machine.succeed(f"cat /etc/qa-refused.toml >> {saved}")
         machine.fail(f"sentinel config check {saved}")
 
     with subtest("the updater writes the new image from the command line"):

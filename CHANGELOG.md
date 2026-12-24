@@ -126,6 +126,17 @@
   console and history, and on an interface the settings under `offload`,
   `ethernet`, `ip`, `ipv6`, `dhcp` and others.
 - **`delete system metrics enable`** works; it was offered and refused.
+- **An update stays when the saved configuration holds something this version
+  refuses at commit**, for example a BFD key that cannot be used. The box runs
+  such a file as the boot always did, and the update was undone although
+  everything worked. What the boot left out or replaced is named by
+  `show system`, the console, the journal and once by the alert targets. An
+  update is still undone if the file does not load or holds a setting the image
+  does not know; the message names the setting.
+- **Until the first commit after such a boot**, the firewall refresh, alerts,
+  the health view, the update channel, telemetry, fleet check-in and a change
+  with confirmation from the console refused the saved file. They read it as the
+  boot applied it.
 - **Routing daemon fixes from the new wren pin.**
   - IS-IS and SPB: a PSNP that acknowledges an LSP no longer makes the
     router send that LSP again. Two routers on a point-to-point link could
