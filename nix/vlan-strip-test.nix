@@ -7,7 +7,8 @@
 # tags off as the real one does, and runs XDP in its driver.
 #
 # The host behind the trunk sends UDP to a host on the LAN all the time, without a
-# tag and with one: 9998 is accepted from both zones, 9999 from the parent's only.
+# tag and with one: 9998 is accepted from both zones, 9999 from the parent's only
+# and 9997 from the VLAN's only.
 #
 # With `bond` the parent is a bond. The setting belongs on its members then, and on
 # one that joins later before it carries anything.
@@ -31,7 +32,7 @@ let
     for source in ("10.2.0.2", "10.20.0.2"):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind((source, 0))
-        flows += [(s, port) for port in (9998, 9999)]
+        flows += [(s, port) for port in (9997, 9998, 9999)]
     while True:
         for s, port in flows:
             try:
@@ -44,7 +45,7 @@ let
     import select, socket
 
     sockets = {}
-    for port in (9998, 9999):
+    for port in (9997, 9998, 9999):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind(("0.0.0.0", port))
         sockets[s] = port
@@ -150,6 +151,8 @@ pkgs.testers.runNixOSTest {
         fw.sleep(5)
         if found := count(9999, GUESTS):
             problems.append(f"{what}: {found} packets of the VLAN passed by the zone of the parent")
+        if not count(9997, GUESTS):
+            problems.append(f"{what}: the zone of the parent refused what the zone of the VLAN accepts")
         if found_on := strips():
             problems.append(f"{what}: {found_on} still take the tags off")
 
@@ -169,7 +172,7 @@ pkgs.testers.runNixOSTest {
         out = configure(
             f"set interface {PARENT}.20 zone guests", f"set interface {PARENT}.20 address 10.20.0.1/24",
             "set firewall rule guests from guests", "set firewall rule guests proto udp",
-            "set firewall rule guests port 9998", "set firewall rule guests action accept",
+            "set firewall rule guests port 9997-9998", "set firewall rule guests action accept",
         )
         assert "rxvlan" not in out, out
         check("commit")
