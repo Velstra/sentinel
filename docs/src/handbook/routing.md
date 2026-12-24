@@ -86,7 +86,9 @@ minutes, so OSPF may stay off that long on a line that reconnects all the time.
 `journalctl -u sentinel-routing-watch` all of them.
 
 On the active member of an HA pair the restart hands the virtual addresses to the
-other member, and back if the member preempts.
+other member, and back if the member preempts. With a witness the restarted member
+can also be the first to get them again. Nobody answers for them until one of the
+two has them.
 
 ## RIP / RIPng / Babel / IS-IS
 
