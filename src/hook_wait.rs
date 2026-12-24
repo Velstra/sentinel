@@ -6,7 +6,7 @@
 //! wait goes through this module, so that there is one answer to "is this link
 //! filtered".
 //!
-//! The answer is read from the kernel (the hooks the agent pinned, on the link
+//! The answer is read from the kernel (the hooks attached to the link
 //! as it exists now) and from the agent's `status`. Nothing here asks the agent
 //! to do anything: it hooks a new link by itself within its two-second poll,
 //! and a request to reconcile would also raise links an operator took down.
@@ -19,8 +19,9 @@ use std::{
 
 use anyhow::{Context, Result};
 
+use crate::attached_hooks::{AttachedHooks, attached_hooks};
 use crate::config::{Appliance, Interface};
-use crate::held_links::{HELD_ALERT_AFTER, HELD_STATE, PinnedHooks, pinned_hooks};
+use crate::held_links::{HELD_ALERT_AFTER, HELD_STATE, link_index};
 
 /// How long a PPP session waits for its hooks. The peer gives up on a session
 /// that does not negotiate after about 30 s (RFC 1661: ten requests, 3 s
@@ -99,13 +100,14 @@ pub(crate) fn filtered(link: &str) -> Result<(), String> {
         .map_err(|error| format!("{error:#}"))?
         .ok_or("the firewall's configuration does not name it")?;
     // The hooks first: the agent answers only once it is through with a change.
-    let hooks = pinned_hooks(link);
+    let index = link_index(link).ok_or("the link does not exist")?;
+    let hooks = attached_hooks(index);
     judge(needs, hooks, &crate::velstra::query("status"))
 }
 
 /// Whether `hooks` are what the link needs and the agent is ready. An agent that
 /// is not is the better reason, so it is looked at first.
-fn judge(needs: Needs, hooks: PinnedHooks, status: &Result<String>) -> Result<(), String> {
+fn judge(needs: Needs, hooks: AttachedHooks, status: &Result<String>) -> Result<(), String> {
     firewall_ready(status)?;
     if !hooks.ingress {
         return Err("the firewall has not hooked it".into());
@@ -410,11 +412,7 @@ zone = "lan"
     #[test]
     fn a_link_is_filtered_with_every_hook_it_needs_and_a_ready_agent() {
         let ready = Ok("Ready\n".to_owned());
-        let with = |ingress, egress| PinnedHooks {
-            ingress,
-            egress,
-            ..PinnedHooks::default()
-        };
+        let with = |ingress, egress| AttachedHooks { ingress, egress };
         let both = Needs::IngressAndEgress;
         assert!(judge(both, with(true, true), &ready).is_ok());
         assert!(judge(Needs::Ingress, with(true, false), &ready).is_ok());

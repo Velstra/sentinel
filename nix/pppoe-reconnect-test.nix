@@ -393,6 +393,20 @@ pkgs.testers.runNixOSTest {
         fw.sleep(5)
         check("zone added")
 
+    with subtest("a line whose name has a dot"):
+        concentrator.succeed("systemctl stop sender.service")
+        configure(
+            "delete interface ppp0", "set interface dsl.7 type pppoe", "set interface dsl.7 parent eth2",
+            "set interface dsl.7 zone wan", "set interface dsl.7 pppoe username testuser",
+            "set interface dsl.7 pppoe password testpass",
+        )
+        truncate()
+        concentrator.succeed("systemctl start sender.service")
+        fw.wait_until_succeeds("ip -4 -o address show dev dsl.7 | grep -q 'inet 10[.]'", timeout=60)
+        fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=60)
+        fw.sleep(5)
+        check("name with a dot")
+
     assert not problems, "\n".join(problems)
   '';
 }

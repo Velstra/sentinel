@@ -205,15 +205,15 @@ const PINNED_LINKS: &str = "/sys/fs/bpf/velstra/links";
 
 /// The hooks pinned for a link that are attached to the link as it exists now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PinnedHooks {
-    pub(crate) ingress: bool,
-    pub(crate) egress: bool,
+struct PinnedHooks {
+    ingress: bool,
+    egress: bool,
     /// A pin is left from an earlier device of this name, or cannot be read.
-    pub(crate) stale: bool,
+    stale: bool,
 }
 
 /// The hooks a persisting agent has on `link`.
-pub(crate) fn pinned_hooks(link: &str) -> PinnedHooks {
+fn pinned_hooks(link: &str) -> PinnedHooks {
     read_pinned_hooks(link, PINNED_LINKS, link_index, pinned_link_ifindex)
 }
 
@@ -257,7 +257,7 @@ fn still_enforced(hooks: PinnedHooks) -> bool {
     hooks.ingress && !hooks.stale
 }
 
-fn link_index(name: &str) -> Option<u32> {
+pub(crate) fn link_index(name: &str) -> Option<u32> {
     std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))
         .ok()?
         .trim()
