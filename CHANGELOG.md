@@ -99,6 +99,8 @@
   zone for a trunk whose VLAN already had one, and the commit still reported
   success. Such a commit now fails, names the link and the reason, and puts the
   previous configuration back. A link that is absent or down fails nothing.
+  It fails as well if a NIC joins a bridge and still has the packet filter of the
+  zone it had before.
 - **A port that leaves a bond is set down first.** It comes up again on its own
   settings, with a zone once the firewall is active on it.
 - **A VLAN whose zone cannot be enforced on its bond is refused.** On bonds of

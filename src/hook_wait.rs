@@ -241,8 +241,8 @@ pub(crate) struct Findings {
     pub(crate) warnings: Vec<(String, String)>,
 }
 
-/// Look at the hooks of `links`, and at the `members` (`port=bond`) that a hook
-/// can keep out of their bond. The hooks are root's to read, so an operator's
+/// Look at the hooks of `links`, and at the `members` (`port=bond` or
+/// `port=bridge`) that must not have one of their own. The hooks are root's to read, so an operator's
 /// commit has it done by [`check_hooks`].
 pub(crate) fn look(links: &[&str], members: &[String]) -> Result<Findings> {
     if crate::system::is_root() {
@@ -309,20 +309,33 @@ fn explain(open: Vec<(String, String)>, agent: &str, links: &[&str]) -> Findings
     }
 }
 
-/// Whether `member` (`port=bond`) is not in its bond while it has a hook of its
-/// own: the kernel does not take such a link into a bond that has one.
+/// Whether `member` (`port=bond` or `port=bridge`) still has a hook from a zone
+/// of its own.
 fn kept_out(member: &str) -> Option<(String, String)> {
-    let (port, bond) = member.split_once('=')?;
-    let master = std::fs::read_link(format!("/sys/class/net/{port}/master")).ok();
-    let joined = master.is_some_and(|path| path.file_name() == Some(bond.as_ref()));
+    let (port, upper) = member.split_once('=')?;
     let hooked = device(port).is_some_and(|index| attached_hooks(index).ingress);
-    (!joined && device(bond).is_some() && hooked).then(|| {
-        let why = format!(
-            "it still has its packet filter and cannot join {bond}. Remove the zone from {port}, \
-             commit, save and reboot. Then add {port} to {bond}"
-        );
-        (port.to_owned(), why)
-    })
+    if !hooked || device(upper).is_none() {
+        return None;
+    }
+    let master = std::fs::read_link(format!("/sys/class/net/{port}/master")).ok();
+    let joined = master.is_some_and(|path| path.file_name() == Some(upper.as_ref()));
+    let bridge = Path::new(&format!("/sys/class/net/{upper}/bridge")).exists();
+    Some((port.to_owned(), old_filter(port, upper, joined, bridge)?))
+}
+
+/// What is wrong with a `port` that still has a hook of its own. The kernel does
+/// not take it into a bond that has one. A bridge takes it, but then the old
+/// hook judges the traffic of the port in place of the bridge's zone.
+fn old_filter(port: &str, upper: &str, joined: bool, bridge: bool) -> Option<String> {
+    let effect = match (bridge, joined) {
+        (true, _) => format!(", which judges its traffic before {upper} does"),
+        (false, false) => format!(" and cannot join {upper}"),
+        (false, true) => return None,
+    };
+    Some(format!(
+        "it still has its packet filter{effect}. Remove the zone from {port}, \
+         commit, save and reboot. Then add {port} to {upper}"
+    ))
 }
 
 /// `sentinel run-hooked`, the main process of a radio's unit: run `command` once
@@ -788,6 +801,18 @@ zone = "lan"
     fn a_device_is_found_by_its_name() {
         assert!(device("lo").is_some());
         assert_eq!(device("no-such-link"), None);
+    }
+
+    #[test]
+    fn an_old_filter_is_reported_unless_the_bond_took_the_port() {
+        let bond = old_filter("eth8", "bond0", false, false).unwrap();
+        assert!(bond.starts_with("it still has its packet filter and cannot join bond0. Remove"));
+        assert_eq!(old_filter("eth8", "bond0", true, false), None);
+        for joined in [false, true] {
+            let bridge = old_filter("eth8", "br0", joined, true).unwrap();
+            assert!(bridge.contains("filter, which judges its traffic before br0 does. Remove"));
+            assert!(bridge.ends_with("save and reboot. Then add eth8 to br0"));
+        }
     }
 
     #[test]

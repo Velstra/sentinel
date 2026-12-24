@@ -1,19 +1,27 @@
 # A commit may not report success while a zoned link is up and not filtered.
 #
-# Each case below is a change that the data plane may be unable to follow. Both
-# ends are fine: the commit fails, names the link and puts the old configuration
-# back, or the link is filtered when the commit returns. What is not fine is a
-# commit that succeeds with an open link.
+# Some cases below are a change that the data plane may be unable to follow. There
+# both ends are fine: the commit fails, names the link and puts the old
+# configuration back, or the link is filtered when the commit returns. What is not
+# fine is a commit that succeeds with an open link.
 { pkgs, self }:
 let
   lib = pkgs.lib;
+  # Somebody else's XDP program. The kernel does not let a second one on the card.
+  foreign = pkgs.runCommand "foreign-xdp" { } ''
+    cat > foreign.c <<'C'
+    __attribute__((section("xdp"), used)) int foreign(void *frame) { return 2; }
+    char _license[] __attribute__((section("license"), used)) = "GPL";
+    C
+    ${pkgs.llvmPackages.clang-unwrapped}/bin/clang -O2 -target bpf -c foreign.c -o $out
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "sentinel-commit-hooks";
   globalTimeout = 1200;
   nodes.fw = {
     imports = [ self.nixosModules.sentinel ];
-    virtualisation.vlans = [ 1 2 3 4 5 6 7 ];
+    virtualisation.vlans = [ 1 2 3 4 5 6 7 8 9 ];
     virtualisation.memorySize = 2048;
     networking.firewall.enable = lib.mkForce false;
     networking.useDHCP = false;
@@ -33,6 +41,8 @@ pkgs.testers.runNixOSTest {
         { name = "eth6"; }
         { name = "br0"; type = "bridge"; member = [ "eth6" ]; zone = "lan"; address = "10.6.0.1/24"; }
         { name = "eth7"; address = "10.7.0.1/24"; }
+        { name = "eth8"; address = "10.8.0.1/24"; }
+        { name = "eth9"; address = "10.9.0.1/24"; }
       ];
       zone = { lan = { }; guests = { }; wan = { }; };
       firewall = { default_action = "drop"; stateful = true; };
@@ -94,7 +104,21 @@ pkgs.testers.runNixOSTest {
         out = configure("set interface eth1 description office")
         assert "not active" not in out, out
         out = configure("set interface eth7 zone lan")
-        assert hooked("eth7"), out
+        assert "commit ok" in out and hooked("eth7"), out
+
+    with subtest("a new VLAN with a zone, whose name has a dot"):
+        out = configure("set interface eth8.30 zone guests", "set interface eth8.30 address 10.30.8.1/24")
+        assert "commit ok" in out and is_up("eth8.30") and hooked("eth8.30"), out
+
+    with subtest("the hook cannot go on"):
+        before = running()
+        fw.succeed("ip link set dev eth9 xdpdrv obj ${foreign} sec xdp")
+        out = configure("set interface eth9 zone lan")
+        assert "is not active on a link that is up" in out and "eth9" in out, out
+        assert running() == before, "refused, but the configuration changed"
+        fw.succeed("ip link set dev eth9 xdpdrv off")
+        out = configure("set interface eth9 zone lan")
+        assert "commit ok" in out and hooked("eth9"), out
 
     with subtest("a zone for a trunk that is up and has a VLAN with a zone"):
         either("trunk", "eth2", "set interface eth2 zone lan")
@@ -106,10 +130,16 @@ pkgs.testers.runNixOSTest {
         if "still has its packet filter" not in out and "bond0" not in master:
             problems.append(f"bond member: eth3 did not join, and nobody said so: {out}")
 
+    with subtest("a NIC with a filter of its own joins a bridge with a zone"):
+        out = either("bridge member", "eth3", "delete interface eth3", "set interface eth3 description port",
+                     "set interface br0 member eth3")
+        assert "still has its packet filter" in out, out
+
     with subtest("a port that is up joins a bridge with a zone"):
-        fw.succeed("ip link set eth7 up")
-        either("bridge port", "br0", "delete interface eth7", "set interface eth7 description port",
-               "set interface br0 member eth7")
+        assert is_up("eth8")
+        out = configure("delete interface eth8.30", "delete interface eth8 address", "set interface br0 member eth8")
+        assert "commit ok" in out and hooked("br0") and is_up("br0"), out
+        assert "br0" in fw.succeed("readlink /sys/class/net/eth8/master")
 
     with subtest("a member is down before it leaves its bond"):
         fw.succeed("systemd-run --unit=links sh -c '${pkgs.iproute2}/bin/ip -o monitor link dev eth5 > /run/links'")
@@ -131,9 +161,12 @@ pkgs.testers.runNixOSTest {
             assert word in out, out
         fw.fail("ip link show bond0.30")
 
+    # Another bond of that kind: balance-alb takes no member without a link speed,
+    # and the emulated cards have none.
     with subtest("a saved configuration like that boots and says so"):
         configure("set interface bond0.30 zone wan", "set interface bond0.30 address 10.30.0.1/24",
-                  "set interface bond0 bond-mode balance-alb", "commit", "save")
+                  "set interface bond0 bond-mode balance-xor", "set interface bond0 bond hash-policy vlan+srcmac",
+                  "commit", "save")
         fw.succeed(
             "${pkgs.python3}/bin/python3 -c 'import re,sys; p=\"/var/lib/sentinel/appliance.toml\"; t=open(p).read(); "
             "i=t.index(\"name = \\\"bond0.30\\\"\"); t=t[:i]+t[i:].replace(\"zone = \\\"wan\\\"\",\"zone = \\\"guests\\\"\",1); open(p,\"w\").write(t)'"
@@ -143,6 +176,9 @@ pkgs.testers.runNixOSTest {
         fw.wait_for_unit("multi-user.target")
         fw.wait_until_succeeds(ingress("bond0.30"), timeout=120)
         fw.succeed("journalctl -b -t sentinel-boot | grep 'bond0.30: its zone guests cannot be enforced' >/dev/null")
+        # The first boot of a new image is judged by this. A box with such a
+        # configuration must not fall back to the old one.
+        fw.succeed("${pkgs.python3}/bin/python3 -I ${./boot-health.py} verify >&2")
         fw.succeed("su admin -c 'sentinel show system' | grep 'bond0.30: its zone guests cannot be enforced' >/dev/null")
 
     print("\n".join(problems))

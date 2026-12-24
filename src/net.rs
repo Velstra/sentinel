@@ -4943,16 +4943,24 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
     Ok(())
 }
 
-/// Look at every zoned link, and at the members of the bonds with a zone.
+/// Look at every zoned link, at the members of the bonds with a zone, and at the
+/// ports of the bridges that have no zone of their own.
 fn look_at_hooks(appliance: &Appliance) -> Result<crate::hook_wait::Findings> {
     let zoned = || {
         let enabled = appliance.interfaces.iter().filter(|i| !i.disabled);
         enabled.filter(|i| i.zone.is_some())
     };
     let links: Vec<&str> = zoned().map(|i| i.name.as_str()).collect();
+    let ports = |upper: &Interface| -> Vec<String> {
+        let own_zone = |port: &str| upper.is_bridge() && links.contains(&port);
+        let ports = upper.members.iter().filter(|port| !own_zone(port));
+        ports.map(|port| format!("{port}={}", upper.name)).collect()
+    };
+    let bridges = appliance.interfaces.iter().filter(|i| i.is_bridge());
     let members: Vec<String> = zoned()
         .filter(|i| i.is_bond())
-        .flat_map(|bond| bond.members.iter().map(|m| format!("{m}={}", bond.name)))
+        .chain(bridges.filter(|i| !i.disabled))
+        .flat_map(ports)
         .collect();
     crate::hook_wait::look(&links, &members)
 }
