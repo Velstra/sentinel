@@ -153,6 +153,25 @@ class BootHealthTests(unittest.TestCase):
                 self.assertFalse(health.verify(path, path, "sentinel", "systemctl", "ip", 0.01))
                 pending.assert_not_called()
 
+    def test_the_runtime_is_compared_anew_on_every_look(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config, runtime = Path(directory) / "appliance.toml", Path(directory) / "velstra.toml"
+            config.write_text('[system]\nhostname="boot-test"\n')
+            runtime.write_text('dst="198.51.100.7/32"\n')
+            answers = [b"", b'dst="198.51.100.7/32"\n']
+            compiles = []
+            def run(command, **kwargs):
+                if "compile" in command:
+                    compiles.append(command)
+                    return subprocess.CompletedProcess(command, 0, answers[len(compiles) - 1], b"")
+                return subprocess.CompletedProcess(command, 0, b"[]", b"")
+            with patch.object(health.subprocess, "run", side_effect=run), \
+                    patch.object(health, "query", return_value=b"no vrfs configured\n"), \
+                    patch.object(health.time, "sleep"):
+                self.assertTrue(health.verify(config, runtime, "sentinel", "systemctl", "ip", 60))
+            wanted = ["sentinel", "compile", "--filled-like", str(runtime), str(config)]
+            self.assertEqual(compiles, [wanted] * 2)
+
     def test_api_and_dataplane_are_required_only_when_configured(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "runtime.toml"

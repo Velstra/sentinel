@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **An update stays on a box with a filled DNS, feed or VPN user group.** The
+  check that makes an updated image permanent compares the running firewall with
+  the saved configuration. It left out the addresses such a group is filled
+  with at run time, so a healthy box failed it: the new image was given up after
+  its boot tries, and the console refused to start an update. The runtime file
+  now says which addresses it was rendered with, and the check uses those.
 - **Multi-WAN sets the default route after a boot.** The daemon starts
   before the uplinks have an address. It tried to set the default route once
   at that moment, discarded the error and did not try again until an uplink

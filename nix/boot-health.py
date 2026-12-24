@@ -183,6 +183,13 @@ def pending(desired: dict, compiled: dict, systemctl: str, ip: str,
     return failures
 
 
+def rendered(sentinel: str, config: Path, runtime: Path) -> dict:
+    """What `config` renders to, with the groups `runtime` was filled with."""
+    result = subprocess.run([sentinel, "compile", "--filled-like", str(runtime), str(config)],
+                            capture_output=True, timeout=15, check=True)
+    return tomllib.loads(result.stdout.decode())
+
+
 def verify(config: Path, runtime: Path, sentinel: str, systemctl: str,
            ip: str, timeout: float) -> bool:
     return assess(config, runtime, sentinel, systemctl, ip, timeout) is None
@@ -204,15 +211,15 @@ def assess(config: Path, runtime: Path, sentinel: str, systemctl: str,
             return HARDWARE
         print("boot health: saved configuration failed validation", file=sys.stderr)
         return OTHER
-    result = subprocess.run([sentinel, "compile", str(config)],
-                            capture_output=True, timeout=15, check=True)
     desired = tomllib.loads(original.decode())
-    compiled = tomllib.loads(result.stdout.decode())
     deadline = time.monotonic() + timeout
     while True:
         if config.read_bytes() != original:
             print("boot health: configuration changed during assessment", file=sys.stderr)
             return OTHER
+        # Rendered anew each time: a group refresh, a VPN session or a schedule
+        # can change the runtime while this waits.
+        compiled = rendered(sentinel, config, runtime)
         try:
             failures = pending(desired, compiled, systemctl, ip, runtime)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

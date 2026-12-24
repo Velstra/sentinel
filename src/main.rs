@@ -40,6 +40,7 @@ mod escalate;
 mod factory_seed;
 mod feed;
 mod fieldcheck;
+mod filled_groups;
 mod fleet;
 mod grammar_walk;
 mod ha;
@@ -449,6 +450,10 @@ enum Command {
         /// printable without running that program.
         #[arg(long)]
         routing: bool,
+        /// Fill DNS, feed and VPN user groups with the addresses that this
+        /// runtime file was rendered with. For the boot verdict.
+        #[arg(long, hide = true, conflicts_with = "routing")]
+        filled_like: Option<PathBuf>,
     },
     /// Seed the running system from a config at boot: set the hostname and write
     /// the agent config (no reload — the agent starts after). Used by the
@@ -990,9 +995,17 @@ async fn main() -> Result<()> {
         }
         Command::Clear { args } => clear_op(&args),
         Command::Config { action } => config_cmd(action),
-        Command::Compile { file, routing } => {
+        Command::Compile {
+            file,
+            routing,
+            filled_like,
+        } => {
             let appliance = Appliance::load(&file)?;
-            if routing {
+            if let Some(runtime) = filled_like {
+                let runtime = std::fs::read_to_string(&runtime)
+                    .with_context(|| format!("reading {}", runtime.display()))?;
+                print!("{}", filled_groups::render_like(&appliance, &runtime)?);
+            } else if routing {
                 print!("{}", wren::compile_wren(&appliance).to_toml()?);
             } else {
                 print!("{}", compile::compile(&appliance).to_toml()?);
@@ -1587,7 +1600,7 @@ fn install_compiled(
     if let Some(w) = clock::schedule_warning(appliance) {
         eprintln!("warning: {w}");
     }
-    let rendered = compile::compile(appliance).to_toml()?;
+    let rendered = filled_groups::render(appliance)?;
     let previous = std::fs::read(out).ok();
     if skip_unchanged && previous.as_deref() == Some(rendered.as_bytes()) {
         return Ok(false);
@@ -1766,9 +1779,7 @@ fn apply_boot(
     // Compile BOTH configs before writing either, so a compile error can't leave
     // a half-seeded system (velstra written, wren missing). Rendering is pure and
     // has no side effects, so this is the cheap point to fail atomically.
-    let rendered = compile::compile(&appliance)
-        .to_toml()
-        .context("compiling firewall config")?;
+    let rendered = filled_groups::render(&appliance)?;
     let wren_rendered = wren::compile_wren(&appliance)
         .to_toml()
         .context("compiling routing config")?;

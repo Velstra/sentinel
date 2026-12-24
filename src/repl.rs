@@ -2092,9 +2092,7 @@ fn apply_live_as(
     // Validation saw these groups empty; a fetched feed can carry thousands of
     // prefixes, so the data-plane budget is checked again on what is applied.
     compile::check_capacity(appliance).context("feed, domain and user groups as resolved")?;
-    let rendered = compile::compile(appliance)
-        .to_toml()
-        .context("compiling firewall config")?;
+    let rendered = crate::filled_groups::render(appliance)?;
     // Ask the agent's own parser before anything live moves (DP-01 class). A
     // refusal here costs nothing; a refusal by the running agent closes the
     // packet gate for the failed reload and again for its rollback. A restore
