@@ -6570,7 +6570,9 @@ function shown(field, value, path = fieldPath) {{
 // and the rest is one click away in the editor anyway.
 function objectColumns(o) {{
   const out = [];
-  for (const f of o.fields) {{
+  // A detail such as `offload gro` must not push the zone or the address out.
+  const detail = (f) => f[0].includes(" ");
+  for (const f of [...o.fields.filter((f) => !detail(f)), ...o.fields.filter(detail)]) {{
     if (f[0] === "#") continue;
     if (!o.rows.some((r) => r[f[0]])) continue;
     out.push(f);

@@ -549,7 +549,7 @@ await test("a setting with a name of several words is read back, and can be clea
       "confederation member": "65011", "rpki rtr": "192.0.2.9:3323", "rpki rtr-refresh": "600",
       "rpki reject-invalid": "true" }),
     panel("routing", "multicast", "mcastform", "protocols multicast", { "pim enabled": "true",
-      "pim rp-address": "10.0.0.1", "pim interface": "eth0", "pim hello-interval": "20",
+      "pim rp-address": "10.0.0.1", "pim interface": "wg9,eth0", "pim hello-interval": "20",
       "pim spt-threshold": "5" }),
     panel("routing", "filters", "redistfilters", "protocols",
       { "import static": "to-transit", "export kernel": "to-transit" }),
@@ -561,7 +561,8 @@ await test("a setting with a name of several words is read back, and can be clea
   const bad = [];
   try {
     for (const c of cases) {
-      const lines = Object.entries(c.values).map(([key, v]) => `set ${c.node} ${key} ${v}`);
+      const lines = Object.entries(c.values)
+        .flatMap(([key, v]) => v.split(",").map((one) => `set ${c.node} ${key} ${one}`));
       const shown = run(lines);
       check(!/error:/i.test(shown), `the fixture for ${c.node} was refused: ${shown.slice(-600)}`);
       const r = await page.evaluate(`(async () => {
@@ -580,6 +581,11 @@ await test("a setting with a name of several words is read back, and can be clea
             [...row.querySelectorAll("button")].find((b) => b.textContent === "Edit").click();
             await wait();
           }
+          const heads = [...box.querySelectorAll("th")].map((th) => th.textContent);
+          [...box.querySelectorAll("button")].find((b) => b.textContent.startsWith("Stage")).click();
+          await wait();
+          const untouched = stagedCommands();
+          staged = []; dirty.clear(); renderStaged();
           // What the fields hold when Stage reads them; then empty them, as an
           // operator would, and let the page write its commands.
           const got = {};
@@ -598,9 +604,13 @@ await test("a setting with a name of several words is read back, and can be clea
           await wait();
           const cleared = stagedCommands();
           staged = []; dirty.clear(); renderStaged();
-          return { got, cleared };
+          return { got, cleared, untouched, heads };
         } finally { window.fetch = real; }
       })()`);
+      if (r.untouched.length) bad.push(`${c.node}: untouched, but staged ${r.untouched}`);
+      if (!c.box && (!r.heads.includes("Zone") || r.heads.includes("GRO"))) {
+        bad.push(`a detail took a column from the interface list: ${r.heads}`);
+      }
       for (const [key, v] of Object.entries(c.values)) {
         if (r.got[key] !== v) bad.push(`${c.node} ${key}: ${JSON.stringify(r.got[key])}, not ${v}`);
         if (!r.cleared.includes(`delete ${c.node} ${key}`)) bad.push(`${c.node} ${key}: not cleared`);
@@ -1477,6 +1487,8 @@ await test("no list and no form shows a secret, and an untouched form keeps it",
     // A witness holds its members' secret or a key made from it, never both. The
     // appliance shows the page neither, so only the name counts here.
     secrets.push({ path: "system ha-witness", key: "key", value: "5ec2e7ab".repeat(8) });
+    // A bridge with an SPB key cannot have the config-sync peers of the fixture.
+    secrets.push({ path: "protocols spb", key: "auth-key", value: "zq-spb-auth-key" });
     check(secrets.length > 25, `only ${secrets.length} secrets in the fixture`);
     writeFileSync(CONFIG, readFileSync(file));
     const r = await page.evaluate(`(async () => {
