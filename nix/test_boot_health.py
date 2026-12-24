@@ -172,6 +172,26 @@ class BootHealthTests(unittest.TestCase):
             wanted = ["sentinel", "compile", "--filled-like", str(runtime), str(config)]
             self.assertEqual(compiles, [wanted] * 2)
 
+    def test_a_rendering_that_fails_is_tried_again_and_then_recorded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config, runtime = Path(directory) / "appliance.toml", Path(directory) / "velstra.toml"
+            config.write_text('[system]\nhostname="boot-test"\n')
+            runtime.write_text("")
+            refusals = 1
+            def run(command, **kwargs):
+                nonlocal refusals
+                if "compile" in command and refusals:
+                    refusals -= 1
+                    raise subprocess.TimeoutExpired(command, 15)
+                return subprocess.CompletedProcess(command, 0, b"" if "compile" in command else b"[]", b"")
+            with patch.object(health.subprocess, "run", side_effect=run), \
+                    patch.object(health, "query", return_value=b"no vrfs configured\n"), \
+                    patch.object(health.time, "sleep"):
+                self.assertTrue(health.verify(config, runtime, "sentinel", "systemctl", "ip", 60))
+                refusals = 1000
+                self.assertEqual(health.assess(config, runtime, "sentinel", "systemctl", "ip", 0.01),
+                                 health.OTHER)
+
     def test_api_and_dataplane_are_required_only_when_configured(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "runtime.toml"

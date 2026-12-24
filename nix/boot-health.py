@@ -217,10 +217,10 @@ def assess(config: Path, runtime: Path, sentinel: str, systemctl: str,
         if config.read_bytes() != original:
             print("boot health: configuration changed during assessment", file=sys.stderr)
             return OTHER
-        # Rendered anew each time: a group refresh, a VPN session or a schedule
-        # can change the runtime while this waits.
-        compiled = rendered(sentinel, config, runtime)
         try:
+            # Rendered anew each time: a group refresh, a VPN session or a
+            # schedule can change the runtime while this waits.
+            compiled = rendered(sentinel, config, runtime)
             failures = pending(desired, compiled, systemctl, ip, runtime)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             # Never echo raw tool output: it may contain configuration secrets.
