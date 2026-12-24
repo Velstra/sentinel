@@ -10,9 +10,9 @@
   tracking, intrusion detection and interface groups, user groups with accounts
   that do not exist, redistribution from `ripng` or `ospf3`, and both member
   addresses of an HA witness. The uplinks of a multi-WAN policy, best first,
-  were put into another order. Such an entry is now listed, ticked and marked
-  as not declared, an unchanged list stays as it is, and the witness members
-  are typed as addresses.
+  were put into another order. Such an entry is now listed and ticked, an
+  interface or account that does not exist is marked as not declared, an
+  unchanged list stays as it is, and the witness members are typed as addresses.
 - **Console: `Apply` could stop working until the page was reloaded** when two
   applies overlapped, and on the dashboard it could be pressed again while one
   was still running.
