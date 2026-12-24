@@ -764,6 +764,17 @@
             SystemCallFilter = [ "@system-service" ];
             PrivateDevices = true;
           };
+          # `radio-session LINK PROGRAM ARGS...`: hostapd or wpa_supplicant, held
+          # until the firewall is active on the link when the rendered file says
+          # so. Without the zone's mark nothing filters the link, as configured.
+          radioSession = pkgs.writeShellScript "radio-session" ''
+            link=$1
+            shift
+            if ${pkgs.gnugrep}/bin/grep -qx '# waits for the firewall' "/run/sentinel/wireless/$link.conf"; then
+              exec ${sentinel}/bin/sentinel run-hooked "$link" -- "$@"
+            fi
+            exec "$@"
+          '';
         in
         {
           # Retain the appliance's LTS kernel ABI across base upgrades. The
@@ -1855,6 +1866,9 @@
           # `Restart=on-failure` with no start-rate limit: a fresh commit can race
           # the driver bringing the interface up, and a radio that gave up after
           # five tries is a network that is missing for no reason anybody can see.
+          #
+          # Both programs raise their link, so `radio-session` has them wait for
+          # the firewall where the link has a zone; Sentinel marks the file.
           systemd.services."sentinel-hostapd@" = {
             description = "Wireless access point on %i (hostapd)";
             after = [
@@ -1865,7 +1879,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
+              ExecStart = "${radioSession} %i ${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1880,8 +1894,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart =
-                "${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
+              ExecStart = "${radioSession} %i ${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1903,7 +1916,7 @@
             ];
             wantedBy = [ ];
             unitConfig.StartLimitIntervalSec = 0;
-            path = [ pkgs.modemmanager ];
+            path = [ pkgs.modemmanager sentinel ];
             serviceConfig = {
               Type = "exec";
               ExecStart = "/bin/sh /run/sentinel/wwan/%i.sh";
@@ -4411,6 +4424,7 @@
             # The stand-in wins over the real ModemManager on the unit's PATH.
             systemd.services."sentinel-wwan@".path = lib.mkForce [
               fakeMmcli
+              self.packages.x86_64-linux.sentinel
               pkgs.gnused
               pkgs.gnugrep
               pkgs.coreutils
@@ -4423,7 +4437,7 @@
           fw.wait_for_unit("sentinel-boot.service")
 
           # The net device a modem would have provided.
-          fw.succeed("ip link add wwan0 type dummy && ip link set wwan0 up")
+          fw.succeed("ip link add wwan0 type dummy")
 
           fw.succeed(
               "su admin -c \"printf '%s\\n' "
@@ -4467,6 +4481,24 @@
               f"test $(grep -c -- '--simple-connect' /tmp/mmcli.log) -gt {before}",
               timeout=90,
           )
+
+          # (3b) Not while the firewall is away and the modem is a new device:
+          # the link stays down and is not dialled, until both are back.
+          fw.succeed(
+              "systemctl stop velstra.service && ip link delete wwan0 && ip link add wwan0 type dummy"
+          )
+          fw.sleep(12)
+          fw.succeed("echo registered > /tmp/mm.state")
+          fw.sleep(15)
+          fw.succeed("rm -f /tmp/mmcli.log")
+          fw.sleep(25)
+          fw.fail("grep -q -- '--simple-connect' /tmp/mmcli.log")
+          fw.fail("ip -br link show wwan0 | grep -q UP,")
+          shown = fw.succeed("sentinel show interfaces")
+          assert "wwan0: held: waiting for datapath" in shown, shown
+          fw.succeed("systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
 
           # (4) With no PIN configured, none is sent — an attempt is spent off a
           # counter of three.

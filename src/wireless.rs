@@ -210,10 +210,11 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
     for (i, w) in &radios {
         radio_inputs_safe(&i.name, w)?;
         let ap = w.is_access_point();
+        let waits = i.zone.as_ref().map_or("", |_| crate::hook_wait::WAITS);
         let body = if ap {
-            hostapd_conf(&i.name, w)
+            format!("{waits}{}", hostapd_conf(&i.name, w))
         } else {
-            supplicant_conf(w)
+            format!("{waits}{}", supplicant_conf(w))
         };
         let path = conf_path(&i.name);
         let changed = crate::net::file_changed(&path, &body);

@@ -12,8 +12,10 @@
 //! and a request to reconcile would also raise links an operator took down.
 
 use std::{
+    os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus},
     time::{Duration, Instant},
 };
 
@@ -32,6 +34,10 @@ const HOOK_WAIT: Duration = Duration::from_secs(20);
 /// longest one after it has doubled with every try.
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
 const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+
+/// The line in a rendered file that tells the unit to wait. A file without it is
+/// for a link without a zone, which nothing filters.
+pub(crate) const WAITS: &str = "# waits for the firewall\n";
 
 /// What each link waits for: the number of failed tries, then the reason.
 const NOTES: &str = "/run/sentinel/waiting";
@@ -92,6 +98,8 @@ pub(crate) fn needs(config: &str, link: &str) -> Result<Option<Needs>> {
     }))
 }
 
+const ABSENT: &str = "the link does not exist";
+
 /// Whether the data plane filters `link` now, else the reason why not.
 pub(crate) fn filtered(link: &str) -> Result<(), String> {
     let config = std::fs::read_to_string(crate::repl::DEFAULT_VELSTRA_OUT)
@@ -100,7 +108,7 @@ pub(crate) fn filtered(link: &str) -> Result<(), String> {
         .map_err(|error| format!("{error:#}"))?
         .ok_or("the firewall's configuration does not name it")?;
     // The hooks first: the agent answers only once it is through with a change.
-    let index = link_index(link).ok_or("the link does not exist")?;
+    let index = link_index(link).ok_or(ABSENT)?;
     let hooks = attached_hooks(index);
     judge(needs, hooks, &crate::velstra::query("status"))
 }
@@ -173,8 +181,11 @@ pub fn await_firewall(link: &str, session: bool) {
             Note::clear(link);
         }
     }
-    let start = Instant::now();
+    // A modem or a radio that is not plugged in is nobody's fault: that time
+    // does not count.
+    let mut start = Instant::now();
     let mut told = false;
+    let mut noted = String::new();
     loop {
         let state = if session {
             firewall_ready(&crate::velstra::query("status"))
@@ -182,13 +193,19 @@ pub fn await_firewall(link: &str, session: bool) {
             filtered(link)
         };
         let Err(why) = state else { break };
+        if why == ABSENT {
+            start = Instant::now();
+        }
+        if why != noted {
+            Note::write(link, Note::read(link).tries, &why);
+            noted.clone_from(&why);
+        }
         if !told && start.elapsed() >= HELD_ALERT_AFTER {
             // `<3>` is the priority, for journald.
             eprintln!(
                 "<3>{link}: stays down until the firewall runs and is active on it ({why}). \
                  Check: systemctl status velstra"
             );
-            Note::write(link, Note::read(link).tries, &why);
             told = true;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -205,6 +222,135 @@ pub fn await_firewall(link: &str, session: bool) {
     }
 }
 
+/// `sentinel run-hooked`, the main process of a radio's unit: run `command` once
+/// `link` is filtered, and end it as soon as that device is gone.
+///
+/// hostapd and wpa_supplicant wait for a card that went away and raise it when
+/// it returns, as a new device without hooks. So they do not get to see it: the
+/// unit fails and starts again, with the wait in front.
+pub fn run_hooked(link: &str, command: &[String]) -> Result<()> {
+    // Before the wait, so that no change after it is missed.
+    let changes = link_changes().context("watching the links")?;
+    let index = loop {
+        await_firewall(link, false);
+        let index = device(link);
+        // The hooks were on the device that has this index now.
+        if index.is_some() && filtered(link).is_ok() && device(link) == index {
+            break index;
+        }
+    };
+    let (program, args) = command.split_first().context("no program to run")?;
+    let mut child = Command::new(program)
+        .args(args)
+        .spawn()
+        .with_context(|| format!("starting {program}"))?;
+    let ended = supervise(&mut child, &changes, || device(link) == index);
+    if let Ok(Some(status)) = &ended {
+        anyhow::ensure!(status.success(), "{program} ended: {status}");
+        return Ok(());
+    }
+    child
+        .kill()
+        .and_then(|()| child.wait().map(drop))
+        .with_context(|| format!("ending {program}"))?;
+    ended.with_context(|| format!("watching {program}"))?;
+    // In case the program was quicker with a card that is back already.
+    if device(link).is_some() && filtered(link).is_err() {
+        crate::system::ip_link(&["set", "dev", link, "down"])?;
+    }
+    anyhow::bail!("{link}: the device is gone; {program} starts again when it is back and filtered")
+}
+
+/// Wait until `child` ends, and return its status, or until `same` no longer
+/// holds, and return `None`.
+fn supervise(
+    child: &mut Child,
+    changes: &OwnedFd,
+    same: impl Fn() -> bool,
+) -> std::io::Result<Option<ExitStatus>> {
+    // SAFETY: the call has no pointers; a negative result is not a descriptor.
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) };
+    if pidfd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: just opened, and owned by nobody else.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd as i32) };
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if !same() {
+            return Ok(None);
+        }
+        let mut wait = [pidfd.as_raw_fd(), changes.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: `wait` holds two entries. The time limit covers messages the
+        // kernel dropped; an interrupted wait looks again as well.
+        unsafe { libc::poll(wait.as_mut_ptr(), 2, 1000) };
+        if wait[1].revents != 0 {
+            // What changed does not matter, `same` looks. An overrun is a
+            // change as well.
+            let mut message = [0u8; 8192];
+            // SAFETY: the buffer is as long as the call is told.
+            unsafe {
+                libc::recv(
+                    changes.as_raw_fd(),
+                    message.as_mut_ptr().cast(),
+                    message.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+        }
+    }
+}
+
+/// A socket that becomes readable when a link changes, appears or goes.
+fn link_changes() -> std::io::Result<OwnedFd> {
+    // SAFETY: a negative result is not a descriptor.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: just opened, and owned by nobody else.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: all zeros is a valid address of this type.
+    let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    address.nl_family = libc::AF_NETLINK as u16;
+    address.nl_groups = libc::RTMGRP_LINK as u32;
+    // SAFETY: the address is as long as the call is told.
+    let bound = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            (&raw const address).cast(),
+            size_of_val(&address) as u32,
+        )
+    };
+    if bound < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// The index of the device called `link`. Not from `/sys`, which still lists a
+/// device while the kernel announces that it is gone.
+fn device(link: &str) -> Option<u32> {
+    let name = std::ffi::CString::new(link).ok()?;
+    // SAFETY: a string with its end, which outlives the call.
+    match unsafe { libc::if_nametoindex(name.as_ptr()) } {
+        0 => None,
+        index => Some(index),
+    }
+}
+
 /// The whole pause after `tries` failed ones.
 fn pause(tries: u32) -> Duration {
     let doubled = 2u32.saturating_pow(tries.saturating_sub(1));
@@ -214,7 +360,7 @@ fn pause(tries: u32) -> Duration {
 /// Whether systemd started `unit` again by itself. A commit, a boot or an
 /// operator resets the count.
 fn restarted_by_systemd(unit: &str) -> bool {
-    std::process::Command::new(crate::system::bin("systemctl"))
+    Command::new(crate::system::bin("systemctl"))
         .args(["show", "--property=NRestarts", "--value", unit])
         .output()
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() != "0")
@@ -279,15 +425,18 @@ impl Note {
     }
 }
 
-/// Whether a program of its own, not networkd, makes `iface`, so that the
-/// program is what waits.
-fn waits(iface: &Interface) -> bool {
-    !iface.disabled && iface.zone.is_some() && iface.is_pppoe()
+/// Whether a program of its own raises `iface`, a radio or a modem, so that it
+/// can be down without the data plane being the reason.
+fn has_own_program(iface: &Interface) -> bool {
+    iface.wireless.is_some() || iface.wwan.is_some()
 }
 
 /// The lines `show interfaces` adds for the links that wait here.
 pub fn show_lines(appliance: &Appliance) -> String {
-    let links = appliance.interfaces.iter().filter(|i| waits(i));
+    let links = appliance
+        .interfaces
+        .iter()
+        .filter(|i| !i.disabled && i.zone.is_some() && (i.is_pppoe() || has_own_program(i)));
     lines(links.map(|i| (i.name.as_str(), Note::read(&i.name))))
 }
 
@@ -448,6 +597,27 @@ zone = "lan"
         let text = std::fs::read_to_string(dir.join("ppp0")).unwrap();
         assert_eq!(Note::parse(&text), note);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_program_ends_with_its_device_and_its_own_end_is_passed_on() {
+        let changes = link_changes().unwrap();
+        let sh = |script: &str| Command::new("sh").args(["-c", script]).spawn().unwrap();
+
+        let mut done = sh("exit 3");
+        let status = supervise(&mut done, &changes, || true).unwrap();
+        assert_eq!(status.unwrap().code(), Some(3));
+
+        let mut runs = sh("exec sleep 60");
+        assert!(supervise(&mut runs, &changes, || false).unwrap().is_none());
+        runs.kill().unwrap();
+        runs.wait().unwrap();
+    }
+
+    #[test]
+    fn a_device_is_found_by_its_name() {
+        assert!(device("lo").is_some());
+        assert_eq!(device("no-such-link"), None);
     }
 
     #[test]

@@ -62,7 +62,11 @@ fn shq(s: &str) -> String {
 /// change, an operator-side timeout — and an uplink that dials once is an uplink
 /// that is down until somebody notices. The loop re-dials, and the unit's own
 /// `Restart=` covers the case where the script itself dies.
-pub(crate) fn dial_script(iface: &str, w: &Wwan) -> String {
+///
+/// The bearer of a `zoned` link is dialled only while the firewall is active on
+/// the link. That is asked before every dial: a modem that was plugged in again
+/// is a new device.
+pub(crate) fn dial_script(iface: &str, w: &Wwan, zoned: bool) -> String {
     let mut s = String::from("#!/bin/sh\n# rendered by sentinel — cellular bearer\nset -u\n");
     // The modem is found by the net device it provides, not by an index: indices
     // are assigned in probe order and change when a modem is re-plugged or a
@@ -98,9 +102,18 @@ pub(crate) fn dial_script(iface: &str, w: &Wwan) -> String {
     s.push_str(
         r#"
 while :; do
-  M=$(find_modem) || { sleep 10; continue; }
 "#,
     );
+    if zoned {
+        s.push_str(
+            r#"  sentinel await-firewall "$IFACE" || {
+    echo "<3>$IFACE: the wait for the firewall failed; the link is not dialled" >&2
+    exit 1
+  }
+"#,
+        );
+    }
+    s.push_str("  M=$(find_modem) || { sleep 10; continue; }\n");
     // Only when a PIN is configured, and only when the SIM is actually asking
     // for one. A card that is not locked does not want a PIN, and sending one
     // anyway spends an attempt off a counter of three.
@@ -152,7 +165,7 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
 
     let mut desired: HashSet<String> = HashSet::new();
     for (i, w) in &modems {
-        let body = dial_script(&i.name, w);
+        let body = dial_script(&i.name, w, i.zone.is_some());
         let path = script_path(&i.name);
         let changed = crate::net::file_changed(&path, &body);
         system::install_private_file(&path, &body)?;
@@ -200,7 +213,7 @@ mod tests {
 
     #[test]
     fn the_bearer_carries_the_apn_and_defaults_to_dual_stack() {
-        let s = dial_script("wwan0", &bearer());
+        let s = dial_script("wwan0", &bearer(), true);
         assert!(s.contains("apn=internet"), "{s}");
         assert!(s.contains("ip-type=ipv4v6"), "{s}");
         assert!(s.contains("--simple-connect"), "{s}");
@@ -209,10 +222,10 @@ mod tests {
     #[test]
     fn credentials_are_only_sent_when_configured() {
         let mut w = bearer();
-        assert!(!dial_script("wwan0", &w).contains("user="));
+        assert!(!dial_script("wwan0", &w, true).contains("user="));
         w.username = Some("alice".into());
         w.password = Some("s3cret".into());
-        let s = dial_script("wwan0", &w);
+        let s = dial_script("wwan0", &w, true);
         assert!(s.contains("user=alice"), "{s}");
         assert!(s.contains("password=s3cret"), "{s}");
     }
@@ -222,12 +235,12 @@ mod tests {
     /// none is configured.
     #[test]
     fn a_pin_is_sent_only_when_set_and_only_to_a_locked_sim() {
-        let s = dial_script("wwan0", &bearer());
+        let s = dial_script("wwan0", &bearer(), true);
         assert!(!s.contains("--pin"), "{s}");
 
         let mut w = bearer();
         w.pin = Some("1234".into());
-        let s = dial_script("wwan0", &w);
+        let s = dial_script("wwan0", &w, true);
         assert!(s.contains("--pin="), "{s}");
         // The guard, not just the command.
         assert!(s.contains("state.*locked"), "{s}");
@@ -243,7 +256,7 @@ mod tests {
     /// modem is worse than not dialling.
     #[test]
     fn the_modem_is_found_by_its_interface_not_by_an_index() {
-        let s = dial_script("wwan0", &bearer());
+        let s = dial_script("wwan0", &bearer(), true);
         assert!(s.contains("IFACE='wwan0'"), "{s}");
         assert!(s.contains("find_modem"), "{s}");
         assert!(!s.contains("-m 0"), "{s}");
@@ -253,8 +266,17 @@ mod tests {
     /// uplink that is down until somebody notices.
     #[test]
     fn a_dropped_bearer_is_redialled() {
-        let s = dial_script("wwan0", &bearer());
+        let s = dial_script("wwan0", &bearer(), true);
         assert!(s.contains("while :; do"), "{s}");
         assert!(s.contains("state.*connected"), "{s}");
+    }
+
+    #[test]
+    fn only_a_zoned_link_waits_for_the_firewall_and_before_every_dial() {
+        let s = dial_script("wwan0", &bearer(), true);
+        let at = |what: &str| s.find(what).unwrap_or_else(|| panic!("{what} in {s}"));
+        assert!(at("while :; do") < at("sentinel await-firewall"));
+        assert!(at("sentinel await-firewall") < at("--simple-connect"));
+        assert!(!dial_script("wwan0", &bearer(), false).contains("await-firewall"));
     }
 }
