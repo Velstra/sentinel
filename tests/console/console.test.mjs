@@ -1230,6 +1230,106 @@ await test("and the token is still a way in", async () => {
   check(inside, "the machine token no longer signs in");
 });
 
+await test("no list and no form shows a secret, and an untouched form keeps it", async () => {
+  // Every setting the redaction treats as a secret, each with its own value.
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(tmpdir() + "/secrets-");
+  const file = dir + "/config.toml";
+  const cli = (args, input, env = {}) => {
+    const r = spawnSync(process.env.CONSOLE_BINARY, args, { input, encoding: "utf8", timeout: 15000,
+      env: { ...process.env, NO_COLOR: "1", SENTINEL_CONFIG: file, ...env } });
+    check(r.status === 0, `sentinel ${args.join(" ")}: ${(r.stderr || "").slice(-600)}`);
+    return r.stdout;
+  };
+  const before = readFileSync(CONFIG);
+  try {
+    writeFileSync(file, '[system]\nhostname = "secrets"\n');
+    const lines = readFileSync(import.meta.dirname + "/every-secret.txt", "utf8").split("\n")
+      .filter((l) => l && !l.startsWith("#")).map((l) => "set " + l);
+    cli(["configure", "--config", file, "--no-apply"], [...lines, "save", "exit", ""].join("\n"));
+    const show = ["show", "configuration", "commands"];
+    const full = cli(show).split("\n");
+    const redacted = cli(show, "", { SENTINEL_REDACT: "secrets" }).split("\n");
+    equal(redacted.length, full.length, "the redacted view has other lines than the full one");
+    const secrets = full.filter((l, i) => l !== redacted[i]).map((l) => {
+      const words = l.split(" ");
+      return { path: words.slice(1, -2).join(" "), key: words.at(-2), value: words.at(-1) };
+    });
+    check(secrets.length > 25, `only ${secrets.length} secrets in the fixture`);
+    writeFileSync(CONFIG, readFileSync(file));
+    const r = await page.evaluate(`(async () => {
+      const secrets = ${JSON.stringify(secrets)};
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const bad = new Map(), masked = new Set(), staging = new Set();
+      const scan = (where) => {
+        // The document editor shows the document: it is opened to read it.
+        const skip = (n) => n.closest("script, style, #toml-candidate, #view-panel");
+        const seen = [];
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          if (!skip(n.parentElement)) seen.push(["text", n.data]);
+        }
+        for (const n of document.body.querySelectorAll("*")) {
+          if (skip(n)) continue;
+          const hides = n.matches("input[type=password]");
+          for (const a of n.attributes) {
+            if (!hides || a.name !== "value") seen.push(["attribute " + a.name, a.value]);
+          }
+          if (!n.matches("input, select, textarea")) continue;
+          if (!hides) seen.push(["field", n.value]);
+          else for (const s of secrets) if (n.value.includes(s.value)) masked.add(s.path + " " + s.key);
+        }
+        for (const s of secrets) for (const [how, text] of seen) {
+          const what = s.path + " " + s.key + " as " + how;
+          if (text.includes(s.value) && !bad.has(what)) bad.set(what, where);
+        }
+      };
+      const press = (button, where) => {
+        staged = []; button.click();
+        for (const c of stagedCommands()) staging.add(where + ": " + c.split(" ").slice(0, -1).join(" "));
+        staged = [];
+      };
+      for (const group of SECTIONS) for (const item of group.items) {
+        staged = []; dirty.clear(); renderStaged();
+        view = item.v; if (item.tab) tabs[item.v] = item.tab; panel = null;
+        await refresh(); await wait(120);
+        const where = item.v + (item.tab ? ":" + item.tab : "");
+        scan(where);
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (b.textContent === "Edit" && b.getClientRects().length) b.click();
+        }
+        await wait(60);
+        scan(where + " opened");
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (b.textContent.startsWith("Stage") && b.getClientRects().length) press(b, where);
+        }
+      }
+      // Every secret by its name, whether a page has it or not.
+      const named = secrets.filter((s) => {
+        const words = (s.path + " " + s.key).split(" ");
+        return !words.some((w, i) => i && isSecretField([words.slice(i).join(" ")], words.slice(0, i).join(" ")))
+          || !reviewLine("set " + s.path + " " + s.key + " " + s.value).endsWith("••••••")
+          || reviewLine("delete " + s.path + " " + s.key + " " + s.value).includes(s.value);
+      }).map((s) => s.path + " " + s.key);
+      staged = []; dirty.clear(); renderStaged();
+      return { bad: [...bad].map(([what, where]) => what + " on " + where), masked: [...masked], staging: [...staging], named };
+    })()`);
+    equal(r.bad, [], "secrets shown in clear");
+    equal(r.named, [], "secrets the console does not know as such");
+    equal(r.staging, [], "an untouched form staged a change");
+    // Not on any page, or not read back into one.
+    const unseen = secrets.map((s) => s.path + " " + s.key).filter((n) => !r.masked.includes(n));
+    console.log("       not in any form: " + unseen.join(", "));
+    check(r.masked.length > 15, `only ${r.masked.length} secrets reached a form`);
+  } finally {
+    writeFileSync(CONFIG, before);
+    rmSync(dir, { recursive: true, force: true });
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
+});
+
 await test("the console sees the account's group and the groups themselves", async () => {
   // The renderer used to drop both, so an administrator with full access was
   // shown as having none and the permission groups did not exist on screen at

@@ -10,6 +10,10 @@
   with at run time, so a healthy box failed it: the new image was given up after
   its boot tries, and the console refused to start an update. The runtime file
   now says which addresses it was rendered with, and the check uses those.
+- **The console handles every secret setting alike.** Which settings are secrets
+  now comes from the same list that read-only accounts are served by. Lists say
+  "set", forms use a password field, and the review of a change shows dots. A
+  form saved without touching such a field leaves it as it is.
 - **Multi-WAN sets the default route after a boot.** The daemon starts
   before the uplinks have an address. It tried to set the default route once
   at that moment, discarded the error and did not try again until an uplink

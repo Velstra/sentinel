@@ -225,8 +225,9 @@
             sourceFilter path type
             && !(lib.hasSuffix ".nix" path)
             # Browser drivers are not Rust inputs. Keep the golden CLI field
-            # inventory: grammar_walk's unit test really reads that one file.
-            && !(lib.hasPrefix "tests/console/" rel && rel != "tests/console/cli-fields.txt")
+            # inventory and the list of secrets: unit tests really read them.
+            && !(lib.hasPrefix "tests/console/" rel
+              && !(builtins.elem rel [ "tests/console/cli-fields.txt" "tests/console/every-secret.txt" ]))
             && !(builtins.elem (baseNameOf path) [ "flake.lock" "nix" "docs" ".github" ".gitattributes" "README.md" "CHANGELOG.md" ]);
         };
         cargoLock.lockFile = ./Cargo.lock;
