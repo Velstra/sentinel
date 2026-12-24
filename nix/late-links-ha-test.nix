@@ -213,9 +213,13 @@ pkgs.testers.runNixOSTest {
     with subtest("the port of the active member comes up"):
         seen = watch_address("active", 90, lambda: cable(master, True))
         dump()
-        # There and back, because the first member has the higher priority and preempts.
         assert starts(master) == 2 and starts(backup) == 2 and seen["twice"] == 0
-        assert [owner for owner, *_ in seen["owners"]][:3] == ["master", "backup", "master"]
+        # There and back, because the first member has the higher priority and preempts. With a
+        # witness the lease goes to whoever asks first after its end, and that can be the first
+        # member again: its routing daemon is back before the lease of a second is over.
+        there_and_back, kept = ["master", "backup", "master"], ["master"]
+        owners = [owner for owner, *_ in seen["owners"]]
+        assert owners[:3] == there_and_back or (${if witness then "True" else "False"} and owners == kept), f"the owners in turn: {owners}"
         assert seen["gap"] < 5
         master.wait_until_succeeds("wren show ospf neighbors | grep -q Full", timeout=120)
 
