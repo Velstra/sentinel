@@ -42,6 +42,10 @@ pub(crate) const WAITS: &str = "# waits for the firewall\n";
 /// What each link waits for: the number of failed tries, then the reason.
 const NOTES: &str = "/run/sentinel/waiting";
 
+/// What to do about a link that waits. It can be the link the operator came in
+/// over, so this names the way in that is left.
+const WAY_OUT: &str = "On the console of the box, check: systemctl status velstra";
+
 /// The hooks a link has to carry before it may forward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Needs {
@@ -204,7 +208,7 @@ pub fn await_firewall(link: &str, session: bool) {
             // `<3>` is the priority, for journald.
             eprintln!(
                 "<3>{link}: stays down until the firewall runs and is active on it ({why}). \
-                 Check: systemctl status velstra"
+                 {WAY_OUT}"
             );
             told = true;
         }
@@ -223,11 +227,13 @@ pub fn await_firewall(link: &str, session: bool) {
 }
 
 /// `sentinel run-hooked`, the main process of a radio's unit: run `command` once
-/// `link` is filtered, and end it as soon as that device is gone.
+/// `link` is filtered, and end it as soon as that device or its hook is gone.
 ///
 /// hostapd and wpa_supplicant wait for a card that went away and raise it when
-/// it returns, as a new device without hooks. So they do not get to see it: the
-/// unit fails and starts again, with the wait in front.
+/// it returns, as a new device without hooks. They also raise a link that was
+/// held down, once its radio is switched on. So they do not get to see either:
+/// the unit fails and starts again, with the wait in front, which says why the
+/// link is down.
 pub fn run_hooked(link: &str, command: &[String]) -> Result<()> {
     // Before the wait, so that no change after it is missed.
     let changes = link_changes().context("watching the links")?;
@@ -244,7 +250,9 @@ pub fn run_hooked(link: &str, command: &[String]) -> Result<()> {
         .args(args)
         .spawn()
         .with_context(|| format!("starting {program}"))?;
-    let ended = supervise(&mut child, &changes, || device(link) == index);
+    let ended = supervise(&mut child, &changes, || {
+        device(link) == index && !lost_its_hook(link)
+    });
     if let Ok(Some(status)) = &ended {
         anyhow::ensure!(status.success(), "{program} ended: {status}");
         return Ok(());
@@ -258,7 +266,32 @@ pub fn run_hooked(link: &str, command: &[String]) -> Result<()> {
     if device(link).is_some() && filtered(link).is_err() {
         crate::system::ip_link(&["set", "dev", link, "down"])?;
     }
-    anyhow::bail!("{link}: the device is gone; {program} starts again when it is back and filtered")
+    anyhow::bail!(
+        "{link}: the device or its packet filter is gone; {program} starts again once the \
+         firewall is active on the link"
+    )
+}
+
+/// `sentinel still-hooked`, asked by the dial script of a modem while the bearer
+/// is up. An error means that nothing filters the link any more; it is down then.
+pub fn still_hooked(link: &str) -> Result<()> {
+    if !lost_its_hook(link) {
+        return Ok(());
+    }
+    crate::system::ip_link(&["set", "dev", link, "down"])?;
+    anyhow::bail!("{link}: the packet filter is gone; the link is down until it is back")
+}
+
+/// Whether `link` exists without the hook for what it receives. The hook for
+/// what it sends is not looked at: a commit that makes one necessary has it put
+/// on a moment later. A pin that is just being replaced does not count either.
+fn lost_its_hook(link: &str) -> bool {
+    let gone = || device(link).is_some_and(|index| !attached_hooks(index).ingress);
+    gone()
+        && (0..3).all(|_| {
+            std::thread::sleep(Duration::from_millis(150));
+            gone()
+        })
 }
 
 /// Wait until `child` ends, and return its status, or until `same` no longer
@@ -448,7 +481,7 @@ pub fn show_lines(appliance: &Appliance) -> String {
 fn lines<'a>(notes: impl Iterator<Item = (&'a str, Note)>) -> String {
     notes
         .filter(|(_, note)| !note.why.is_empty())
-        .map(|(link, note)| format!("{link}: {HELD_STATE} ({})\n", note.why))
+        .map(|(link, note)| format!("{link}: {HELD_STATE} ({}). {WAY_OUT}\n", note.why))
         .collect()
 }
 
@@ -643,7 +676,9 @@ zone = "lan"
         let shown = lines([("ppp0", note), ("ppp1", Note::default())].into_iter());
         assert_eq!(
             shown,
-            "ppp0: held: waiting for datapath (the firewall has not hooked it)\n"
+            format!(
+                "ppp0: held: waiting for datapath (the firewall has not hooked it). {WAY_OUT}\n"
+            )
         );
     }
 }

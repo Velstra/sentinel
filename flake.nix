@@ -770,10 +770,13 @@
           radioSession = pkgs.writeShellScript "radio-session" ''
             link=$1
             shift
-            if ${pkgs.gnugrep}/bin/grep -qx '# waits for the firewall' "/run/sentinel/wireless/$link.conf"; then
-              exec ${sentinel}/bin/sentinel run-hooked "$link" -- "$@"
-            fi
-            exec "$@"
+            ${pkgs.gnugrep}/bin/grep -qx '# waits for the firewall' "/run/sentinel/wireless/$link.conf"
+            case $? in
+              0) exec ${sentinel}/bin/sentinel run-hooked "$link" -- "$@" ;;
+              1) exec "$@" ;;
+            esac
+            echo "<3>$link: cannot tell whether the link waits for the firewall, so the radio is not started" >&2
+            exit 1
           '';
         in
         {
@@ -4501,6 +4504,15 @@
           shown = fw.succeed("sentinel show interfaces")
           assert "wwan0: held: waiting for datapath" in shown, shown
           fw.succeed("systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
+
+          # (3c) The packet filter goes while the bearer is up: the link goes down
+          # and says why, and is dialled again once the filter is back.
+          fw.succeed("systemctl stop velstra.service && rm /sys/fs/bpf/velstra/links/*wwan0")
+          fw.wait_until_fails("ip -br link show wwan0 | grep -q UP,", timeout=30)
+          fw.wait_until_succeeds("sentinel show interfaces | grep -q 'wwan0: held: waiting'", timeout=30)
+          fw.succeed("rm -f /tmp/mmcli.log && systemctl start velstra.service")
           fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
           fw.succeed("ip -br link show wwan0 | grep -q UP,")
 

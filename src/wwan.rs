@@ -64,8 +64,8 @@ fn shq(s: &str) -> String {
 /// `Restart=` covers the case where the script itself dies.
 ///
 /// The bearer of a `zoned` link is dialled only while the firewall is active on
-/// the link. That is asked before every dial: a modem that was plugged in again
-/// is a new device.
+/// the link. That is asked before every dial, because a modem that was plugged in
+/// again is a new device, and while the bearer is up.
 pub(crate) fn dial_script(iface: &str, w: &Wwan, zoned: bool) -> String {
     let mut s = String::from("#!/bin/sh\n# rendered by sentinel — cellular bearer\nset -u\n");
     // The modem is found by the net device it provides, not by an index: indices
@@ -131,11 +131,21 @@ while :; do
 "#,
         );
     }
+    let hooked = if zoned {
+        r#"      sentinel still-hooked "$IFACE" || break
+"#
+    } else {
+        ""
+    };
     s.push_str(
         r#"  if mmcli -m "$M" --simple-connect="$CONNECT"; then
     # Connected. Watch the bearer and re-dial when it goes away.
     while mmcli -m "$M" --output-keys 2>/dev/null | grep -q 'modem.generic.state.*connected'; do
-      sleep 10
+"#,
+    );
+    s.push_str(hooked);
+    s.push_str(
+        r#"      sleep 10
     done
   fi
   sleep 10
@@ -277,6 +287,7 @@ mod tests {
         let at = |what: &str| s.find(what).unwrap_or_else(|| panic!("{what} in {s}"));
         assert!(at("while :; do") < at("sentinel await-firewall"));
         assert!(at("sentinel await-firewall") < at("--simple-connect"));
-        assert!(!dial_script("wwan0", &bearer(), false).contains("await-firewall"));
+        assert!(at("--simple-connect") < at("sentinel still-hooked"));
+        assert!(!dial_script("wwan0", &bearer(), false).contains("  sentinel "));
     }
 }

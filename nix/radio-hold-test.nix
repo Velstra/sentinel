@@ -89,7 +89,7 @@ pkgs.testers.runNixOSTest {
   name = "sentinel-radio-hold";
   globalTimeout = 1500;
   nodes.fw = {
-    imports = [ self.nixosModules.sentinel ./security-backports.nix ];
+    imports = [ self.nixosModules.sentinel ];
     virtualisation.vlans = [ 1 ];
     virtualisation.memorySize = 2048;
     networking.firewall.enable = lib.mkForce false;
@@ -104,7 +104,8 @@ pkgs.testers.runNixOSTest {
     systemd.services.air = {
       wantedBy = [ "multi-user.target" ];
       before = [ "systemd-networkd.service" ];
-      after = [ "systemd-modules-load.service" ];
+      # `ip netns` needs /var/run, which systemd-tmpfiles makes.
+      after = [ "systemd-modules-load.service" "systemd-tmpfiles-setup.service" ];
       unitConfig.DefaultDependencies = false;
       path = [ pkgs.iproute2 pkgs.iw pkgs.coreutils ];
       serviceConfig = {
@@ -263,6 +264,45 @@ pkgs.testers.runNixOSTest {
         if "waiting for datapath" in fact("sentinel show interfaces"):
             problems.append("card back: a link still counts as waiting")
 
+    with subtest("a link that loses its packet filter goes down and says why"):
+        fw.succeed("systemctl stop velstra.service && rm /sys/fs/bpf/velstra/links/*wlan[02]")
+        fw.sleep(5)
+        forget()
+        fw.sleep(5)
+        for link, (_, peer) in LINKS.items():
+            if is_up(link) or count(9998, peer) or count(9999, peer):
+                problems.append(f"filter gone: {link} is still in use")
+            # As an operator, who may not read what only root may.
+            shown = fact("su admin -c 'sentinel show interfaces'")
+            if f"{link}: held: waiting for datapath" not in shown or "console" not in shown:
+                problems.append(f"filter gone: show interfaces does not name {link}: {shown}")
+        fw.succeed("systemctl start velstra.service")
+        for link in LINKS:
+            carries(link)
+        fw.sleep(3)
+        check("filter back")
+
+    with subtest("a radio whose file cannot be read is not started"):
+        fw.succeed(
+            "mv /run/sentinel/wireless/wlan0.conf /run/wlan0.conf; "
+            "systemctl restart sentinel-hostapd@wlan0.service"
+        )
+        fw.sleep(5)
+        # By its name: the script that starts it has the same words in its arguments.
+        fw.fail("pgrep -xa hostapd | grep wireless/wlan0.conf")
+        forget()
+        fw.sleep(3)
+        if count(9998, "10.0.10.2") or count(9999, "10.0.10.2"):
+            problems.append("file gone: packets come in over wlan0")
+        fw.succeed("journalctl -b -u sentinel-hostapd@wlan0.service | grep 'so the radio is not started' >/dev/null")
+        fw.succeed(
+            "mv /run/wlan0.conf /run/sentinel/wireless/wlan0.conf; "
+            "systemctl restart sentinel-hostapd@wlan0.service"
+        )
+        forget()
+        carries("wlan0")
+        check("file back")
+
     with subtest("a commit that changes the name of the network"):
         configure("set interface wlan0 wireless ssid renamed")
         fw.sleep(2)
@@ -281,7 +321,7 @@ pkgs.testers.runNixOSTest {
         check("new name")
 
     with subtest("a disabled radio is off"):
-        configure("set interface wlan0 disabled")
+        configure("set interface wlan0 disabled true")
         fw.wait_until_fails("systemctl is-active sentinel-hostapd@wlan0.service", timeout=30)
         fw.sleep(5)
         if is_up("wlan0"):

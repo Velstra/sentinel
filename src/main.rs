@@ -746,6 +746,10 @@ enum Command {
         session: bool,
         link: String,
     },
+    /// Fail, and take a zoned link down, if the data plane no longer filters it.
+    /// Run by a modem's unit.
+    #[command(hide = true)]
+    StillHooked { link: String },
     /// Run a program that raises a zoned link, once the data plane is active on
     /// it and for as long as that device exists. Run by a radio's unit.
     #[command(hide = true)]
@@ -1160,6 +1164,7 @@ async fn main() -> Result<()> {
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
         Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
+        Command::StillHooked { link } => hook_wait::still_hooked(&link),
         Command::RunHooked { link, command } => hook_wait::run_hooked(&link, &command),
         Command::AwaitFirewall { session, link } => {
             hook_wait::await_firewall(&link, session);
