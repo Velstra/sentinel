@@ -2034,6 +2034,7 @@
             "d /run/sentinel/dnsmasq.d 0755 root root -"
             # The radio configs carry the pre-shared key, so the directory is
             # 0700 and each file inside it 0600.
+            "d /run/sentinel/waiting 0755 root root -"
             "d /run/sentinel/wireless 0755 root root -"
             "d /run/sentinel/wwan 0755 root root -"
             "d /run/wpa_supplicant 0750 root root -"

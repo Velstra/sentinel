@@ -4,6 +4,8 @@
 //! when the agent ends. There is none for a link whose name has a dot, as in
 //! `eth1.20`: the kernel does not take such a name there.
 
+use std::io;
+
 /// The hooks attached to a link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AttachedHooks {
@@ -11,23 +13,33 @@ pub(crate) struct AttachedHooks {
     pub(crate) egress: bool,
 }
 
-/// The hooks on the device with this index. Root only: for anybody else, and
-/// where the kernel gives no answer, there are none.
-pub(crate) fn attached_hooks(ifindex: u32) -> AttachedHooks {
+/// The hooks on the device with this index. Root only: anybody else gets the
+/// error of the kernel.
+pub(crate) fn attached_hooks(ifindex: u32) -> io::Result<AttachedHooks> {
     let mut hooks = AttachedHooks::default();
     let mut id = 0;
-    while let Some(next) = next_link(id) {
+    while let Some(next) = unless_gone(next_link(id))? {
         id = next;
-        // The link can be gone again.
-        let Some(link) = by_id(LINK_GET_FD_BY_ID, id).and_then(|fd| info::<64>(&fd)) else {
+        let link = by_id(LINK_GET_FD_BY_ID, id).and_then(|fd| info::<64>(&fd));
+        let Some(link) = unless_gone(link)? else {
             continue;
         };
         if let Some(prog) = program_on(&link, ifindex) {
             let program = by_id(PROG_GET_FD_BY_ID, prog.id).and_then(|fd| info::<80>(&fd));
-            hooks.count(prog.at, program.as_ref());
+            hooks.count(prog.at, unless_gone(program)?.as_ref());
         }
     }
-    hooks
+    Ok(hooks)
+}
+
+/// `None` for what the kernel does not have, or no longer: the end of the list,
+/// or a link that went away since it was listed.
+fn unless_gone<T>(answer: io::Result<T>) -> io::Result<Option<T>> {
+    match answer {
+        Ok(answer) => Ok(Some(answer)),
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 const PROG_GET_FD_BY_ID: libc::c_long = 13;
@@ -84,42 +96,41 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 }
 
 /// The id of the link after `id`.
-fn next_link(id: u32) -> Option<u32> {
+fn next_link(id: u32) -> io::Result<u32> {
     // start_id, next_id, open_flags.
     let mut attr = [id, 0, 0];
-    (bpf(LINK_GET_NEXT_ID, &mut attr)? == 0).then_some(attr[1])
+    bpf(LINK_GET_NEXT_ID, &mut attr)?;
+    Ok(attr[1])
 }
 
-fn by_id(command: libc::c_long, id: u32) -> Option<std::os::fd::OwnedFd> {
+fn by_id(command: libc::c_long, id: u32) -> io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd as _;
     // id, next_id, open_flags.
     let fd = bpf(command, &mut [id, 0, 0])?;
     // SAFETY: the kernel just returned this descriptor, and nobody else has it.
-    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(i32::try_from(fd).ok()?) })
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
 }
 
 /// The first `N` bytes of what the kernel says about a link or a program.
-fn info<const N: usize>(fd: &std::os::fd::OwnedFd) -> Option<[u8; N]> {
+fn info<const N: usize>(fd: &std::os::fd::OwnedFd) -> io::Result<[u8; N]> {
     use std::os::fd::AsRawFd as _;
     let mut info = [0u8; N];
     let at = (info.as_mut_ptr() as u64).to_ne_bytes();
     // bpf_fd, info_len, info.
-    let mut attr = [
-        u32::try_from(fd.as_raw_fd()).ok()?,
-        u32::try_from(N).ok()?,
-        word(&at, 0),
-        word(&at, 4),
-    ];
+    let mut attr = [fd.as_raw_fd() as u32, N as u32, word(&at, 0), word(&at, 4)];
     bpf(OBJ_GET_INFO_BY_FD, &mut attr)?;
-    Some(info)
+    Ok(info)
 }
 
-fn bpf(command: libc::c_long, attr: &mut [u32]) -> Option<libc::c_long> {
+fn bpf(command: libc::c_long, attr: &mut [u32]) -> io::Result<libc::c_long> {
     // SAFETY: `attr` is writable for the length given, and what it points to
     // outlives the call in every caller here.
     let result =
         unsafe { libc::syscall(libc::SYS_bpf, command, attr.as_mut_ptr(), size_of_val(attr)) };
-    (result >= 0).then_some(result)
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -171,6 +182,10 @@ mod tests {
 
     #[test]
     fn a_device_nobody_has_carries_no_hooks() {
-        assert_eq!(attached_hooks(u32::MAX), AttachedHooks::default());
+        // Somebody who may not ask gets told so, instead of "not hooked".
+        match attached_hooks(u32::MAX) {
+            Ok(hooks) => assert_eq!(hooks, AttachedHooks::default()),
+            Err(error) => assert!(error.raw_os_error().is_some(), "{error}"),
+        }
     }
 }

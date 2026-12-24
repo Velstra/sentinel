@@ -99,6 +99,8 @@
   zone for a trunk whose VLAN already had one, and the commit still reported
   success. Such a commit now fails, names the link and the reason, and puts the
   previous configuration back. A link that is absent or down fails nothing.
+  While the firewall is busy the commit waits up to a minute; if that was not
+  enough, it fails and says so.
   It fails as well if a NIC joins a bridge and still has the packet filter of the
   zone it had before.
 - **A port that leaves a bond is set down first.** It comes up again on its own

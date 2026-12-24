@@ -4999,6 +4999,16 @@ fn judge_open_links(found: Result<crate::hook_wait::Findings>, verify: Verify) -
     for (link, warning) in &found.warnings {
         eprintln!("warning: {link}: {warning}");
     }
+    if let Some(why) = &found.not_ready {
+        if verify == Verify::Restore {
+            eprintln!("warning: restored, but the firewall does not say that it is ready ({why})");
+            return Ok(());
+        }
+        anyhow::bail!(
+            "the firewall does not say that it is ready ({why}), so nobody knows whether it is \
+             active on every link with a zone. Check: systemctl status velstra"
+        );
+    }
     if found.open.is_empty() {
         return Ok(());
     }
@@ -5623,7 +5633,7 @@ mod tests {
         let open = || {
             Ok(crate::hook_wait::Findings {
                 open: vec![("wlan0".into(), "the firewall has not hooked it".into())],
-                warnings: Vec::new(),
+                ..Default::default()
             })
         };
         let radio = |name: &str| name.starts_with("wlan");
@@ -5636,6 +5646,15 @@ mod tests {
             );
         }
         assert!(judge_links("ok\n", open(), Verify::Restore, radio).is_ok());
+        let silent = || {
+            Ok(crate::hook_wait::Findings {
+                not_ready: Some("Updating".into()),
+                ..Default::default()
+            })
+        };
+        let error = judge_links("ok\n", silent(), Verify::Forward, radio).unwrap_err();
+        assert!(error.to_string().contains("ready (Updating)"), "{error}");
+        assert!(judge_links("ok\n", silent(), Verify::Restore, radio).is_ok());
         // Not being able to look is no proof that all is well.
         let blind = || Err(anyhow::anyhow!("refused"));
         assert!(judge_links("ok\n", blind(), Verify::Forward, radio).is_err());

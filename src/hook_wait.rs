@@ -12,8 +12,9 @@
 //! and a request to reconcile would also raise links an operator took down.
 
 use std::{
+    io::Write as _,
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
     time::{Duration, Instant},
@@ -24,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attached_hooks::{AttachedHooks, attached_hooks};
 use crate::config::{Appliance, Interface};
-use crate::held_links::{HELD_ALERT_AFTER, HELD_STATE, link_index};
+use crate::held_links::{HELD_ALERT_AFTER, HELD_STATE};
 
 /// How long a PPP session waits for its hooks. The peer gives up on a session
 /// that does not negotiate after about 30 s (RFC 1661: ten requests, 3 s
@@ -107,21 +108,34 @@ const ABSENT: &str = "the link does not exist";
 
 /// Whether the data plane filters `link` now, else the reason why not.
 pub(crate) fn filtered(link: &str) -> Result<(), String> {
-    let config = std::fs::read_to_string(crate::repl::DEFAULT_VELSTRA_OUT)
-        .map_err(|error| format!("the firewall has no configuration: {error}"))?;
-    let needs = needs(&config, link)
-        .map_err(|error| format!("{error:#}"))?
-        .ok_or("the firewall's configuration does not name it")?;
     // The hooks first: the agent answers only once it is through with a change.
-    let index = link_index(link).ok_or(ABSENT)?;
-    let hooks = attached_hooks(index);
-    judge(needs, hooks, &crate::velstra::query("status"))
+    let hooks = hooked(link, &agent_config()?);
+    if hooks.as_ref().is_err_and(|why| why == ABSENT) {
+        return hooks;
+    }
+    // An agent that is not ready is the better reason.
+    firewall_ready(&crate::velstra::query("status"))?;
+    hooks
 }
 
-/// Whether `hooks` are what the link needs and the agent is ready. An agent that
-/// is not is the better reason, so it is looked at first.
-fn judge(needs: Needs, hooks: AttachedHooks, status: &Result<String>) -> Result<(), String> {
-    firewall_ready(status)?;
+fn agent_config() -> Result<String, String> {
+    std::fs::read_to_string(crate::repl::DEFAULT_VELSTRA_OUT)
+        .map_err(|error| format!("the firewall has no configuration: {error}"))
+}
+
+/// Whether `link` has the hooks it needs under the agent's configuration, else
+/// what it lacks. The agent is not asked.
+fn hooked(link: &str, config: &str) -> Result<(), String> {
+    let needs = needs(config, link)
+        .map_err(|error| format!("{error:#}"))?
+        .ok_or("the firewall's configuration does not name it")?;
+    let index = device(link).ok_or(ABSENT)?;
+    let hooks = attached_hooks(index)
+        .map_err(|error| format!("the kernel does not say what filters it: {error}"))?;
+    enough(needs, hooks)
+}
+
+fn enough(needs: Needs, hooks: AttachedHooks) -> Result<(), String> {
     if !hooks.ingress {
         return Err("the firewall has not hooked it".into());
     }
@@ -227,14 +241,32 @@ pub fn await_firewall(link: &str, session: bool) {
     }
 }
 
-/// How long a commit waits for the hooks of a link that is up. The agent was
-/// asked to put them on before this starts, so it is a margin: a commit that is
-/// rolled back for nothing costs more than a commit that waits.
-const COMMIT_WAIT: Duration = Duration::from_secs(10);
+/// How patient a commit is with the data plane. A commit that is rolled back for
+/// nothing costs more than one that waits.
+struct Patience {
+    /// For a hook that is missing while the agent says that it is ready. The
+    /// agent was asked to put the hooks on before this starts.
+    hooks: Duration,
+    /// For an agent that does not answer or is still at work, which says nothing
+    /// about the hooks.
+    agent: Duration,
+    /// Between two looks.
+    pause: Duration,
+}
+
+const COMMIT: Patience = Patience {
+    hooks: Duration::from_secs(10),
+    agent: Duration::from_secs(60),
+    pause: Duration::from_millis(100),
+};
 
 /// What a look at the hooks after a commit found.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Findings {
+    /// Why the agent did not say that it is ready, if it never did. The other
+    /// fields are empty then: nobody knows.
+    #[serde(default)]
+    pub(crate) not_ready: Option<String>,
     /// Links that are up and not filtered, with the reason.
     pub(crate) open: Vec<(String, String)>,
     /// What the agent warns about, for a link that is filtered.
@@ -269,23 +301,62 @@ pub fn check_hooks(links: &[String], members: &[String]) -> Result<()> {
 }
 
 fn find(links: &[&str], members: &[String]) -> Findings {
-    let start = Instant::now();
-    let open = loop {
-        let open: Vec<(String, String)> = links
+    let is_up = |link: &&&str| device(link).is_some() && !crate::held_links::link_down(link);
+    let look = || {
+        let config = agent_config();
+        let hooked = |link: &str| hooked(link, config.as_ref().map_err(Clone::clone)?);
+        links
             .iter()
-            .filter(|link| device(link).is_some() && !crate::held_links::link_down(link))
-            .filter_map(|link| Some(((*link).to_owned(), filtered(link).err()?)))
+            .filter(is_up)
+            .filter_map(|link| Some(((*link).to_owned(), hooked(link).err()?)))
             // It can have gone away in between.
             .filter(|(link, _)| device(link).is_some())
             .chain(members.iter().filter_map(|member| kept_out(member)))
-            .collect();
-        if open.is_empty() || start.elapsed() >= COMMIT_WAIT {
-            break open;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+            .collect()
     };
-    let agent = crate::velstra::query("hooks").unwrap_or_default();
-    explain(open, &agent, links)
+    // Asked once for all links: a slow agent takes seconds for each answer.
+    let agent = || match links.iter().any(|link| is_up(&link)) {
+        true => firewall_ready(&crate::velstra::query("status")),
+        false => Ok(()),
+    };
+    match settle(&COMMIT, look, agent) {
+        Ok(open) => {
+            let agent = crate::velstra::query("hooks").unwrap_or_default();
+            explain(open, &agent, links)
+        }
+        Err(why) => Findings {
+            not_ready: Some(why),
+            ..Findings::default()
+        },
+    }
+}
+
+/// Look until every link has its hooks and the agent is ready. What is missing
+/// counts only if a look finds it that began after the agent was ready, whatever
+/// the clock says. An error is the reason why the agent never was.
+fn settle(
+    patience: &Patience,
+    mut look: impl FnMut() -> Vec<(String, String)>,
+    mut agent: impl FnMut() -> Result<(), String>,
+) -> Result<Vec<(String, String)>, String> {
+    let start = Instant::now();
+    let mut ready: Option<Instant> = None;
+    loop {
+        // The hooks first: the agent answers only once it is through with a change.
+        let open = look();
+        match agent() {
+            Ok(()) if open.is_empty() => return Ok(open),
+            Ok(()) if ready.is_some_and(|ready| ready.elapsed() >= patience.hooks) => {
+                return Ok(open);
+            }
+            Ok(()) => {
+                ready.get_or_insert_with(Instant::now);
+            }
+            Err(why) if start.elapsed() >= patience.agent => return Err(why),
+            Err(_) => {}
+        }
+        std::thread::sleep(patience.pause);
+    }
 }
 
 /// Add what the agent says about the links. An agent that does not know the
@@ -294,6 +365,7 @@ fn explain(open: Vec<(String, String)>, agent: &str, links: &[&str]) -> Findings
     let agent: serde_json::Value = serde_json::from_str(agent).unwrap_or_default();
     let says = |link: &str, what: &str| agent[link][what].as_str().map(str::to_owned);
     Findings {
+        not_ready: None,
         warnings: links
             .iter()
             .filter(|link| !open.iter().any(|(name, _)| name == *link))
@@ -313,8 +385,8 @@ fn explain(open: Vec<(String, String)>, agent: &str, links: &[&str]) -> Findings
 /// of its own.
 fn kept_out(member: &str) -> Option<(String, String)> {
     let (port, upper) = member.split_once('=')?;
-    let hooked = device(port).is_some_and(|index| attached_hooks(index).ingress);
-    if !hooked || device(upper).is_none() {
+    let hooks = device(port).and_then(|index| attached_hooks(index).ok());
+    if !hooks.is_some_and(|hooks| hooks.ingress) || device(upper).is_none() {
         return None;
     }
     let master = std::fs::read_link(format!("/sys/class/net/{port}/master")).ok();
@@ -398,7 +470,9 @@ pub fn still_hooked(link: &str) -> Result<()> {
 /// what it sends is not looked at: a commit that makes one necessary has it put
 /// on a moment later. A pin that is just being replaced does not count either.
 fn lost_its_hook(link: &str) -> bool {
-    let gone = || device(link).is_some_and(|index| !attached_hooks(index).ingress);
+    // A kernel that does not say counts as gone: this keeps a radio off.
+    let filters = |index| attached_hooks(index).is_ok_and(|hooks| hooks.ingress);
+    let gone = || device(link).is_some_and(|index| !filters(index));
     gone()
         && (0..3).all(|_| {
             std::thread::sleep(Duration::from_millis(150));
@@ -511,6 +585,27 @@ fn restarted_by_systemd(unit: &str) -> bool {
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() != "0")
 }
 
+/// Open `dir`, which has to be a directory of our own. The operators' group may
+/// write in the directory above it, so nothing is written through the path.
+fn own_directory(dir: &Path) -> std::io::Result<std::fs::File> {
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)?;
+    // SAFETY: it has no arguments and cannot fail.
+    if dir.metadata()?.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::other(
+            "the directory belongs to somebody else",
+        ));
+    }
+    Ok(dir)
+}
+
+/// The path of `name` in an open directory.
+fn within(dir: &std::fs::File, name: &str) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()))
+}
+
 /// What a link waits for, kept for the next try and for `show interfaces`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Note {
@@ -553,15 +648,23 @@ impl Note {
     /// would keep an operator from reading the reason.
     fn write_to(&self, dir: &Path, link: &str) -> std::io::Result<()> {
         let mode = std::fs::Permissions::from_mode;
-        let path = dir.join(link);
         std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, mode(0o755))?;
-        std::fs::write(&path, format!("{}\n{}\n", self.tries, self.why))?;
-        std::fs::set_permissions(&path, mode(0o644))
+        let dir = own_directory(dir)?;
+        dir.set_permissions(mode(0o755))?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(within(&dir, link))?;
+        file.set_permissions(mode(0o644))?;
+        writeln!(file, "{}\n{}", self.tries, self.why)
     }
 
     fn clear(link: &str) {
-        match std::fs::remove_file(Self::path(link)) {
+        let removed = own_directory(Path::new(NOTES))
+            .and_then(|dir| std::fs::remove_file(within(&dir, link)));
+        match removed {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 eprintln!("{link}: {NOTES}: {error}");
             }
@@ -709,25 +812,87 @@ zone = "lan"
     }
 
     #[test]
-    fn a_link_is_filtered_with_every_hook_it_needs_and_a_ready_agent() {
-        let ready = Ok("Ready\n".to_owned());
+    fn a_link_is_filtered_with_every_hook_it_needs() {
         let with = |ingress, egress| AttachedHooks { ingress, egress };
         let both = Needs::IngressAndEgress;
-        assert!(judge(both, with(true, true), &ready).is_ok());
-        assert!(judge(Needs::Ingress, with(true, false), &ready).is_ok());
+        assert!(enough(both, with(true, true)).is_ok());
+        assert!(enough(Needs::Ingress, with(true, false)).is_ok());
         for (needs, hooks) in [
             (Needs::Ingress, with(false, false)),
             (both, with(false, true)),
             (both, with(true, false)),
         ] {
-            let why = judge(needs, hooks, &ready).unwrap_err();
+            let why = enough(needs, hooks).unwrap_err();
             assert!(why.contains("has not hooked"), "{why}");
         }
-        for status in [
-            Ok("Updating\n".to_owned()),
-            Err(anyhow::anyhow!("no socket")),
-        ] {
-            assert!(judge(both, with(true, true), &status).is_err());
+    }
+
+    const HASTE: Patience = Patience {
+        hooks: Duration::from_millis(60),
+        agent: Duration::from_millis(400),
+        pause: Duration::from_millis(5),
+    };
+
+    fn open() -> Vec<(String, String)> {
+        vec![("eth1".into(), "the firewall has not hooked it".into())]
+    }
+
+    #[test]
+    fn a_slow_agent_does_not_make_a_filtered_link_open() {
+        // Each answer takes longer than the whole wait for a hook, and the first
+        // three say nothing.
+        let mut asked = 0;
+        let found = settle(&HASTE, Vec::new, || {
+            asked += 1;
+            std::thread::sleep(HASTE.hooks + Duration::from_millis(10));
+            if asked > 3 {
+                Ok(())
+            } else {
+                Err("no answer".into())
+            }
+        });
+        assert_eq!((found, asked), (Ok(Vec::new()), 4));
+    }
+
+    #[test]
+    fn a_missing_hook_counts_once_the_agent_is_ready() {
+        // Put on while the agent is at work, which is when it does that.
+        let looks = std::cell::Cell::new(0);
+        let look = || {
+            looks.set(looks.get() + 1);
+            if looks.get() > 30 { Vec::new() } else { open() }
+        };
+        let agent = || match looks.get() {
+            0..=30 => Err("Updating".into()),
+            _ => Ok(()),
+        };
+        assert_eq!(settle(&HASTE, look, agent), Ok(Vec::new()));
+        // Never put on, and the only answer comes after everything has run out:
+        // the look before it does not count, the one after it does.
+        let mut looks = 0;
+        let mut first = true;
+        let found = settle(
+            &HASTE,
+            || {
+                looks += 1;
+                open()
+            },
+            || {
+                if std::mem::take(&mut first) {
+                    std::thread::sleep(HASTE.agent);
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(found, Ok(open()));
+        assert!(looks > 1, "{looks}");
+    }
+
+    #[test]
+    fn an_agent_that_is_never_ready_is_a_finding_of_its_own() {
+        for look in [Vec::new as fn() -> _, open] {
+            let found = settle(&HASTE, look, || Err("Updating".into()));
+            assert_eq!(found, Err("Updating".to_owned()));
         }
     }
 
@@ -746,6 +911,12 @@ zone = "lan"
         assert_eq!((mode(&dir), mode(&dir.join("ppp0"))), (0o755, 0o644));
         let text = std::fs::read_to_string(dir.join("ppp0")).unwrap();
         assert_eq!(Note::parse(&text), note);
+        // Neither the directory nor a note may lead somewhere else.
+        std::os::unix::fs::symlink(&dir, root.join("moved")).unwrap();
+        assert!(note.write_to(&root.join("moved"), "ppp0").is_err());
+        std::os::unix::fs::symlink(root.join("target"), dir.join("ppp1")).unwrap();
+        assert!(note.write_to(&dir, "ppp1").is_err());
+        assert!(!root.join("target").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
