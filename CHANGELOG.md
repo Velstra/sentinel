@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- **Console: `Apply` could stop working until the page was reloaded** when two
+  applies overlapped, and on the dashboard it could be pressed again while one
+  was still running.
 - **An update stays on a box with a filled DNS, feed or VPN user group.** The
   check that makes an updated image permanent compares the running firewall with
   the saved configuration. It left out the addresses such a group is filled
