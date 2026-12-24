@@ -1903,7 +1903,7 @@ fn unwind_to_last_good(
 ) -> anyhow::Error {
     // The level-triggered rollback: reconcile the ~30 sub-systems to last-good.
     // A restore: a held link that stays dark does not fail it (see
-    // `net::judge_reconcile_reply`).
+    // `net::judge_links`).
     let reconcile = crate::net::apply(prev, crate::net::Verify::Restore);
     // Then the three stages the undo stack does cover, in reverse.
     let failures = rb.unwind();
@@ -2061,7 +2061,7 @@ pub(crate) fn apply_live(
 /// rather than moving it forward. The one difference: a held link the data
 /// plane cannot raise is reported, not fatal, because it stays dark either way
 /// and failing the restore would only wedge the box on the configuration it is
-/// leaving (see `net::judge_reconcile_reply`). No last-good to reconcile back
+/// leaving (see `net::judge_links`). No last-good to reconcile back
 /// to, for the same reason as every revert.
 pub(crate) fn restore_live(appliance: &crate::config::Appliance, act: &Apply) -> Result<()> {
     apply_live_as(appliance, act, None, crate::net::Verify::Restore)

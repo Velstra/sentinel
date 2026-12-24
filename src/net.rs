@@ -4901,7 +4901,7 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
 }
 
 /// What an apply is for, which decides how it takes a held link the data plane
-/// could not raise (see [`judge_reconcile_reply`]).
+/// could not raise (see [`judge_links`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
     /// A commit moving the box to a new configuration.
@@ -4934,12 +4934,27 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
         system::service_start(AGENT_UNIT).context("starting the data plane")?;
         let reply = crate::velstra::query("reconcile-links")
             .context("verifying packet hooks after network reconciliation")?;
-        judge_reconcile_reply(&reply, verify, |name| {
+        let found = look_at_hooks(appliance);
+        judge_links(&reply, found, verify, |name| {
             let link = appliance.interfaces.iter().find(|i| i.name == name);
             link.is_some_and(crate::hook_wait::has_own_program)
         })?;
     }
     Ok(())
+}
+
+/// Look at every zoned link, and at the members of the bonds with a zone.
+fn look_at_hooks(appliance: &Appliance) -> Result<crate::hook_wait::Findings> {
+    let zoned = || {
+        let enabled = appliance.interfaces.iter().filter(|i| !i.disabled);
+        enabled.filter(|i| i.zone.is_some())
+    };
+    let links: Vec<&str> = zoned().map(|i| i.name.as_str()).collect();
+    let members: Vec<String> = zoned()
+        .filter(|i| i.is_bond())
+        .flat_map(|bond| bond.members.iter().map(|m| format!("{m}={}", bond.name)))
+        .collect();
+    crate::hook_wait::look(&links, &members)
 }
 
 /// How long a commit waits for a link something else creates asynchronously.
@@ -4963,7 +4978,38 @@ fn needs_data_plane_verify(appliance: &Appliance, exists: impl Fn(&str) -> bool)
         .any(|i| i.zone.is_some() && !i.disabled && exists(&i.name))
 }
 
-/// Judge the agent's `reconcile-links` answer.
+/// The part of [`judge_links`] for the links that are up.
+fn judge_open_links(found: Result<crate::hook_wait::Findings>, verify: Verify) -> Result<()> {
+    let found = match found.context("looking whether the firewall is active on the links") {
+        Ok(found) => found,
+        Err(error) if verify == Verify::Restore => {
+            eprintln!("warning: restored, but {error:#}");
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    for (link, warning) in &found.warnings {
+        eprintln!("warning: {link}: {warning}");
+    }
+    if found.open.is_empty() {
+        return Ok(());
+    }
+    let open: Vec<String> = (found.open.iter())
+        .map(|(link, why)| format!("{link}: {why}"))
+        .collect();
+    let open = open.join("; ");
+    if verify == Verify::Restore {
+        eprintln!("warning: restored, but the firewall is not active on a link that is up. {open}");
+        return Ok(());
+    }
+    anyhow::bail!(
+        "the firewall is not active on a link that is up. {open}. Fix the cause, or disable the \
+         link or remove its zone to commit without it"
+    )
+}
+
+/// Judge how the zoned links stand after an apply: the agent's `reconcile-links`
+/// answer for the links that are down, `found` for those that are up.
 ///
 /// A held link still down (`held-down: <link>…`) is dark, not open: it stays
 /// down rather than forward unfiltered, whatever is decided here. A commit
@@ -4984,14 +5030,22 @@ fn needs_data_plane_verify(appliance: &Appliance, exists: impl Fn(&str) -> bool)
 /// A link that is `late` (a radio, a modem) may be down for reasons of its own:
 /// switched off by hand, no SIM, its program just starting. It is named, and
 /// fails nothing.
-fn judge_reconcile_reply(reply: &str, verify: Verify, late: impl Fn(&str) -> bool) -> Result<()> {
+///
+/// A link that is up without its hooks is open, whatever kind it is, and that
+/// fails a commit. A restore names it and goes on, for the reason above.
+fn judge_links(
+    reply: &str,
+    found: Result<crate::hook_wait::Findings>,
+    verify: Verify,
+    late: impl Fn(&str) -> bool,
+) -> Result<()> {
     let reply = reply.trim();
-    if reply == "ok" {
-        return Ok(());
-    }
-    let Some(links) = reply.strip_prefix("held-down:") else {
-        anyhow::bail!("data-plane interface reconciliation: {reply}");
+    let links = match reply.strip_prefix("held-down:") {
+        Some(links) => links,
+        None if reply == "ok" => "",
+        None => anyhow::bail!("data-plane interface reconciliation: {reply}"),
     };
+    judge_open_links(found, verify)?;
     let (late, links): (Vec<_>, Vec<_>) = links.split_whitespace().partition(|name| late(name));
     if !late.is_empty() {
         eprintln!(
@@ -5554,6 +5608,32 @@ mod tests {
         ));
     }
 
+    /// A link that is up without its hooks is not the same as one that is down:
+    /// it is open, and no kind of link is excused for that.
+    #[test]
+    fn an_open_link_fails_a_commit_and_a_restore_names_it() {
+        let open = || {
+            Ok(crate::hook_wait::Findings {
+                open: vec![("wlan0".into(), "the firewall has not hooked it".into())],
+                warnings: Vec::new(),
+            })
+        };
+        let radio = |name: &str| name.starts_with("wlan");
+        for reply in ["ok\n", "held-down: wlan1\n"] {
+            let error = judge_links(reply, open(), Verify::Forward, radio).unwrap_err();
+            let error = error.to_string();
+            assert!(
+                error.contains("wlan0: the firewall has not hooked it"),
+                "{error}"
+            );
+        }
+        assert!(judge_links("ok\n", open(), Verify::Restore, radio).is_ok());
+        // Not being able to look is no proof that all is well.
+        let blind = || Err(anyhow::anyhow!("refused"));
+        assert!(judge_links("ok\n", blind(), Verify::Forward, radio).is_err());
+        assert!(judge_links("ok\n", blind(), Verify::Restore, radio).is_ok());
+    }
+
     /// A NIC that cannot take XDP is dark under the old configuration and the
     /// new one alike. A commit that leaves it dark fails and says how to get
     /// past it; a rollback to the previous configuration must not, or the
@@ -5561,26 +5641,27 @@ mod tests {
     #[test]
     fn a_dark_held_link_fails_a_commit_but_not_a_restore() {
         let never = |_: &str| false;
-        assert!(judge_reconcile_reply("ok\n", Verify::Forward, never).is_ok());
-        assert!(judge_reconcile_reply("ok\n", Verify::Restore, never).is_ok());
+        let judge = |reply: &str, verify, late: fn(&str) -> bool| {
+            judge_links(reply, Ok(Default::default()), verify, late)
+        };
+        assert!(judge("ok\n", Verify::Forward, never).is_ok());
+        assert!(judge("ok\n", Verify::Restore, never).is_ok());
         let dark = "held-down: lan0 eth2\n";
-        let error = judge_reconcile_reply(dark, Verify::Forward, never)
-            .unwrap_err()
-            .to_string();
+        let error = judge(dark, Verify::Forward, never).unwrap_err().to_string();
         assert!(error.starts_with("lan0, eth2 held down"), "{error}");
         assert!(error.contains("remove its zone"), "{error}");
-        assert!(judge_reconcile_reply(dark, Verify::Restore, never).is_ok());
+        assert!(judge(dark, Verify::Restore, never).is_ok());
         // A reconcile that failed outright fails a restore too: only a link
         // that is dark — the fail-closed state — is survivable.
         let failed = "error: reconciling packet hooks: Failed (traffic blocked)\n";
         for verify in [Verify::Forward, Verify::Restore] {
-            assert!(judge_reconcile_reply(failed, verify, never).is_err());
+            assert!(judge(failed, verify, never).is_err());
         }
 
         // A radio that is off fails nothing, and does not hide a NIC that is dark.
         let radio = |name: &str| name == "wlan0";
-        assert!(judge_reconcile_reply("held-down: wlan0\n", Verify::Forward, radio).is_ok());
-        let error = judge_reconcile_reply("held-down: wlan0 eth2\n", Verify::Forward, radio)
+        assert!(judge("held-down: wlan0\n", Verify::Forward, radio).is_ok());
+        let error = judge("held-down: wlan0 eth2\n", Verify::Forward, radio)
             .unwrap_err()
             .to_string();
         assert!(error.starts_with("eth2 held down"), "{error}");

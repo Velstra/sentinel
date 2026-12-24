@@ -20,6 +20,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
 use crate::attached_hooks::{AttachedHooks, attached_hooks};
 use crate::config::{Appliance, Interface};
@@ -224,6 +225,104 @@ pub fn await_firewall(link: &str, session: bool) {
     if told {
         eprintln!("{link}: the firewall is ready, starting");
     }
+}
+
+/// How long a commit waits for the hooks of a link that is up. The agent was
+/// asked to put them on before this starts, so it is a margin: a commit that is
+/// rolled back for nothing costs more than a commit that waits.
+const COMMIT_WAIT: Duration = Duration::from_secs(10);
+
+/// What a look at the hooks after a commit found.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Findings {
+    /// Links that are up and not filtered, with the reason.
+    pub(crate) open: Vec<(String, String)>,
+    /// What the agent warns about, for a link that is filtered.
+    pub(crate) warnings: Vec<(String, String)>,
+}
+
+/// Look at the hooks of `links`, and at the `members` (`port=bond`) that a hook
+/// can keep out of their bond. The hooks are root's to read, so an operator's
+/// commit has it done by [`check_hooks`].
+pub(crate) fn look(links: &[&str], members: &[String]) -> Result<Findings> {
+    if crate::system::is_root() {
+        return Ok(find(links, members));
+    }
+    let mut args = vec!["check-hooks"];
+    args.extend(members.iter().flat_map(|member| ["--member", member]));
+    args.push("--");
+    args.extend(links);
+    let output = crate::system::escalated_output("sentinel-self", &args)?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    serde_json::from_slice(&output.stdout).context("reading what the look at the hooks found")
+}
+
+/// `sentinel check-hooks`: [`look`], as root and as JSON.
+pub fn check_hooks(links: &[String], members: &[String]) -> Result<()> {
+    let links: Vec<&str> = links.iter().map(String::as_str).collect();
+    println!("{}", serde_json::to_string(&find(&links, members))?);
+    Ok(())
+}
+
+fn find(links: &[&str], members: &[String]) -> Findings {
+    let start = Instant::now();
+    let open = loop {
+        let open: Vec<(String, String)> = links
+            .iter()
+            .filter(|link| device(link).is_some() && !crate::held_links::link_down(link))
+            .filter_map(|link| Some(((*link).to_owned(), filtered(link).err()?)))
+            // It can have gone away in between.
+            .filter(|(link, _)| device(link).is_some())
+            .chain(members.iter().filter_map(|member| kept_out(member)))
+            .collect();
+        if open.is_empty() || start.elapsed() >= COMMIT_WAIT {
+            break open;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let agent = crate::velstra::query("hooks").unwrap_or_default();
+    explain(open, &agent, links)
+}
+
+/// Add what the agent says about the links. An agent that does not know the
+/// question answers with something else than JSON, and adds nothing.
+fn explain(open: Vec<(String, String)>, agent: &str, links: &[&str]) -> Findings {
+    let agent: serde_json::Value = serde_json::from_str(agent).unwrap_or_default();
+    let says = |link: &str, what: &str| agent[link][what].as_str().map(str::to_owned);
+    Findings {
+        warnings: links
+            .iter()
+            .filter(|link| !open.iter().any(|(name, _)| name == *link))
+            .filter_map(|link| Some(((*link).to_owned(), says(link, "warning")?)))
+            .collect(),
+        open: open
+            .into_iter()
+            .map(|(link, why)| match says(&link, "error") {
+                Some(error) => (link, format!("{why}: {error}")),
+                None => (link, why),
+            })
+            .collect(),
+    }
+}
+
+/// Whether `member` (`port=bond`) is not in its bond while it has a hook of its
+/// own: the kernel does not take such a link into a bond that has one.
+fn kept_out(member: &str) -> Option<(String, String)> {
+    let (port, bond) = member.split_once('=')?;
+    let master = std::fs::read_link(format!("/sys/class/net/{port}/master")).ok();
+    let joined = master.is_some_and(|path| path.file_name() == Some(bond.as_ref()));
+    let hooked = device(port).is_some_and(|index| attached_hooks(index).ingress);
+    (!joined && device(bond).is_some() && hooked).then(|| {
+        let why = format!(
+            "it still has its packet filter and cannot join {bond}. Remove the zone from {port}, \
+             commit, save and reboot. Then add {port} to {bond}"
+        );
+        (port.to_owned(), why)
+    })
 }
 
 /// `sentinel run-hooked`, the main process of a radio's unit: run `command` once
@@ -650,6 +749,39 @@ zone = "lan"
         assert!(supervise(&mut runs, &changes, || false).unwrap().is_none());
         runs.kill().unwrap();
         runs.wait().unwrap();
+    }
+
+    #[test]
+    fn the_agents_words_are_added_and_not_needed() {
+        let open = || {
+            vec![(
+                "eth8".to_owned(),
+                "the firewall has not hooked it".to_owned(),
+            )]
+        };
+        let hooks = r#"{"eth8":{"xdp":"none","closed":true,"error":"device busy"},
+            "bond1":{"xdp":"generic","warning":"no native XDP"}}"#;
+        let found = explain(open(), hooks, &["eth8", "bond1", "eth0"]);
+        assert_eq!(
+            found.open[0].1,
+            "the firewall has not hooked it: device busy"
+        );
+        assert_eq!(
+            found.warnings,
+            [("bond1".to_owned(), "no native XDP".to_owned())]
+        );
+        for older in ["", "error: unknown query\n", "[]", "{\"eth8\":7}"] {
+            let found = explain(open(), older, &["eth8"]);
+            assert_eq!(found.open, open(), "{older:?}");
+            assert!(found.warnings.is_empty());
+        }
+        let text = serde_json::to_string(&found).unwrap();
+        assert_eq!(serde_json::from_str::<Findings>(&text).unwrap(), found);
+    }
+
+    #[test]
+    fn a_link_that_does_not_exist_is_not_open() {
+        assert_eq!(find(&["no-such-link"], &["no-such=bond9".into()]).open, []);
     }
 
     #[test]

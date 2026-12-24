@@ -2209,6 +2209,8 @@
         radio-hold = import ./nix/radio-hold-test.nix { inherit pkgs self; };
         # A trunk on a card that takes VLAN tags off in hardware.
         vlan-strip = import ./nix/vlan-strip-test.nix { inherit pkgs self; };
+        # No commit succeeds with a zoned link that is up and not filtered.
+        commit-hooks = import ./nix/commit-hooks-test.nix { inherit pkgs self; };
         # A bond that does not configure carrier checks still loses a dead member.
         bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
         # One uplink without carrier must not take routing down on the other.
