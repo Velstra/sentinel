@@ -124,6 +124,9 @@
 
 ### Fixed
 
+- **Console: `Apply` could stop working until the page was reloaded** when two
+  applies overlapped, and on the dashboard it could be pressed again while one
+  was still running.
 - **Routing daemon fixes from the new wren pin.**
   - IS-IS and SPB: a PSNP that acknowledges an LSP no longer makes the
     router send that LSP again. Two routers on a point-to-point link could

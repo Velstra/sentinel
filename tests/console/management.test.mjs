@@ -128,7 +128,8 @@ export async function managementTests(page) {
       return {stored,rejected,draftRetained,pending:!!management.getSnapshot().pending};
     })()`);
     check(result.stored !== "must-roll-back","expired revision remained persisted");
-    check(result.rejected && !result.pending,"late confirmation resurrected an expired revision");
+    check(result.rejected,"a confirmation after the deadline was accepted");
+    check(!result.pending,"the page still shows a transaction after the revision was reverted");
     check(result.draftRetained,"rollback discarded the proposed TOML draft");
   });
 }

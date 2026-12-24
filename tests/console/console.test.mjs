@@ -914,6 +914,30 @@ await test("applying runs the batch once, not twice", async () => {
   equal(runs.posts, 1, "the appliance was asked to run the batch more than once");
 });
 
+await test("Apply stays locked while an apply runs, and works again after it", async () => {
+  // An apply reports its result and then reads the configuration again. On a
+  // slow appliance something else can happen in that time.
+  const seen = await page.evaluate(`(async () => {
+    const button = document.getElementById("applystaged");
+    const resting = button.textContent;
+    const stageOne = (text) => { staged = []; dirty.clear();
+      stage("Interface eth1", ["set interface eth1 description " + text]); };
+    stageOne("overlap-one");
+    const first = applyStaged([]);
+    renderWho();                       // the dashboard does this on every reading
+    const reopened = !button.disabled;
+    const second = applyStaged([]);
+    await Promise.all([first, second]);
+    const after = { disabled: button.disabled, text: button.textContent, applying: !!applying };
+    const d = document.getElementById("result"); if (d.open) d.close();
+    staged = []; dirty.clear(); renderStaged();
+    return { resting, reopened, after };
+  })()`);
+  equal(seen.reopened, false, "Apply could be pressed again while the first apply was running");
+  equal(seen.after, { disabled: false, text: seen.resting, applying: false },
+    "Apply did not come back after two applies that overlapped");
+});
+
 // --- reading ----------------------------------------------------------------
 
 await test("each live-state pane says which command produced it", async () => {
