@@ -40,6 +40,8 @@ fn has_addresses(appliance: &Appliance, link: &Interface) -> bool {
         || link.pd_from.is_some()
         || link.dhcp_server.is_some()
         || link.router_advert.is_some()
+        // The kernel asks for IPv6 listeners as well, from the link-local address.
+        || link.bridge.igmp_querier
         || link.ipv6.dad_transmits.is_some()
         || link.ipv6.accept_dad.is_some()
         || appliance
@@ -263,6 +265,14 @@ mod tests {
             assert_eq!(off(&text).is_empty(), wanted, "{setting}");
             assert_eq!(warnings(&appliance(&text)).len(), usize::from(wanted));
         }
+    }
+
+    #[test]
+    fn a_bridge_that_queries_for_listeners_keeps_ipv6() {
+        let text = "[[interface]]\nname = \"br0\"\ntype = \"bridge\"\n\
+                    [interface.bridge]\nigmp-snooping = true\nigmp-querier = true\n";
+        assert!(off(text).is_empty());
+        assert_eq!(warnings(&appliance(text)).len(), 1);
     }
 
     #[test]
