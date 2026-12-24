@@ -7394,6 +7394,28 @@ impl BootLegacy {
             booted: None,
         }
     }
+
+    /// A value the load replaced or switched off. The message never holds a
+    /// secret, for the same reason as in [`Self::setting`].
+    fn changed(message: String) -> Self {
+        Self {
+            written: serde_json::json!({ "changed": message }),
+            message,
+            booted: None,
+        }
+    }
+
+    /// A key the load dropped because this version does not know it.
+    fn unknown(path: &str) -> Self {
+        Self {
+            message: format!(
+                "ignoring configuration key `{path}`, which this version of Sentinel does not \
+                 recognise (written by a newer version?)"
+            ),
+            written: serde_json::json!({ "unknown": path }),
+            booted: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -7741,18 +7763,30 @@ enum UnknownKeys {
     /// An unknown key fails the parse, naming the key. For anything a person
     /// initiates.
     Reject,
-    /// An unknown key is logged and dropped. For a boot-time apply of a saved
-    /// config, where an unconfigured appliance is the worse outcome.
+    /// An unknown key is logged and dropped, and a value this version refuses
+    /// is neutralised with an error. For a boot-time apply of a saved config,
+    /// where an unconfigured appliance is the worse outcome.
     Warn,
+    /// As [`Self::Warn`] without a word: a service that reads the saved
+    /// configuration again and again. The boot has said it.
+    Quiet,
+    /// As [`Self::Quiet`], but an unknown key fails: whether an image may stay.
+    /// It would run without a setting another image applied.
+    Verdict,
 }
 
 impl UnknownKeys {
-    /// The same leniency, for a forbidden character in a received document:
-    /// only the boot-time apply neutralises rather than refuses.
+    /// Whether a value this version refuses is neutralised rather than refused.
+    fn tolerant(self) -> bool {
+        self != UnknownKeys::Reject
+    }
+
+    /// The same leniency, for a forbidden character in a received document.
     fn screen(self) -> crate::textcheck::Screen {
-        match self {
-            UnknownKeys::Reject => crate::textcheck::Screen::Refuse,
-            UnknownKeys::Warn => crate::textcheck::Screen::Neutralise,
+        if self.tolerant() {
+            crate::textcheck::Screen::Neutralise
+        } else {
+            crate::textcheck::Screen::Refuse
         }
     }
 }
@@ -7787,26 +7821,15 @@ impl Appliance {
     fn parse_toml_noted(toml_text: &str, unknown: UnknownKeys) -> Result<(Self, Vec<BootLegacy>)> {
         // The document as received, before serde has a chance to drop a field a
         // `skip_serializing_if` would later hide from `validate` (CTRL-08).
-        if let Some(neutralised) = crate::textcheck::screen_toml(toml_text, unknown.screen())? {
-            return Self::parse_json_noted(&neutralised, unknown);
+        if let Some(screened) = crate::textcheck::screen_toml(toml_text, unknown.screen())? {
+            return Self::parse_screened(screened, unknown);
         }
         let mut ignored = Vec::new();
         let de = toml::Deserializer::parse(toml_text).context("parsing TOML config")?;
-        let mut appliance: Appliance =
+        let appliance: Appliance =
             serde_ignored::deserialize(de, |path| ignored.push(path.to_string()))
                 .context("parsing TOML config")?;
-        Self::account_for_unknown(&ignored, unknown)?;
-        appliance.normalize();
-        let mut legacy = Vec::new();
-        if unknown == UnknownKeys::Warn {
-            crate::fieldcheck::quarantine(&mut appliance);
-            legacy = appliance.neutralise_for_boot_noted();
-            for note in &legacy {
-                eprintln!("error: {}", note.message);
-            }
-        }
-        appliance.validate()?;
-        Ok((appliance, legacy))
+        appliance.admitted(&ignored, unknown)
     }
 
     /// The JSON half of [`Self::parse_toml`].
@@ -7816,55 +7839,70 @@ impl Appliance {
 
     /// [`Self::parse_json`], also returning what a lenient load neutralised.
     fn parse_json_noted(json_text: &str, unknown: UnknownKeys) -> Result<(Self, Vec<BootLegacy>)> {
-        if let Some(neutralised) = crate::textcheck::screen_json(json_text, unknown.screen())? {
-            return Self::parse_json_noted(&neutralised, unknown);
+        if let Some(screened) = crate::textcheck::screen_json(json_text, unknown.screen())? {
+            return Self::parse_screened(screened, unknown);
         }
         let mut ignored = Vec::new();
         let mut de = serde_json::Deserializer::from_str(json_text);
-        let mut appliance: Appliance =
+        let appliance: Appliance =
             serde_ignored::deserialize(&mut de, |path| ignored.push(path.to_string()))
                 .context("parsing JSON config")?;
         de.end().context("trailing data after JSON config")?;
-        Self::account_for_unknown(&ignored, unknown)?;
-        appliance.normalize();
-        let mut legacy = Vec::new();
-        if unknown == UnknownKeys::Warn {
-            crate::fieldcheck::quarantine(&mut appliance);
-            legacy = appliance.neutralise_for_boot_noted();
-            for note in &legacy {
-                eprintln!("error: {}", note.message);
-            }
-        }
-        appliance.validate()?;
-        Ok((appliance, legacy))
+        appliance.admitted(&ignored, unknown)
     }
 
-    /// Turn the set of keys the schema did not recognise into a refusal or a
-    /// warning, per `mode`.
-    fn account_for_unknown(ignored: &[String], mode: UnknownKeys) -> Result<()> {
-        if ignored.is_empty() {
-            return Ok(());
+    /// Parse a document [`crate::textcheck`] took forbidden characters out of.
+    fn parse_screened(
+        (json, said): (String, Vec<String>),
+        unknown: UnknownKeys,
+    ) -> Result<(Self, Vec<BootLegacy>)> {
+        if unknown == UnknownKeys::Warn {
+            for message in &said {
+                eprintln!("error: {message}");
+            }
         }
-        match mode {
-            // "unknown field" is the phrasing the strict path has always used —
-            // an operator greps for it, and a test asserts it — so it is kept
-            // verbatim even though the check now lives here rather than in serde.
-            UnknownKeys::Reject => Err(UnknownSettings(ignored.to_vec()).into()),
+        let (appliance, later) = Self::parse_json_noted(&json, unknown)?;
+        let notes = said.into_iter().map(BootLegacy::changed);
+        Ok((appliance, notes.chain(later).collect()))
+    }
+
+    /// The second half of either parser: what a parsed document needs before it
+    /// may be used, with a note for all a lenient load left out or changed.
+    fn admitted(
+        mut self,
+        ignored: &[String],
+        unknown: UnknownKeys,
+    ) -> Result<(Self, Vec<BootLegacy>)> {
+        // "unknown field" is the phrasing the strict path has always used — an
+        // operator greps for it, and a test asserts it — so it is kept verbatim
+        // even though the check now lives here rather than in serde.
+        if !ignored.is_empty() && matches!(unknown, UnknownKeys::Reject | UnknownKeys::Verdict) {
+            return Err(UnknownSettings(ignored.to_vec()).into());
+        }
+        self.normalize();
+        let mut notes = Vec::new();
+        if unknown.tolerant() {
+            let refused = crate::fieldcheck::quarantine(&mut self);
+            let refused: Vec<_> = refused.into_iter().map(BootLegacy::changed).collect();
+            let legacy = self.neutralise_for_boot_noted();
             // A saved config is being applied, not checked. Name each dropped
             // key on stderr — systemd carries it into the journal, so a rollback
             // that silently ignored a newer field still leaves a trail — and
             // keep the rest of the configuration, which is the whole point:
             // coming up and warning beats coming up blank.
-            UnknownKeys::Warn => {
-                for path in ignored {
-                    eprintln!(
-                        "warning: ignoring configuration key `{path}`, which this version of \
-                         Sentinel does not recognise (written by a newer version?)"
-                    );
+            let dropped: Vec<_> = ignored.iter().map(|p| BootLegacy::unknown(p)).collect();
+            if unknown == UnknownKeys::Warn {
+                for note in &dropped {
+                    eprintln!("warning: {}", note.message);
                 }
-                Ok(())
+                for note in refused.iter().chain(&legacy) {
+                    eprintln!("error: {}", note.message);
+                }
             }
+            notes = [dropped, refused, legacy].concat();
         }
+        self.validate()?;
+        Ok((self, notes))
     }
 
     /// Fill in inferred VLAN `parent`/`vlan` from a `<parent>.<id>` interface name
@@ -7912,8 +7950,12 @@ impl Appliance {
     pub(crate) fn load_active_at(path: &Path, running: &Path) -> Result<Self> {
         match crate::session::Session::read_running_at(running)? {
             Some(text) => Self::from_toml(&text).context("validating active configuration"),
-            None => crate::session::Session::read_saved_at(path)?
-                .context("saved configuration is missing"),
+            // Nothing committed since boot: the box runs what it booted.
+            None => {
+                let text = crate::session::Session::read_running_at(path)?
+                    .context("saved configuration is missing")?;
+                Self::own(path, &text)
+            }
         }
     }
 
@@ -7949,10 +7991,18 @@ impl Appliance {
     /// [`Self::saved_lenient`], also returning each rule the load booted
     /// differently from how it is written — what `sentinel-boot` publishes.
     pub(crate) fn saved_lenient_noted(path: &Path, text: &str) -> Result<(Self, Vec<BootLegacy>)> {
+        Self::saved_noted(path, text, UnknownKeys::Warn)
+    }
+
+    fn saved_noted(
+        path: &Path,
+        text: &str,
+        unknown: UnknownKeys,
+    ) -> Result<(Self, Vec<BootLegacy>)> {
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            Self::parse_json_noted(text, UnknownKeys::Warn)
+            Self::parse_json_noted(text, unknown)
         } else {
-            Self::parse_toml_noted(text, UnknownKeys::Warn)
+            Self::parse_toml_noted(text, unknown)
         }
     }
 
@@ -7960,6 +8010,26 @@ impl Appliance {
     pub(crate) fn load_lenient_noted(path: &Path) -> Result<(Self, Vec<BootLegacy>)> {
         let text = read_config_text(path)?;
         Self::saved_lenient_noted(path, &text)
+    }
+
+    /// [`Self::load_lenient`] without a word, for a service of the box that reads
+    /// the saved configuration while it runs. Strict there would mean that a
+    /// value the boot tolerated stops alerts, refreshes or the update check
+    /// until somebody commits; loud would fill the journal at every read.
+    pub(crate) fn load_own(path: &Path) -> Result<Self> {
+        Self::own(path, &read_config_text(path)?)
+    }
+
+    /// [`Self::load_own`] for text already read from `path`.
+    pub(crate) fn own(path: &Path, text: &str) -> Result<Self> {
+        Self::saved_noted(path, text, UnknownKeys::Quiet).map(|(appliance, _)| appliance)
+    }
+
+    /// The saved configuration as this image boots it, for the verdict that
+    /// lets an image stay: what a commit would refuse is noted, a key this
+    /// version does not know is an error that names it.
+    pub(crate) fn load_for_verdict(path: &Path) -> Result<(Self, Vec<BootLegacy>)> {
+        Self::saved_noted(path, &read_config_text(path)?, UnknownKeys::Verdict)
     }
 
     /// The virtual IPv4 address a segment's clients should use as their gateway:

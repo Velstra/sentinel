@@ -10132,7 +10132,12 @@ impl Session {
     /// Discard all edits, reloading from the backing file (or empty).
     pub fn discard(&mut self) -> Result<()> {
         self.draft = if self.path.exists() {
-            Draft::from_appliance(&Appliance::load(&self.path)?)
+            // Read as the session was opened, or discarding would fail on a file
+            // the box booted with.
+            Draft::from_appliance(&as_written(
+                Appliance::load_own(&self.path)?,
+                Path::new(Self::RUNNING),
+            ))
         } else {
             Draft::default()
         };

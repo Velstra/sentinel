@@ -1170,7 +1170,7 @@ fn observe_snapshot(
     crate::mutation::Observation,
 )> {
     let mut fence = crate::mutation::Observation::begin(config).map_err(fence_error)?;
-    let appliance = Appliance::load(config).map_err(unavailable)?;
+    let appliance = Appliance::load_own(config).map_err(unavailable)?;
     let channel = appliance
         .update
         .as_ref()

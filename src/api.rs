@@ -1007,7 +1007,7 @@ async fn get_trace(
 /// JSON `/api/v1/rule-hits` reports — factored out so the Prometheus adapter and
 /// the JSON endpoint can never disagree about the numbers.
 fn rule_hit_counts(config_path: &Path) -> Vec<(String, u64, u64)> {
-    let Ok(appliance) = Appliance::load(config_path) else {
+    let Ok(appliance) = Appliance::load_own(config_path) else {
         return Vec::new();
     };
     let cfg = crate::compile::compile(&appliance);

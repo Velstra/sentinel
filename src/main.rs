@@ -24,6 +24,8 @@ mod bfd;
 mod bond_zones;
 mod boot_entry;
 mod boot_fallback;
+#[cfg(test)]
+mod boot_tolerance_tests;
 mod build_info;
 mod capture;
 mod carriers;
@@ -695,6 +697,13 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
     },
+    /// Alert once about settings the boot could not apply as saved. Run by
+    /// `sentinel-boot-notice.service`, not by hand.
+    #[command(hide = true)]
+    BootNotice {
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
+    },
     /// Recover an expired management transaction (independent systemd watchdog).
     ApplyRecovery {
         #[arg(long, default_value = DEFAULT_CONFIG)]
@@ -876,6 +885,11 @@ enum ConfigAction {
         /// Omit for portable/offline configuration authoring.
         #[arg(long)]
         live: bool,
+        /// Judge the box's saved file as this image boots it, for the verdict
+        /// after an update: what a commit would refuse is a warning, a setting
+        /// this image does not know fails. Prints the configuration as booted.
+        #[arg(long)]
+        as_booted: bool,
     },
     /// Parse a config file and print a normalized summary.
     Show {
@@ -1001,7 +1015,7 @@ async fn main() -> Result<()> {
             config,
             json,
         } => {
-            let appliance = Appliance::load(&config)?;
+            let appliance = load_named(&config)?;
             let held = trace_held_addresses(&config);
             let answer = trace::trace_holding(
                 &appliance,
@@ -1064,12 +1078,16 @@ async fn main() -> Result<()> {
             routing,
             filled_like,
         } => {
-            let appliance = Appliance::load(&file)?;
             if let Some(runtime) = filled_like {
+                // The saved file beside what the box runs of it: read as booted.
+                let appliance = Appliance::load_own(&file)?;
                 let runtime = std::fs::read_to_string(&runtime)
                     .with_context(|| format!("reading {}", runtime.display()))?;
                 print!("{}", filled_groups::render_like(&appliance, &runtime)?);
-            } else if routing {
+                return Ok(());
+            }
+            let appliance = Appliance::load(&file)?;
+            if routing {
                 print!("{}", wren::compile_wren(&appliance).to_toml()?);
             } else {
                 print!("{}", compile::compile(&appliance).to_toml()?);
@@ -1178,6 +1196,7 @@ async fn main() -> Result<()> {
             safe_apply::apply_pending(&config, &id, &live_apply(true))
         }
         Command::BootVerify { config } => boot_fallback::verify(&config, &live_apply(true)),
+        Command::BootNotice { config } => boot_fallback::alert_legacy(&config),
         Command::ApplyRecovery {
             config,
             watch: true,
@@ -1609,14 +1628,10 @@ fn refresh_firewall_locked() -> Result<()> {
         );
         return Ok(());
     }
-    let source = firewall_refresh_source(
-        std::path::Path::new(DEFAULT_CONFIG),
-        std::path::Path::new(session::Session::RUNNING),
-    )?;
-    // `apply` takes the same reentrant lock, so source selection, compile and
-    // reload cannot race a normal CLI/API apply or running-snapshot publisher.
-    apply(
-        source,
+    // The lock is held from the choice of the source to the reload, so neither
+    // can race a normal CLI/API apply or running-snapshot publisher.
+    apply_candidate(
+        &running_intent()?,
         std::path::Path::new(repl::DEFAULT_VELSTRA_OUT),
         Some(repl::DEFAULT_UNIT),
     )
@@ -1636,13 +1651,9 @@ fn firewall_refresh_source<'a>(
     }
 }
 
-/// Compile the appliance config, atomically install the Velstra agent config at
-/// `out`, and (if given) reload the systemd `unit` running the data plane.
-fn apply(file: &std::path::Path, out: &std::path::Path, reload: Option<&str>) -> Result<()> {
-    let _lock = system::apply_lock()?;
-    apply_candidate(&Appliance::load(file)?, out, reload)
-}
-
+/// Compile a configuration, atomically install the Velstra agent config at `out`,
+/// and (if given) reload the systemd `unit` running the data plane.
+///
 /// Caller holds apply.lock and either admitted this exact candidate or selected
 /// authoritative installed intent for an automatic refresh. Do not reread a
 /// user file after admission: it could have changed in between.
@@ -1748,10 +1759,30 @@ fn identity_reconcile() -> Result<()> {
 
 /// The configuration in force, as the periodic refresh reads it.
 fn running_intent() -> Result<Appliance> {
-    Appliance::load(firewall_refresh_source(
-        std::path::Path::new(DEFAULT_CONFIG),
-        std::path::Path::new(session::Session::RUNNING),
-    )?)
+    let saved = std::path::Path::new(DEFAULT_CONFIG);
+    let running = std::path::Path::new(session::Session::RUNNING);
+    intent_in_force(saved, running)
+}
+
+/// RUNNING, else the saved file as the boot applied it: until the first commit
+/// that is what the box runs, a value this version refuses included.
+fn intent_in_force(saved: &std::path::Path, running: &std::path::Path) -> Result<Appliance> {
+    let source = firewall_refresh_source(saved, running)?;
+    if source == saved {
+        Appliance::load_own(source)
+    } else {
+        Appliance::load(source)
+    }
+}
+
+/// A configuration named on the command line. The box's own is read as the box
+/// runs it, any other one strictly.
+fn load_named(path: &std::path::Path) -> Result<Appliance> {
+    if path == saved_config_path() {
+        Appliance::load_own(path)
+    } else {
+        Appliance::load(path)
+    }
 }
 
 /// The running firewall as [`identity::sessions`] updates it: the live
@@ -2178,7 +2209,7 @@ fn local_update_pubkey(flag: Option<&str>) -> Option<String> {
     if let Some(k) = flag {
         return Some(k.to_string());
     }
-    if let Ok(appliance) = Appliance::load(saved_config_path().as_path()) {
+    if let Ok(appliance) = Appliance::load_own(saved_config_path().as_path()) {
         // The ACTIVE channel's key, resolved the same way `update check` would
         // — a box subscribed to a channel verifies local images against that
         // channel's key, not against whichever entry happens to come first.
@@ -2206,8 +2237,7 @@ const DEFAULT_RELEASE_KEY: &str = "/etc/sentinel/release.pem";
 /// exactly is missing.
 fn load_update_channel() -> Result<config::UpdateChannel> {
     let saved = saved_config_path();
-    let path = saved.as_path();
-    let appliance = Appliance::load(path)?;
+    let appliance = Appliance::load_own(&saved)?;
     appliance
         .update
         .ok_or_else(|| {
@@ -3133,7 +3163,7 @@ fn show_op(args: &[String]) -> Result<()> {
         ["ha"] => {
             let mut status: serde_json::Value = serde_json::from_str(&velstra::query("ha-status")?)
                 .context("reading the data plane's HA status")?;
-            if let Ok(config) = config::Appliance::load(&saved_config_path())
+            if let Ok(config) = config::Appliance::load_own(&saved_config_path())
                 && let Some(ha) = config.system.ha.filter(|h| h.enabled)
             {
                 status["configured_mode"] = ha.mode.as_str().into();
@@ -3870,7 +3900,7 @@ fn alert_unit(unit: &str, config: &std::path::Path) -> Result<()> {
         );
         return Ok(());
     }
-    let a = match Appliance::load(config) {
+    let a = match Appliance::load_own(config) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("alert: could not read {}: {e:#}", config.display());
@@ -4299,7 +4329,12 @@ fn config_cmd(action: ConfigAction) -> Result<()> {
             print!("{}", config::EXAMPLE);
             Ok(())
         }
-        ConfigAction::Check { file, live } => {
+        ConfigAction::Check {
+            file,
+            live,
+            as_booted: true,
+        } => check_as_booted(&file, live),
+        ConfigAction::Check { file, live, .. } => {
             let appliance = Appliance::load(&file)?;
             bfd::refuse_unusable_keys(&appliance)?;
             compile::check_capacity(&appliance)?;
@@ -4355,6 +4390,22 @@ fn config_cmd(action: ConfigAction) -> Result<()> {
     }
 }
 
+/// Whether this image can run the box's saved configuration, which is another
+/// question than whether a commit would admit it.
+fn check_as_booted(file: &std::path::Path, live: bool) -> Result<()> {
+    let (appliance, notes) = Appliance::load_for_verdict(file)?;
+    compile::check_capacity(&appliance)?;
+    agent_contract::check(&appliance)?;
+    if live {
+        net::validate_present_interfaces(&appliance, &system::discover_interfaces())?;
+    }
+    for note in notes {
+        eprintln!("warning: {}", note.message);
+    }
+    print!("{}", appliance.to_toml()?);
+    Ok(())
+}
+
 /// Connect to a Velstra controller and print its ports — a working first use of
 /// the shared `velstra-proto` wire types.
 /// Gather this box's counters and hand them to a controller.
@@ -4372,7 +4423,7 @@ async fn report(
     let node_id = node.unwrap_or_else(system::current_hostname);
     let interfaces = metrics::interface_counters().unwrap_or_default();
     let firewall = velstra::parse_stats(&velstra::query("stats").unwrap_or_default());
-    let rules = match Appliance::load(config) {
+    let rules = match load_named(config) {
         Ok(appliance) => {
             let compiled = compile::compile(&appliance);
             let flows = compile::parse_flows(

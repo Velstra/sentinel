@@ -397,28 +397,26 @@ pub(crate) fn validate(appliance: &Appliance) -> Result<()> {
 }
 
 /// Boot-time only: switch off whatever a saved configuration from before these
-/// rules breaks, loudly, so the appliance comes up with the rest of it instead
-/// of with nothing. Returns the messages it printed (for tests).
+/// rules breaks, so the appliance comes up with the rest of it instead of with
+/// nothing. Returns a message for each, for the caller to make heard.
 pub(crate) fn quarantine(appliance: &mut Appliance) -> Vec<String> {
-    let mut printed = Vec::new();
+    let mut said = Vec::new();
     for rule in RULES {
         let found = (rule.find)(appliance);
         if found.is_empty() {
             continue;
         }
         for message in found {
-            let line = format!(
-                "error: {message}. The saved configuration predates this check, so {} (at \
+            said.push(format!(
+                "{message}. The saved configuration predates this check, so {} (at \
                  boot and in this session). Fix the setting or commit as is to save that; \
                  `config check` refuses the saved file until then.",
                 rule.fallback
-            );
-            eprintln!("{line}");
-            printed.push(line);
+            ));
         }
         (rule.neutralise)(appliance);
     }
-    printed
+    said
 }
 
 #[cfg(test)]

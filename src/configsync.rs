@@ -471,7 +471,7 @@ fn flush_at(
     if let Some(current) = current {
         let desired = pending.appliance.to_toml()?;
         if !current.iter().any(|file| {
-            Appliance::load(file)
+            Appliance::load_own(file)
                 .and_then(|a| a.to_toml())
                 .is_ok_and(|text| text == desired)
         }) {

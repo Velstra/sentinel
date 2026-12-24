@@ -1847,7 +1847,7 @@ pub fn watch(config: &Path) -> Result<()> {
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
         if let Some(alert) = status.and_then(|s| readiness.observe(&s, Instant::now())) {
             eprintln!("{}: {}", alert.subject, alert.detail);
-            match Appliance::load(config) {
+            match Appliance::load_own(config) {
                 Ok(a) => {
                     crate::alert::deliver(&a.services.alerts, &alert);
                 }

@@ -1,5 +1,7 @@
 import importlib.util
+from contextlib import redirect_stderr
 from pathlib import Path
+import io
 import subprocess
 import tempfile
 import unittest
@@ -142,6 +144,38 @@ class BootHealthTests(unittest.TestCase):
                                      expected)
                     self.assertFalse(health.verify(config, config, "sentinel", "systemctl", "ip", 1))
 
+    def test_the_image_is_asked_how_it_boots_the_file_and_its_answer_is_what_counts(self):
+        """The file has a link this image switched off: it is not waited for."""
+        with tempfile.TemporaryDirectory() as directory:
+            config, runtime = Path(directory) / "appliance.toml", Path(directory) / "velstra.toml"
+            config.write_text('[[interface]]\nname="ppp0"\naddress="192.0.2.1/32"\n')
+            runtime.write_text("")
+            commands = []
+            def run(command, **kwargs):
+                commands.append(command)
+                if "check" in command:
+                    booted = b'[[interface]]\nname="ppp0"\naddress="192.0.2.1/32"\ndisabled=true\n'
+                    return subprocess.CompletedProcess(command, 0, booted, b"warning: refused")
+                return subprocess.CompletedProcess(command, 0, b"" if "compile" in command else b"[]", b"")
+            with patch.object(health.subprocess, "run", side_effect=run), \
+                    patch.object(health, "query", return_value=b"no vrfs configured\n"):
+                self.assertTrue(health.verify(config, runtime, "sentinel", "systemctl", "ip", 0.01))
+            self.assertEqual(commands[0],
+                             ["sentinel", "config", "check", "--live", "--as-booted", str(config)])
+
+    def test_an_unknown_setting_is_named_with_the_way_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "appliance.toml"
+            config.write_text("later=1\n")
+            refused = subprocess.CompletedProcess(
+                [], 1, b"", b"Error: unknown field `later`: not a setting this version of Sentinel knows\n")
+            said = io.StringIO()
+            with patch.object(health.subprocess, "run", return_value=refused), redirect_stderr(said):
+                self.assertEqual(health.assess(config, config, "sentinel", "systemctl", "ip", 1),
+                                 health.OTHER)
+            self.assertIn("unknown field `later`", said.getvalue())
+            self.assertIn("then update again", said.getvalue())
+
     def test_exhausted_trial_reboots_only_into_a_real_permanent_other_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -186,6 +220,8 @@ class BootHealthTests(unittest.TestCase):
                 if "compile" in command:
                     compiles.append(command)
                     return subprocess.CompletedProcess(command, 0, answers[len(compiles) - 1], b"")
+                if "check" in command:
+                    return subprocess.CompletedProcess(command, 0, config.read_bytes(), b"")
                 return subprocess.CompletedProcess(command, 0, b"[]", b"")
             with patch.object(health.subprocess, "run", side_effect=run), \
                     patch.object(health, "query", return_value=b"no vrfs configured\n"), \
@@ -205,7 +241,8 @@ class BootHealthTests(unittest.TestCase):
                 if "compile" in command and refusals:
                     refusals -= 1
                     raise subprocess.TimeoutExpired(command, 15)
-                return subprocess.CompletedProcess(command, 0, b"" if "compile" in command else b"[]", b"")
+                text = "compile" in command or "check" in command
+                return subprocess.CompletedProcess(command, 0, b"" if text else b"[]", b"")
             with patch.object(health.subprocess, "run", side_effect=run), \
                     patch.object(health, "query", return_value=b"no vrfs configured\n"), \
                     patch.object(health.time, "sleep"):

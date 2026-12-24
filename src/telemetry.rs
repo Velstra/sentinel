@@ -495,7 +495,8 @@ impl Collector {
             return Vec::new();
         };
         if self.running.as_ref().is_none_or(|(seen, _)| *seen != text) {
-            let appliance = crate::config::Appliance::from_toml(&text).ok();
+            let saved = std::path::Path::new(crate::session::DEFAULT_CONFIG);
+            let appliance = crate::config::Appliance::own(saved, &text).ok();
             self.running = Some((text, appliance));
         }
         let appliance = self.running.as_ref().and_then(|(_, a)| a.as_ref());

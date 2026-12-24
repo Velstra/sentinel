@@ -230,7 +230,7 @@ fn verify(f: &Fleet, nonce: &str, envelope: &Envelope) -> Result<(FleetCommand, 
 /// Never retain the global apply lock across a controller request. An offline
 /// fleet controller must not block local configuration or standalone forwarding.
 pub fn poll(path: &Path, act: &Apply) -> Result<()> {
-    let a = Appliance::load(path)?;
+    let a = Appliance::load_own(path)?;
     let Some(f) = a.fleet.as_ref() else {
         return Ok(());
     };
@@ -257,7 +257,7 @@ pub fn poll(path: &Path, act: &Apply) -> Result<()> {
 fn acknowledge_telemetry(path: &Path, f: &Fleet, sequence: u64, act: &Apply) -> Result<()> {
     let _lock = system::apply_lock()?;
     let _file = system::lock_config_at(&path.with_extension("transaction.lock"))?;
-    let current_config = Appliance::load(path)?;
+    let current_config = Appliance::load_own(path)?;
     ensure!(
         current_config.fleet.as_ref() == Some(f) && (!act.enabled || runtime_matches(f)?),
         "fleet enrollment changed while the request was in flight"
@@ -279,7 +279,7 @@ fn runtime_matches(f: &Fleet) -> Result<bool> {
 fn execute(path: &Path, f: &Fleet, command: FleetCommand, digest: &str, act: &Apply) -> Result<()> {
     let _lock = system::apply_lock()?;
     let _file = system::lock_config_at(&path.with_extension("transaction.lock"))?;
-    let a = Appliance::load(path)?;
+    let a = Appliance::load_own(path)?;
     ensure!(
         a.fleet.as_ref() == Some(f) && (!act.enabled || runtime_matches(f)?),
         "fleet enrollment changed while the request was in flight"

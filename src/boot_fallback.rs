@@ -125,14 +125,14 @@ pub fn clear_status() {
 /// like [`STATUS`]: the next boot finds out afresh from the saved file.
 pub const LEGACY: &str = "/run/sentinel/boot-legacy.json";
 
-/// Record the rules the boot ran differently from how they are written, and
-/// journal each one. Nothing is written when there are none.
+/// Record what the boot ran differently from how it is written, and journal
+/// each of it. Nothing is written when there are none.
 pub(crate) fn publish_legacy(notes: &[crate::config::BootLegacy]) -> Result<()> {
     if notes.is_empty() {
         return Ok(());
     }
     crate::system::install_file(Path::new(LEGACY), &serde_json::to_string(notes)?)
-        .context("recording the rules booted as the previous version enforced them")?;
+        .context("recording what booted differently from how it is saved")?;
     for note in notes {
         crate::journal::note(
             crate::journal::Severity::Error,
@@ -142,6 +142,40 @@ pub(crate) fn publish_legacy(notes: &[crate::config::BootLegacy]) -> Result<()> 
     }
     eprintln!("{}", describe_legacy(notes).unwrap_or_default());
     Ok(())
+}
+
+/// How often, and how far apart, the alert about a boot is tried: the network
+/// it goes out over may still be on its way up.
+const ALERT_ATTEMPTS: u32 = 10;
+const ALERT_PAUSE: Duration = Duration::from_secs(30);
+
+/// `sentinel boot-notice`: one alert about what [`publish_legacy`] recorded.
+/// Nobody may be looking at the console of a box that updated itself.
+pub(crate) fn alert_legacy(config: &Path) -> Result<()> {
+    let Some(alert) = legacy_alert(&read_legacy()) else {
+        return Ok(());
+    };
+    let targets = Appliance::load_own(config)?.services.alerts;
+    if targets.is_empty() {
+        return Ok(());
+    }
+    for attempt in 1..=ALERT_ATTEMPTS {
+        if crate::alert::deliver(&targets, &alert) > 0 {
+            return Ok(());
+        }
+        if attempt < ALERT_ATTEMPTS {
+            std::thread::sleep(ALERT_PAUSE);
+        }
+    }
+    Err(anyhow!("no target accepted the alert about this boot"))
+}
+
+fn legacy_alert(notes: &[crate::config::BootLegacy]) -> Option<crate::alert::Alert> {
+    let detail: Vec<&str> = notes.iter().map(|n| n.message.as_str()).collect();
+    (!detail.is_empty()).then(|| crate::alert::Alert {
+        subject: "saved configuration not applied as written".into(),
+        detail: detail.join("\n"),
+    })
 }
 
 /// The rules this boot ran differently from how they are written.
@@ -184,7 +218,23 @@ pub(crate) fn describe_legacy(notes: &[crate::config::BootLegacy]) -> Option<Str
             settings.join(", ")
         )
     });
-    let all: Vec<String> = rules.into_iter().chain(settings).collect();
+    let unknown = named("unknown");
+    let unknown = (!unknown.is_empty()).then(|| {
+        format!(
+            "SAVED SETTINGS THIS VERSION DOES NOT KNOW: {} booted without them. An update is not \
+             kept while they are in the saved file. Remove them there, or `commit` and `save` to \
+             write it without them.",
+            unknown.join(", ")
+        )
+    });
+    let changed = (!named("changed").is_empty()).then(|| {
+        "SAVED VALUES THIS VERSION REFUSES booted with a replacement or switched off \
+         (`journalctl -b -u sentinel-boot` names them and says how). Set them anew, or `commit` \
+         to accept the replacement, then `save`."
+            .to_string()
+    });
+    let parts = [rules, settings, unknown, changed];
+    let all: Vec<String> = parts.into_iter().flatten().collect();
     (!all.is_empty()).then(|| all.join("\n"))
 }
 
@@ -471,7 +521,7 @@ pub(crate) fn verify(config: &Path, act: &crate::repl::Apply) -> Result<()> {
     }
     // A secret an earlier release replaced with the redaction marker: the box
     // runs, but no change is admitted until it is set — said on the console.
-    if let Some(warning) = crate::config::Appliance::load_lenient(config)
+    if let Some(warning) = crate::config::Appliance::load_own(config)
         .ok()
         .and_then(|a| crate::redact::stored_marker_warning(&a))
     {
@@ -533,7 +583,7 @@ fn restarts() -> u32 {
 /// The agent is ready on what the box booted: remember it.
 fn record_last_good(config: &Path) -> Result<()> {
     let active = Appliance::load_active(config)
-        .or_else(|_| Appliance::load_lenient(config))
+        .or_else(|_| Appliance::load_own(config))
         .context("reading the configuration the data plane accepted")?;
     crate::system::install_config_file(&last_good_path(config), &active.to_toml()?)
         .context("recording the last-known-good configuration")
@@ -545,7 +595,7 @@ fn fall_back_live(config: &Path, act: &crate::repl::Apply, cause: &anyhow::Error
     crate::safe_apply::ensure_writable(config)
         .context("a management transaction is pending; not falling back")?;
     let active = Appliance::load_active(config)
-        .or_else(|_| Appliance::load_lenient(config))
+        .or_else(|_| Appliance::load_own(config))
         .ok();
     let last_good = read_last_good(config);
     let secrets: Vec<&Appliance> = active.iter().chain(last_good.iter()).collect();

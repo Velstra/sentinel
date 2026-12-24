@@ -193,6 +193,27 @@ in
       };
     };
 
+    # Say it once to the configured alert targets when the boot could not apply
+    # the saved configuration as written. No unit failed, so OnFailure= is
+    # silent. Not a oneshot: multi-user.target must not wait for the network, and
+    # a notice that reaches nobody is not a failed boot (`-`).
+    systemd.services.sentinel-boot-notice = {
+      description = "Alert about saved settings this image could not apply";
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "sentinel-boot.service"
+        "sentinel-boot-late.service"
+      ];
+      unitConfig = {
+        ConditionPathExists = "/run/sentinel/boot-legacy.json";
+        RequiresMountsFor = [ "/var/lib/sentinel" ];
+      };
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "-${cfg.sentinel}/bin/sentinel boot-notice --config /var/lib/sentinel/appliance.toml";
+      };
+    };
+
     # Unlock the encrypted data partition before /var/lib/sentinel is mounted.
     #
     # Conditional by design: the SAME image serves plaintext and encrypted

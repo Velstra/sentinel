@@ -19,6 +19,8 @@ OTHER = "other"
 # `sentinel config check --live` names this when the saved configuration is
 # valid but this box lacks a configured NIC.
 MISSING_NICS = b"configured physical interfaces are missing"
+# And this when the file holds a setting this image does not know.
+UNKNOWN = b"not a setting this version of Sentinel knows"
 
 
 def trial_boot(path: Path = BOOT_COUNT, uki_directory: Path = Path("/boot/EFI/Linux"),
@@ -212,7 +214,9 @@ def assess(config: Path, runtime: Path, sentinel: str, systemctl: str,
            ip: str, timeout: float) -> str | None:
     """None when the boot is healthy, else the failure class."""
     original = config.read_bytes()
-    result = subprocess.run([sentinel, "config", "check", "--live", str(config)],
+    # As this image boots the file, not as a commit would admit it: a value a
+    # newer version refuses is reported by the boot and does not undo an update.
+    result = subprocess.run([sentinel, "config", "check", "--live", "--as-booted", str(config)],
                             capture_output=True, timeout=15, check=False)
     if result.returncode:
         stderr = result.stderr or b""
@@ -222,9 +226,18 @@ def assess(config: Path, runtime: Path, sentinel: str, systemctl: str,
             print("boot health: " + line[line.index(MISSING_NICS):].decode(errors="replace")
                   + " (`show interfaces` lists the NICs this box has)", file=sys.stderr)
             return HARDWARE
+        for line in stderr.splitlines():
+            if UNKNOWN in line:
+                # Names of settings only. The boot has printed them as well.
+                print("boot health: the saved configuration has an "
+                      + line[line.find(b"unknown field"):].decode(errors="replace")
+                      + ". Remove it, or `commit` and `save` on the image that is to stay "
+                      "(which leaves it out where it is not known), then update again",
+                      file=sys.stderr)
+                return OTHER
         print("boot health: saved configuration failed validation", file=sys.stderr)
         return OTHER
-    desired = tomllib.loads(original.decode())
+    desired = tomllib.loads(result.stdout.decode())
     deadline = time.monotonic() + timeout
     while True:
         if config.read_bytes() != original:

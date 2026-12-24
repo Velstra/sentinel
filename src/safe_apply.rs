@@ -302,6 +302,17 @@ pub fn begin(path: &Path, candidate: &Appliance, act: &Apply, seconds: u32) -> R
     )
 }
 
+/// The configuration a journal calls running. Until the first commit after a
+/// boot it is the saved file, which is read as the boot read it: a value this
+/// version refuses must not block the change that fixes it.
+fn in_force(path: &Path, running: &str, saved: &str) -> Result<Appliance> {
+    if running == saved {
+        Appliance::own(path, running)
+    } else {
+        Appliance::from_toml(running)
+    }
+}
+
 fn begin_with(
     path: &Path,
     candidate: &Appliance,
@@ -335,7 +346,7 @@ fn begin_with(
     } else {
         saved.clone()
     };
-    let previous = Appliance::from_toml(&running)?;
+    let previous = in_force(path, &running, &saved)?;
     crate::admission::check(Some(&previous), candidate)?;
     if act.enabled {
         // The journal written below is what starts the independent recovery
@@ -467,7 +478,7 @@ pub fn apply_pending(path: &Path, id: &str, act: &Apply) -> Result<()> {
         crate::ha::revision(&candidate)? == pending.candidate_revision,
         "provisional journal revision mismatch"
     );
-    let previous = Appliance::from_toml(&pending.running)?;
+    let previous = in_force(path, &pending.running, &pending.saved)?;
     // Re-check the protected journal before publishing its candidate, including
     // journals written by an earlier executable. Admission failure uses the
     // same owned recovery path as a failed reconciliation, never a new write.
@@ -519,7 +530,7 @@ pub fn confirm(path: &Path, id: &str, act: &Apply) -> Result<Value> {
         crate::ha::revision(&candidate)? == pending.candidate_revision,
         "configuration changed outside the pending transaction"
     );
-    let previous = Appliance::from_toml(&pending.saved)?;
+    let previous = Appliance::own(path, &pending.saved)?;
     // Queue the durable HA outbox before removing recovery protection. The
     // worker shares apply.lock, so it cannot publish until this commit returns.
     if act.enabled {
@@ -630,13 +641,16 @@ fn recover_with(
         // renders being the confirmed one.
         system::install_config_file(path, &pending.saved)?;
         if !booting {
-            let previous = Appliance::from_toml(&pending.running)?;
+            let previous = in_force(path, &pending.running, &pending.saved)?;
             apply(&previous).context("restoring the previous working network configuration")?;
             if act.enabled {
-                system::install_config_file(
-                    Path::new(session::Session::RUNNING),
-                    &pending.running,
-                )?;
+                // RUNNING is read strictly: from a saved file only the boot
+                // took, it gets what the box runs of it.
+                let running = match Appliance::from_toml(&pending.running) {
+                    Ok(_) => pending.running.clone(),
+                    Err(_) => previous.to_toml()?,
+                };
+                system::install_config_file(Path::new(session::Session::RUNNING), &running)?;
             }
         }
         clear(path)
