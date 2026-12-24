@@ -94,6 +94,19 @@
   card that has a zone and carries VLANs, and on the members of such a bond. If
   a card cannot switch it off, the commit and the boot say so and name the
   VLANs. `offload rxvlan true` keeps it on, with a warning.
+- **A commit checks that the firewall is active on every link with a zone.** The
+  firewall could not follow some changes on a link that was up, for example a
+  zone for a trunk whose VLAN already had one, and the commit still reported
+  success. Such a commit now fails, names the link and the reason, and puts the
+  previous configuration back. A link that is absent or down fails nothing.
+- **A port that leaves a bond is set down first.** It comes up again on its own
+  settings, with a zone once the firewall is active on it.
+- **A VLAN whose zone cannot be enforced on its bond is refused.** On bonds of
+  mode `balance-tlb`, `balance-alb` and `broadcast`, and with `hash-policy
+  vlan+srcmac`, the zone of the bond judges the traffic of a VLAN first.
+  **Upgrading:** a saved configuration with different zones there still boots,
+  with a message in the journal, in `show system` and in `configure`. The next
+  commit asks for another bond mode, the same zone, or no zone on the bond.
 
 ### Changed
 

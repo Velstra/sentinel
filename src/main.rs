@@ -21,6 +21,7 @@ mod api_throttle;
 mod archive;
 mod attached_hooks;
 mod bfd;
+mod bond_zones;
 mod boot_entry;
 mod boot_fallback;
 mod build_info;
@@ -1381,6 +1382,13 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
     {
         eprintln!("{}", ui::red(&text));
     }
+    if act.enabled
+        && let Some(running) = held_links::running_appliance()
+    {
+        for refusal in bond_zones::refusals(&running) {
+            eprintln!("{}", ui::red(&refusal));
+        }
+    }
 
     if std::io::stdin().is_terminal() {
         eprintln!("{}", ui::bold("Sentinel configuration mode"));
@@ -1789,6 +1797,9 @@ fn apply_boot(
     // said where the operator will look first.
     if let Some(warning) = redact::stored_marker_warning(&selected) {
         eprintln!("warning: {warning}");
+    }
+    for refusal in bond_zones::refusals(&selected) {
+        journal::note(journal::Severity::Error, "sentinel-boot", &refusal);
     }
 
     // Compile BOTH configs before writing either, so a compile error can't leave
@@ -2968,6 +2979,11 @@ fn show_op(args: &[String]) -> Result<()> {
             }
             if let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy()) {
                 println!("config:     {}", ui::red(&text));
+            }
+            if let Some(running) = held_links::running_appliance() {
+                for refusal in bond_zones::refusals(&running) {
+                    println!("config:     {}", ui::red(&refusal));
+                }
             }
             print!("firewall:   ");
             run_show(&system::bin("systemctl"), &["is-active", "velstra.service"])?;
