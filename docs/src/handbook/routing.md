@@ -105,7 +105,7 @@ set firewall rule bfd-wan action accept
 
 **BFD needs a firewall rule** in a zone that drops by default. The neighbour sends its BFD packets from a port of its own, so they are not the answer to ours, and connection tracking does not admit them. Without the rule the session stays Down while the routing protocol runs, and a failure is noticed only by that protocol's own timers. `commit` names the zone and prints the lines to set; it opens nothing by itself. It stays silent where it cannot tell, for example on a link with DHCP. With `echo true`, UDP 3785 needs a rule as well.
 
-The rule names the neighbour as its source: a BGP neighbour by its address, the neighbours of an IGP by the subnet of the link, or by `fe80::/10` for OSPFv3 and Babel. A rule names one address end, so it also lets that source through to port 3784 of a host behind this box. Everybody else stays out of both.
+The rule names the neighbour as its source: a BGP neighbour by its address, the neighbours of an IGP by the subnet of the link, or by `fe80::/10` for OSPFv3 and Babel. For IS-IS it is the subnet as well, and `fe80::/10` on a link without an IPv4 address; BFD goes to the first IPv4 address the neighbour announces, so if that lies outside the subnet, name it instead. A rule names one address end, so it also lets that source through to port 3784 of a host behind this box. Everybody else stays out of both.
 
 BGP itself needs TCP 179 on the end that accepts the connection. The end that opens it gets the answers without a rule, so BGP can be up while BFD is not. With `passive true` an end opens no connection and always needs the rule.
 

@@ -51,8 +51,13 @@ fn said(text: &str) -> Vec<String> {
     ours
 }
 
+/// What commit, the API and every other way in for a new configuration say.
 fn refusal(text: &str) -> String {
-    format!("{:#}", Appliance::from_toml(text).expect_err("refused"))
+    let a = Appliance::from_toml(text).expect("a configuration of an earlier version loads");
+    format!(
+        "{:#}",
+        crate::admission::check(None, &a).expect_err("refused")
+    )
 }
 
 /// The saved configuration as the boot loads it.
@@ -189,6 +194,17 @@ fn an_igp_gets_no_more_than_its_link() {
         .replace("address = \"10.10.0.1/24\"\n", "")
         .replace("bfd = true\n[protocols.isis]", "[protocols.isis]");
     assert_eq!(admitted(&with_the_lines(&v6_only), "udp", 3784), [local]);
+    // The subnet of a /32 is this box alone: no line would let a neighbour in.
+    for igp in ["ospf", "rip", "isis"] {
+        let text = edge("drop", &format!("[protocols.{igp}]\n{on_eth1}"))
+            .replace("\"10.10.0.1/24\"", "\"10.10.0.1/32\"")
+            .replace("bfd = true\n[protocols.", "[protocols.");
+        let text = text.replace(
+            "[protocols.isis]",
+            "[protocols.isis]\nsystem-id = \"0000.0000.0001\"\narea = \"49.0001\"",
+        );
+        assert!(!said(&text).iter().any(|w| w.contains(igp)), "{igp}");
+    }
 }
 
 #[test]
@@ -361,7 +377,9 @@ fn a_key_that_can_be_used_is_accepted_and_rendered() {
         "accept",
         &format!("{}\n[protocols.bfd]\n{key}", for_neighbor(key)),
     );
-    let out = rendered(&Appliance::from_toml(&text).unwrap());
+    let a = Appliance::from_toml(&text).unwrap();
+    crate::admission::check(None, &a).expect("admitted");
+    let out = rendered(&a);
     assert_eq!(out["bfd"]["auth-key"].as_str(), Some("exactly-16-bytes"));
     assert_eq!(out["bfd"]["auth-key-id"].as_integer(), Some(7));
     let n = &out["bgp"]["neighbor"][0];
@@ -401,9 +419,13 @@ fn a_saved_key_that_cannot_be_used_boots_without_it_and_says_so() {
             "{shown}"
         );
         assert!(!shown.contains("SAVED RULES"), "{shown}");
-        // The configuration still holds what was written, and commit refuses it.
-        assert!(a.validate().is_err());
-        assert!(Appliance::from_toml(&a.to_toml().unwrap()).is_err());
+        // The configuration still holds what was written. It can be read back, as
+        // every revert does, and commit refuses it.
+        assert_eq!(
+            rendered(&a),
+            rendered(&Appliance::from_toml(&text).unwrap())
+        );
+        assert!(refusal(&a.to_toml().unwrap()).contains(why), "{fields}");
     }
 }
 

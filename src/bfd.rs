@@ -86,7 +86,7 @@ impl Key {
 }
 
 /// The key of `protocols bfd` as the routing daemon gets it: none if it cannot
-/// be used, which only a saved configuration can still say.
+/// be used, which only a configuration of an earlier version can still say.
 pub(crate) fn rendered_key(bfd: &Bfd) -> Key {
     Key::of_bfd(bfd).usable()
 }
@@ -123,9 +123,13 @@ fn unusable_keys(a: &Appliance) -> Vec<Unusable> {
     general.chain(own).collect()
 }
 
-/// Refuse a key the routing daemon would not start with. Not asked of the
-/// saved configuration at boot, see [`boot_notes`].
-pub(crate) fn validate_keys(a: &Appliance) -> Result<()> {
+/// Refuse a key the routing daemon would not start with.
+///
+/// Asked where a configuration is admitted and by `config check`, and not part
+/// of [`Appliance::validate`], which also runs on every load: a box that was
+/// upgraded with such a key has to boot, and the revert of the change that
+/// fixes it has to read the old configuration back.
+pub(crate) fn refuse_unusable_keys(a: &Appliance) -> Result<()> {
     if let Some(u) = unusable_keys(a).first() {
         bail!("{}: {}", u.path, u.why);
     }
@@ -196,10 +200,14 @@ fn bgp_neighbours<'a>(
 }
 
 /// The links an IGP looks for neighbours on, for those that run BFD. A link that
-/// gets its address at run time is left out.
+/// gets its address at run time is left out, and so is one with a /32, whose
+/// subnet does not hold the neighbour.
 fn igp_neighbours(a: &Appliance) -> Vec<Neighbour<'_>> {
     let p = &a.protocols;
-    let v4 = |i: &Interface| network_of(i.address.as_deref()?);
+    let v4 = |i: &Interface| {
+        let subnet = network_of(i.address.as_deref()?)?;
+        (!subnet.ends_with("/32")).then_some(subnet)
+    };
     let v6 = |_: &Interface| Some(LINK_LOCAL.to_string());
     // IS-IS takes the IPv4 address of the neighbour if there is one.
     let either = |i: &Interface| if i.address.is_some() { v4(i) } else { v6(i) };

@@ -29,7 +29,7 @@ let
         [ "${pkgs.nettools}/bin/hostname" ] [ "${publicationFault}" ] old.buildCommand; });
 in pkgs.testers.runNixOSTest {
   name = "sentinel-commitconfirm-current-contract";
-  globalTimeout = 300;
+  globalTimeout = 600;
   nodes.machine = {
     imports = [ self.nixosModules.sentinel (self.outPath + "/nix/test-network-seed.nix") ];
     virtualisation.memorySize = 2048;
@@ -132,6 +132,35 @@ in pkgs.testers.runNixOSTest {
         machine.fail("grep -q qa-candidate-community " + conf)
         journal = machine.succeed("journalctl -u sentinel-confirm.service --no-pager")
         assert "MIXED STATE" not in journal and "running `sudo" not in journal, journal[-3000:]
+
+    with subtest("a saved BFD key this version refuses stops neither the boot nor the revert of its fix"):
+        # As an earlier version saved it: a type, and no key.
+        machine.succeed("printf '[protocols.bfd]\\nauth-type = \"keyed-sha1\"\\n' >> " + saved)
+        saved_hash = digest(saved)
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("multi-user.target")
+        machine.wait_for_unit("sentinel-boot.service")
+        machine.wait_until_succeeds("journalctl -b -u velstra -o cat | grep -qF 'Velstra is live.'", timeout=120)
+        machine.succeed("hostname | grep -x fw-base")
+        shown = machine.succeed("sentinel show system")
+        assert "SAVED BFD KEYS" in shown and "protocols bfd" in shown, shown
+        why = "auth-type is set, but auth-key is not"
+        assert why in machine.fail("sentinel config check " + saved + " 2>&1")
+        refused = configure(["set system hostname fw-d0", "commit"], succeeds=False)
+        assert why in refused, refused
+
+        fix = ["set protocols bfd auth-key qa-bfd-key", "set system hostname fw-d1"]
+        configure(fix + ["commit-confirm 10"])
+        machine.succeed("hostname | grep -x fw-d1 && grep -q qa-bfd-key " + running)
+        requested = machine.succeed("sentinel confirm-rollback 2>&1")
+        assert "rollback scheduled" in requested, requested
+        restored("fw-base")
+        machine.fail("grep -q qa-bfd-key " + running)
+        assert digest(saved) == saved_hash
+        # Nothing stays blocked: the fix goes in for good.
+        configure(fix + ["commit", "save"])
+        machine.succeed("hostname | grep -x fw-d1 && sentinel config check " + saved)
     print("COMMITCONFIRM_CURRENT_CONTRACT_PASS", flush=True)
   '';
 }

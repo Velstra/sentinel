@@ -7802,10 +7802,8 @@ impl Appliance {
             for note in &legacy {
                 eprintln!("error: {}", note.message);
             }
-            appliance.validate_saved()?;
-        } else {
-            appliance.validate()?;
         }
+        appliance.validate()?;
         Ok((appliance, legacy))
     }
 
@@ -7834,10 +7832,8 @@ impl Appliance {
             for note in &legacy {
                 eprintln!("error: {}", note.message);
             }
-            appliance.validate_saved()?;
-        } else {
-            appliance.validate()?;
         }
+        appliance.validate()?;
         Ok((appliance, legacy))
     }
 
@@ -8042,15 +8038,6 @@ impl Appliance {
     /// check that lives here holds everywhere, and one that lives only in a CLI
     /// `set` handler holds nowhere else (audit 8b6181, CTRL-08).
     pub fn validate(&self) -> Result<()> {
-        self.validate_saved()?;
-        crate::bfd::validate_keys(self)
-    }
-
-    /// [`Self::validate`] for the box's own saved configuration, without what
-    /// an earlier version accepted and the renderers can leave out: refusing
-    /// that at boot would cost the box its configuration.
-    /// [`Self::neutralise_for_boot_noted`] reports it instead.
-    fn validate_saved(&self) -> Result<()> {
         self.validate_structure()?;
         crate::textcheck::check_appliance(self)?;
         crate::fieldcheck::validate(self)

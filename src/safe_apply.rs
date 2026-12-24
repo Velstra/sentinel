@@ -913,6 +913,43 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+    /// A key an earlier version saved and this one refuses in a change: the box
+    /// has booted with it, and the change that fixes it can be reverted and
+    /// confirmed like any other.
+    #[test]
+    fn a_saved_bfd_key_that_cannot_be_used_stops_neither_its_fix_nor_the_revert() {
+        let path = fixture();
+        let original = "[system]\nhostname='working'\n[protocols.bfd]\nauth-type='keyed-sha1'\n";
+        std::fs::write(&path, original).unwrap();
+        let act = Apply::off();
+        let mut change = Appliance::load(&path).unwrap();
+        change.system.hostname = "provisional".into();
+        let refused = begin(&path, &change, &act, 60).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("auth-key is not"),
+            "{refused:#}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        change.protocols.bfd.as_mut().unwrap().auth_key = Some("k".into());
+        begin(&path, &change, &act, 60).unwrap();
+        let mut restored = false;
+        recover_with(&path, &act, true, false, |a| {
+            restored = a.system.hostname == "working";
+            Ok(())
+        })
+        .unwrap();
+        assert!(restored);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let begun = begin(&path, &change, &act, 60).unwrap();
+        confirm(&path, begun["pending"]["id"].as_str().unwrap(), &act).unwrap();
+        assert_eq!(
+            Appliance::load(&path).unwrap().system.hostname,
+            "provisional"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
     #[test]
     fn destination_zone_worker_rechecks_old_journal_before_publishing_candidate() {
         let path = fixture();
