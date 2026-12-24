@@ -134,6 +134,21 @@ BGP itself needs TCP 179 on the end that accepts the connection. The end that op
 
 **Keys.** `auth-type` and `auth-key` belong together, under `protocols bfd` for all sessions or as `bfd-auth-type` and `bfd-auth-key` on a BGP neighbour. `commit` refuses one without the other, an empty key, and a key over 16 bytes with the type `simple`. A configuration saved by an earlier version that holds such a key still boots: BFD runs without that key, as it did before, and `show system` names it.
 
+**A neighbour several hops away.** BFD then runs multihop (RFC 5883), on UDP 4784 instead of 3784, and the rule above has to name that port. If the neighbour can arrive in more than one zone, `commit` names them all and leaves the choice to you.
+
+```text
+set protocols bgp neighbor 192.0.2.9 bfd true
+set protocols bgp neighbor 192.0.2.9 bfd-auth-type meticulous-sha1
+set protocols bgp neighbor 192.0.2.9 bfd-auth-key <secret>
+set protocols bgp neighbor 192.0.2.9 bfd-min-ttl 253      # at most 3 hops
+```
+
+- Which kind a session is follows from BGP: multihop for iBGP, and for eBGP with `ebgp-multihop` or `ttl-security` above 1, unless the neighbour is on a connected network. `bfd-multihop true` or `false` overrides that. Both ends have to agree.
+- Set a key. Without one, whoever can send with the neighbour's address can take the session down, and `commit` warns about it. `bfd-min-ttl` only keeps out senders that are further away; it presumes that the neighbour sends with a TTL of 255.
+- `protocols bfd multihop` has a `min-tx`, `min-rx` (1000 ms) and `detect-mult` (3) of its own. They are slower than for single-hop, so that an IGP on the way can find another path first. They take effect when the routing daemon starts.
+
+> **Upgrading:** an iBGP session between loopback addresses used UDP 3784 before and uses 4784 now. Upgrade both ends together and change their firewall rules, or set `bfd-multihop false` until both are done. While the ends differ, BFD stays Down and BGP keeps running on its hold time.
+
 ## VRFs, multicast & policy
 
 Use a VRF when address space overlaps; prefix lists and route maps control redistribution and advertisements.

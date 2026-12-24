@@ -4890,6 +4890,7 @@ const DEFAULTS = {{
   "bfd-auth-key-id": "1",
   "min-tx": "300", "min-rx": "300", "detect-mult": "3",
   "echo-interval": "100",
+  "multihop min-tx": "1000", "multihop min-rx": "1000", "multihop detect-mult": "3",
   "check interval": "5", "check timeout": "2",
   "check fail": "3", "check rise": "3",
   "pd-subnet": "0",
@@ -5119,6 +5120,7 @@ const NUM = {{
   "check interval": [1, null, "s"], "check timeout": [1, null, "s"],
   "validity-days": [1, null, "days"],
   "min-tx": [1, null, "ms"], "min-rx": [1, null, "ms"],
+  "multihop min-tx": [1, null, "ms"], "multihop min-rx": [1, null, "ms"],
   "echo-interval": [1, null, "ms"], "advert-interval": [1, null, "ms"],
   "bond mii-interval": [0, null, "ms"], "bond arp-interval": [0, null, "ms"],
   "check jitter": [0, null, "ms"], "check latency": [0, null, "ms"],
@@ -5131,7 +5133,8 @@ const NUM = {{
   "bridge priority": [0, 65535], "bridge-port priority": [0, 63],
   "bridge-port cost": [1, null], weight: [1, null],
   "priority-decrement": [1, 254], vrid: [1, 255],
-  "detect-mult": [1, 255], "auth-key-id": [0, 255],
+  "detect-mult": [1, 255], "multihop detect-mult": [1, 255], "auth-key-id": [0, 255],
+  "bfd-min-ttl": [1, 255],
   "ao-key-id": [0, 255], "bfd-auth-key-id": [0, 255],
   "check fail": [1, null], "check rise": [1, null], "check probes": [1, null],
   "check loss": [0, 100, "%"], multipath: [1, null, "paths"],
@@ -7459,6 +7462,9 @@ const BGP_NEIGHBOR = [
   ["bfd-auth-type", "BFD authentication",
     ["", "simple", "keyed-md5", "meticulous-md5", "keyed-sha1", "meticulous-sha1"]],
   ["bfd-auth-key-id", "BFD key id"], ["bfd-auth-key", "BFD key"],
+  // Unset is an answer of its own: the routing daemon decides from the session.
+  ["bfd-multihop", "BFD over several hops", ["", "true", "false"]],
+  ["bfd-min-ttl", "BFD minimum TTL"],
 ];
 const BGP_AGGREGATE = [["summary-only", "Suppress more specifics", ["", "true", "false"]]];
 const BGP_ROA = [["origin-as", "Origin AS"], ["max-length", "Maximum length"]];
@@ -8749,6 +8755,9 @@ const IGP_BFD = [
   ["auth-type", "Auth",
     ["", "simple", "keyed-md5", "meticulous-md5", "keyed-sha1", "meticulous-sha1"]],
   ["auth-key", "Auth key"], ["auth-key-id", "Key id"],
+  ["#", "Neighbours several hops away"],
+  ["multihop min-tx", "Multihop min TX (ms)"], ["multihop min-rx", "Multihop min RX (ms)"],
+  ["multihop detect-mult", "Multihop detect multiplier"],
 ];
 
 

@@ -3954,6 +3954,15 @@ const BFD_FIELDS: &[Cand] = &[
     ("auth-key", "the shared secret"),
     ("echo", "enable the Echo function (true/false)"),
     ("echo-interval", "interval between Echo packets (ms)"),
+    ("multihop", "timing of the multihop sessions (RFC 5883)"),
+];
+const BFD_MULTIHOP_FIELDS: &[Cand] = &[
+    ("min-tx", "Desired Min TX Interval (ms, default 1000)"),
+    ("min-rx", "Required Min RX Interval (ms, default 1000)"),
+    (
+        "detect-mult",
+        "Detect Mult (missed intervals to fail, default 3)",
+    ),
 ];
 const MULTICAST_FIELDS: &[Cand] = &[
     ("enabled", "enable multicast IGMP/MLD (true/false)"),
@@ -4083,6 +4092,14 @@ const NEIGHBOR_FIELDS: &[Cand] = &[
     ("bfd-auth-type", "per-neighbour BFD auth type"),
     ("bfd-auth-key-id", "BFD auth wire key id (default 1)"),
     ("bfd-auth-key", "BFD auth shared secret"),
+    (
+        "bfd-multihop",
+        "multihop session, RFC 5883 (unset: follows from the BGP session)",
+    ),
+    (
+        "bfd-min-ttl",
+        "least TTL of the peer's multihop BFD packets (1-255)",
+    ),
     ("local-as", "override this speaker's AS for this session"),
     ("update-source", "source address for the outgoing session"),
     (
@@ -5745,6 +5762,7 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
             | "srpolicy"
             | "link-state"
             | "bfd"
+            | "bfd-multihop"
             | "shutdown",
         ] => BOOLS,
         // Routing policy (VyOS-style `[policy]`): prefix-lists + route-maps.
@@ -5856,6 +5874,7 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set" | "delete", "protocols", "bfd"] => BFD_FIELDS,
         ["set", "protocols", "bfd", "auth-type"] => BFD_AUTH_TYPES,
         ["set", "protocols", "bfd", "echo"] => BOOLS,
+        ["set" | "delete", "protocols", "bfd", "multihop"] => BFD_MULTIHOP_FIELDS,
         // Multicast (IGMP/MLD querier + proxy).
         ["set" | "delete", "evpn"] => EVPN_FIELDS,
         ["set", "evpn", "encapsulation"] => EVPN_ENCAPS,
@@ -5955,6 +5974,10 @@ const V_PREFIX: &[Cand] = &[("<prefix>", "an address prefix (addr/len)")];
 /// list: a field that is not in it gets no hint, so a *complete* line — `…
 /// action accept` — is never made to look as though it still wants a value.
 fn value_hint(field: &str) -> &'static [Cand] {
+    // A number of hops, where every other `-ttl` is a time.
+    if field == "bfd-min-ttl" {
+        return V_NUMBER;
+    }
     // Shapes first: whole families share a suffix, and a rule ages better than
     // two dozen names.
     if field.ends_with("-interval")

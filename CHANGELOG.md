@@ -100,6 +100,13 @@
   It never carries a secret, and neither does the journal any more: a TOML
   error used to log the line it was on, which could hold a key or a password.
 
+- **Multihop BFD (RFC 5883) for BGP neighbours behind other routers.**
+  `protocols bgp neighbor <ip> bfd-multihop` and `bfd-min-ttl`, and the timing
+  under `protocols bfd multihop` (`min-tx`, `min-rx`, `detect-mult`). Without
+  `bfd-multihop` the kind follows from the BGP session. Commit warns about a
+  multihop session without a key, and names UDP 4784 in the firewall lines that
+  it prints for one.
+
 ### Changed
 
 - **The handbook says which way a zone's default works.** `default-action` and
@@ -108,6 +115,10 @@
 - **`commit` no longer recommends the zone default for a refused drop rule with
   `direction out` or `both`.** It names what the rule needs, and the zones to
   close instead.
+- **iBGP between loopback addresses uses multihop BFD**, on UDP 4784 instead of
+  3784. Upgrade both ends together and change their firewall rules, or set
+  `bfd-multihop false` on the neighbour. While the ends differ, BFD stays Down
+  and BGP keeps running on its hold time.
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.

@@ -304,6 +304,8 @@ protocols bfd
 protocols bfd-auth-key
 protocols bfd-auth-key-id
 protocols bfd-auth-type
+protocols bfd-min-ttl
+protocols bfd-multihop
 protocols bgp
 protocols blackhole
 protocols bridge-priority

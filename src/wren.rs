@@ -209,6 +209,10 @@ struct WrenNeighbor {
     bfd_auth_key_id: Option<u8>,
     #[serde(rename = "bfd-auth-key", skip_serializing_if = "Option::is_none")]
     bfd_auth_key: Option<String>,
+    #[serde(rename = "bfd-multihop", skip_serializing_if = "Option::is_none")]
+    bfd_multihop: Option<bool>,
+    #[serde(rename = "bfd-min-ttl", skip_serializing_if = "Option::is_none")]
+    bfd_min_ttl: Option<u8>,
     #[serde(rename = "local-as", skip_serializing_if = "Option::is_none")]
     local_as: Option<u32>,
     #[serde(rename = "update-source", skip_serializing_if = "Option::is_none")]
@@ -585,6 +589,8 @@ struct WrenBfd {
     echo: bool,
     #[serde(rename = "echo-interval", skip_serializing_if = "Option::is_none")]
     echo_interval: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multihop: Option<crate::config::BfdMultihop>,
 }
 
 /// `[bgp.evpn]` — what the routing daemon needs to carry the overlay's control
@@ -1118,6 +1124,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
             auth_key: key.secret,
             echo: b.echo,
             echo_interval: b.echo_interval,
+            multihop: b.multihop.clone(),
         }
     });
 
@@ -1276,6 +1283,8 @@ fn compile_neighbor(n: &crate::config::BgpNeighbor) -> WrenNeighbor {
         bfd_auth_type: bfd_key.auth_type,
         bfd_auth_key_id: bfd_key.id,
         bfd_auth_key: bfd_key.secret,
+        bfd_multihop: n.bfd_multihop,
+        bfd_min_ttl: n.bfd_min_ttl,
         local_as: n.local_as,
         update_source: n.update_source.clone(),
         ebgp_multihop: n.ebgp_multihop,

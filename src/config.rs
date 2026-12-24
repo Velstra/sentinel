@@ -395,6 +395,8 @@ port = 443
 # min-tx = 250
 # min-rx = 250
 # detect-mult = 4
+# [protocols.bfd.multihop]      # a BGP neighbour behind other routers
+# min-tx = 1000
 # [protocols.multicast]
 # enabled = true
 # [[protocols.multicast.interface]]
@@ -3116,6 +3118,24 @@ pub struct BgpNeighbor {
         skip_serializing_if = "Option::is_none"
     )]
     pub bfd_auth_key: Option<String>,
+    /// Whether BFD with this neighbour is multihop (RFC 5883, UDP 4784) or
+    /// single-hop (UDP 3784). Unset, the routing daemon decides: multihop for
+    /// iBGP, `ebgp-multihop` and `ttl-security` above 1, unless the neighbour
+    /// is on a connected network.
+    #[serde(
+        default,
+        rename = "bfd-multihop",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bfd_multihop: Option<bool>,
+    /// The least TTL a multihop BFD packet of this neighbour may arrive with.
+    /// Unset, `ttl-security` decides, else any TTL will do.
+    #[serde(
+        default,
+        rename = "bfd-min-ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bfd_min_ttl: Option<u8>,
     /// Override this speaker's AS for THIS session only (like IOS/FRR
     /// `neighbor X local-as`): sent as My-AS in the OPEN, used for eBGP/iBGP
     /// classification and prepended on eBGP export toward this peer.
@@ -3435,6 +3455,29 @@ pub struct Bfd {
         skip_serializing_if = "Option::is_none"
     )]
     pub echo_interval: Option<u32>,
+    /// The timing of multihop sessions, which the values above are not for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multihop: Option<BfdMultihop>,
+}
+
+/// The timing of multihop BFD sessions (RFC 5883), `[protocols.bfd.multihop]`.
+/// Slower than single-hop by default, so that an IGP on the way can find
+/// another path first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BfdMultihop {
+    /// Desired Min TX Interval in milliseconds (default 1000).
+    #[serde(default, rename = "min-tx", skip_serializing_if = "Option::is_none")]
+    pub min_tx: Option<u32>,
+    /// Required Min RX Interval in milliseconds (default 1000).
+    #[serde(default, rename = "min-rx", skip_serializing_if = "Option::is_none")]
+    pub min_rx: Option<u32>,
+    /// Detect Mult — the session fails after this many missed intervals (default 3).
+    #[serde(
+        default,
+        rename = "detect-mult",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub detect_mult: Option<u8>,
 }
 
 /// Multicast (`[protocols.multicast]`): the IGMP/MLD querier (RFC 3376) and the
@@ -10660,6 +10703,7 @@ impl Appliance {
                 bail!("protocols bfd min-rx must be >= 1 ms");
             }
         }
+        crate::bfd::validate_multihop(self)?;
         // Multicast: interface roles and IGMP versions.
         if let Some(mc) = &self.protocols.multicast {
             for i in &mc.interfaces {

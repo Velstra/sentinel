@@ -13,18 +13,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::config::{
-    Acme, Action, AlertMail, Alerts, Appliance, Bfd, Bgp, BgpAggregate, BgpNeighbor, BgpRoa,
-    BgpRtr, BondOptions, BridgeOptions, BridgePort, BroadcastRelay, Ca, Certificate, ConfigSync,
-    ConntrackSync, Dhcp6Client, Dhcp6Pool, DhcpClient, DhcpRelay, DhcpServer, DhcpStaticLease, Dns,
-    Dyndns, Ethernet, Export, Filter, FilterRule, Firewall, Group, Groups, HealthCheck, Ids,
-    IfaceType, Interface, Ip6Options, IpOptions, IpsecConnection, Isis, Lldp, LoadBalancer, Login,
-    Mdns, MultiWan, Multicast, MulticastInterface, Nat, Nat64, NatDestination, NatNpt66, NatSource,
-    Ntp, OpenConnectServer, OpenConnectUser, Ospf, Ospf3, OspfInterface, Permission, Pki, Policy,
-    PortMapping, PortSpec, Portal, Pppoe, PppoeServer, PrefixEntry, PrefixList, Proto, Protocols,
-    Qos, QosDiscipline, ReverseProxy, Rip, RouterAdvert, Rule, Schedule, Services, Snmp,
-    SourceValidation, Ssh, StaticRoute, Syslog, SyslogLevel, SyslogProto, SyslogTarget, System,
-    Vpn, VrfDef, Vrrp, WanMode, WanUplink, WebConsole, WgPeer, WireguardTunnel, Wireless,
-    WirelessWpa, Wwan, ZoneCfg,
+    Acme, Action, AlertMail, Alerts, Appliance, Bfd, BfdMultihop, Bgp, BgpAggregate, BgpNeighbor,
+    BgpRoa, BgpRtr, BondOptions, BridgeOptions, BridgePort, BroadcastRelay, Ca, Certificate,
+    ConfigSync, ConntrackSync, Dhcp6Client, Dhcp6Pool, DhcpClient, DhcpRelay, DhcpServer,
+    DhcpStaticLease, Dns, Dyndns, Ethernet, Export, Filter, FilterRule, Firewall, Group, Groups,
+    HealthCheck, Ids, IfaceType, Interface, Ip6Options, IpOptions, IpsecConnection, Isis, Lldp,
+    LoadBalancer, Login, Mdns, MultiWan, Multicast, MulticastInterface, Nat, Nat64, NatDestination,
+    NatNpt66, NatSource, Ntp, OpenConnectServer, OpenConnectUser, Ospf, Ospf3, OspfInterface,
+    Permission, Pki, Policy, PortMapping, PortSpec, Portal, Pppoe, PppoeServer, PrefixEntry,
+    PrefixList, Proto, Protocols, Qos, QosDiscipline, ReverseProxy, Rip, RouterAdvert, Rule,
+    Schedule, Services, Snmp, SourceValidation, Ssh, StaticRoute, Syslog, SyslogLevel, SyslogProto,
+    SyslogTarget, System, Vpn, VrfDef, Vrrp, WanMode, WanUplink, WebConsole, WgPeer,
+    WireguardTunnel, Wireless, WirelessWpa, Wwan, ZoneCfg,
 };
 
 /// Default on-disk location of the active appliance config. Writable and
@@ -484,6 +484,8 @@ struct NeighborDraft {
     bfd_auth_type: Option<String>,
     bfd_auth_key_id: Option<u8>,
     bfd_auth_key: Option<String>,
+    bfd_multihop: Option<bool>,
+    bfd_min_ttl: Option<u8>,
     local_as: Option<u32>,
     update_source: Option<String>,
     ebgp_multihop: Option<u8>,
@@ -839,6 +841,8 @@ fn neighbor_to_draft(n: &BgpNeighbor) -> NeighborDraft {
         bfd_auth_type: n.bfd_auth_type.clone(),
         bfd_auth_key_id: n.bfd_auth_key_id,
         bfd_auth_key: n.bfd_auth_key.clone(),
+        bfd_multihop: n.bfd_multihop,
+        bfd_min_ttl: n.bfd_min_ttl,
         local_as: n.local_as,
         update_source: n.update_source.clone(),
         ebgp_multihop: n.ebgp_multihop,
@@ -980,6 +984,8 @@ fn neighbor_from_draft(address: &str, n: &NeighborDraft) -> Result<BgpNeighbor> 
         bfd_auth_type: n.bfd_auth_type.clone(),
         bfd_auth_key_id: n.bfd_auth_key_id,
         bfd_auth_key: n.bfd_auth_key.clone(),
+        bfd_multihop: n.bfd_multihop,
+        bfd_min_ttl: n.bfd_min_ttl,
         local_as: n.local_as,
         update_source: n.update_source.clone(),
         ebgp_multihop: n.ebgp_multihop,
@@ -1135,6 +1141,7 @@ struct BfdDraft {
     auth_key: Option<String>,
     echo: bool,
     echo_interval: Option<u32>,
+    multihop: BfdMultihop,
 }
 
 impl BfdDraft {
@@ -1147,6 +1154,7 @@ impl BfdDraft {
             && self.auth_key.is_none()
             && !self.echo
             && self.echo_interval.is_none()
+            && self.multihop == BfdMultihop::default()
     }
 }
 
@@ -2435,6 +2443,7 @@ impl Draft {
                     auth_key: b.auth_key.clone(),
                     echo: b.echo,
                     echo_interval: b.echo_interval,
+                    multihop: b.multihop.clone().unwrap_or_default(),
                 })
                 .unwrap_or_default(),
             evpn: a.evpn.clone(),
@@ -5665,6 +5674,22 @@ impl Session {
             }
 
             // bfd (global timing / authentication defaults).
+            ["protocols", "bfd", "multihop", field, v] => {
+                let m = &mut self.draft.bfd.multihop;
+                match *field {
+                    "min-tx" => {
+                        m.min_tx = Some(v.parse().with_context(|| format!("invalid ms {v:?}"))?)
+                    }
+                    "min-rx" => {
+                        m.min_rx = Some(v.parse().with_context(|| format!("invalid ms {v:?}"))?)
+                    }
+                    "detect-mult" => {
+                        m.detect_mult =
+                            Some(v.parse().with_context(|| format!("invalid mult {v:?}"))?)
+                    }
+                    other => bail!("protocols bfd multihop has no field {other:?}"),
+                }
+            }
             ["protocols", "bfd", field, v] => {
                 let b = &mut self.draft.bfd;
                 match *field {
@@ -6379,6 +6404,7 @@ impl Session {
                  set protocols vrrp <name> <interface <if> | vrid <n> | priority <n> | advert-interval <ms> | preempt <bool> | prefix-length <n> | track-interface <if> | priority-decrement <n> | virtual-address <ip>>\n  \
                  set protocols vrf <name> <table <n> | rd <v> | interface <if> | import <filter> | export <filter>>\n  \
                  set protocols bfd <min-tx <ms> | min-rx <ms> | detect-mult <n> | auth-type <t> | auth-key-id <n> | auth-key <k> | echo <bool> | echo-interval <ms>>\n  \
+                 set protocols bfd multihop <min-tx <ms> | min-rx <ms> | detect-mult <n>>\n  \
                  set protocols multicast <enabled <bool> | igmp <bool> | mld <bool> | igmp-version <2|3> | robustness <n> | query-interval <n> | query-response-interval <n> | interface <name> <role <querier|upstream|downstream> | igmp-version <n>>>\n  \
                  set protocols multicast pim <enabled <bool> | rp-address <ip> | interface <if> | hello-interval <s> | spt-threshold <kbit/s>>\n  \
                  set protocols export <kernel|bgp|ospf|rip|ripng|babel|isis> <filter>\n  \
@@ -6467,6 +6493,8 @@ impl Session {
             "bfd-auth-type" => n.bfd_auth_type = None,
             "bfd-auth-key-id" => n.bfd_auth_key_id = None,
             "bfd-auth-key" => n.bfd_auth_key = None,
+            "bfd-multihop" => n.bfd_multihop = None,
+            "bfd-min-ttl" => n.bfd_min_ttl = None,
             "local-as" => n.local_as = None,
             "update-source" => n.update_source = None,
             "ebgp-multihop" => n.ebgp_multihop = None,
@@ -6563,6 +6591,10 @@ impl Session {
                     Some(v.parse().with_context(|| format!("invalid key-id {v:?}"))?)
             }
             "bfd-auth-key" => n.bfd_auth_key = Some(v.to_string()),
+            "bfd-multihop" => n.bfd_multihop = Some(parse_bool(v)?),
+            "bfd-min-ttl" => {
+                n.bfd_min_ttl = Some(v.parse().with_context(|| format!("invalid TTL {v:?}"))?)
+            }
             "local-as" => {
                 n.local_as = Some(v.parse().with_context(|| format!("invalid AS {v:?}"))?)
             }
@@ -8262,6 +8294,15 @@ impl Session {
             }
             // bfd global defaults.
             ["protocols", "bfd"] => self.draft.bfd = BfdDraft::default(),
+            ["protocols", "bfd", "multihop", field] => {
+                let m = &mut self.draft.bfd.multihop;
+                match *field {
+                    "min-tx" => m.min_tx = None,
+                    "min-rx" => m.min_rx = None,
+                    "detect-mult" => m.detect_mult = None,
+                    other => bail!("protocols bfd multihop has no field {other:?}"),
+                }
+            }
             ["protocols", "bfd", field] => {
                 let b = &mut self.draft.bfd;
                 match *field {
@@ -8273,6 +8314,7 @@ impl Session {
                     "auth-key" => b.auth_key = None,
                     "echo" => b.echo = false,
                     "echo-interval" => b.echo_interval = None,
+                    "multihop" => b.multihop = BfdMultihop::default(),
                     other => bail!("protocols bfd has no field {other:?}"),
                 }
             }
@@ -9546,6 +9588,7 @@ impl Session {
                 auth_key: b.auth_key.clone(),
                 echo: b.echo,
                 echo_interval: b.echo_interval,
+                multihop: (b.multihop != BfdMultihop::default()).then(|| b.multihop.clone()),
             }
         });
         let multicast = (!self.draft.multicast.is_empty()).then(|| {
@@ -11847,6 +11890,20 @@ fn render_draft_masked(
         if let Some(v) = b.echo_interval {
             proto.push_str(&format!("        echo-interval {v}\n"));
         }
+        if b.multihop != BfdMultihop::default() {
+            let m = &b.multihop;
+            proto.push_str("        multihop {\n");
+            for (name, value) in [
+                ("min-tx", m.min_tx),
+                ("min-rx", m.min_rx),
+                ("detect-mult", m.detect_mult.map(u32::from)),
+            ] {
+                if let Some(v) = value {
+                    proto.push_str(&format!("            {name} {v}\n"));
+                }
+            }
+            proto.push_str("        }\n");
+        }
         proto.push_str("    }\n");
     }
     if !draft.multicast.is_empty() {
@@ -13224,6 +13281,8 @@ fn render_neighbor(out: &mut String, addr: &str, n: &NeighborDraft) {
         n.bfd_auth_key_id.map(|v| v.to_string()),
     );
     push_field(out, "bfd-auth-key", n.bfd_auth_key.clone());
+    push_field(out, "bfd-multihop", n.bfd_multihop.map(|v| v.to_string()));
+    push_field(out, "bfd-min-ttl", n.bfd_min_ttl.map(|v| v.to_string()));
     push_field(out, "local-as", n.local_as.map(|v| v.to_string()));
     push_field(out, "update-source", n.update_source.clone());
     push_field(out, "ebgp-multihop", n.ebgp_multihop.map(|v| v.to_string()));
@@ -17586,6 +17645,8 @@ action = "accept"
             "set protocols bgp neighbor 10.10.0.2 bfd true",
             "set protocols bgp neighbor 10.10.0.2 bfd-auth-type meticulous-sha1",
             "set protocols bgp neighbor 10.10.0.2 bfd-auth-key bfd-s3cret",
+            "set protocols bgp neighbor 10.10.0.2 bfd-multihop true",
+            "set protocols bgp neighbor 10.10.0.2 bfd-min-ttl 250",
             "set policy route-map from-peer default deny",
             "set policy route-map from-peer rule 10 match prefix 10.0.0.0/8+",
             "set policy route-map from-peer rule 10 set metric 100",
@@ -17621,6 +17682,7 @@ action = "accept"
         assert_eq!(bgp.rtr.as_ref().unwrap().server, "10.0.0.9:3323");
         let n = &bgp.neighbors[0];
         assert!(n.passive && n.route_reflector_client && n.bfd);
+        assert_eq!((n.bfd_multihop, n.bfd_min_ttl), (Some(true), Some(250)));
         assert_eq!(n.password.as_deref(), Some("s3cret"));
         assert_eq!(n.role.as_deref(), Some("customer"));
         assert_eq!(n.import.as_deref(), Some("from-peer"));
@@ -17904,6 +17966,9 @@ action = "accept"
             "set protocols bfd auth-key bfdsecret",
             "set protocols bfd echo true",
             "set protocols bfd echo-interval 100",
+            "set protocols bfd multihop min-tx 2000",
+            "set protocols bfd multihop min-rx 1500",
+            "set protocols bfd multihop detect-mult 5",
             // Multicast.
             "set protocols multicast enabled true",
             "set protocols multicast mld true",
@@ -17973,6 +18038,12 @@ action = "accept"
         let bfd = p.bfd.as_ref().unwrap();
         assert_eq!(bfd.min_tx, Some(250));
         assert!(bfd.echo);
+        let multihop = BfdMultihop {
+            min_tx: Some(2000),
+            min_rx: Some(1500),
+            detect_mult: Some(5),
+        };
+        assert_eq!(bfd.multihop.as_ref(), Some(&multihop));
         let mc = p.multicast.as_ref().unwrap();
         assert!(mc.enabled);
         assert_eq!(mc.interfaces.len(), 3);
