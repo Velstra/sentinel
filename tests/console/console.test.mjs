@@ -1432,6 +1432,96 @@ await test("a tick list keeps an entry it does not know, and changes only what w
     `one tick changed more than itself: ${JSON.stringify(r.changed)}`);
 });
 
+await test("no tick list on any page loses, reorders or invents an entry", async () => {
+  // One of each kind: links that are not declared, accounts that do not exist,
+  // sources the list does not offer, addresses, and lists whose order counts.
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const lists = {
+    "protocols ospf interface": "wg9,eth1", "protocols ospf passive-interface": "wg9,eth1",
+    "protocols ospf redistribute": "static,ripng", "protocols ospf3 interface": "wg9,eth1",
+    "protocols isis interface": "wg9,eth1", "protocols rip interface": "wg9,eth1",
+    "protocols ripng interface": "wg9,eth1", "protocols babel interface": "wg9,eth1",
+    "protocols babel redistribute": "ripng,static", "protocols vrf red interface": "wg8,eth2",
+    "protocols vrrp g1 track-interface": "wg9,eth1", "services ids interface": "wg9,eth0",
+    "firewall group interface-group links interface": "wg9,eth1,eth0",
+    "firewall group user-group staff user": "bob,alice",
+    "system ha-witness member": "10.0.0.3,10.0.0.2",
+    "multiwan policy voip uplink": "eth1,eth0", "interface br0 member": "eth4,eth3",
+    "interface bond0 member": "eth6,eth5",
+  };
+  const dir = mkdtempSync(tmpdir() + "/ticks-"), file = dir + "/config.toml", before = readFileSync(CONFIG);
+  try {
+    writeFileSync(file, '[system]\nhostname = "ticks"\n');
+    const nics = [0, 1, 2, 3, 4, 5, 6].map((n) => `interface eth${n} description nic${n}`);
+    const lines = [...nics, "interface eth0 zone wan", "interface eth0 address 10.0.0.1/24",
+      "interface eth1 zone wan", "interface eth1 address 10.0.1.1/24", "protocols router-id 10.0.0.1",
+      "protocols isis area 49.0001", "protocols vrf red table 100", "protocols vrrp g1 interface eth0",
+      "protocols vrrp g1 vrid 5", "protocols vrrp g1 virtual-address 10.0.0.9",
+      "services ids ruleset /etc/qa.rules", "system ha-witness listen 10.0.0.1:5440",
+      "system ha-witness cluster console-ha-cluster-1", "system ha-witness key " + "0123456789abcdef".repeat(4),
+      "multiwan uplink eth0 gateway 10.0.0.254", "multiwan uplink eth1 gateway 10.0.1.254",
+      "interface br0 type bridge", "interface bond0 type bond",
+      ...Object.entries(lists).flatMap(([path, all]) => path.startsWith("firewall group")
+        ? [path + " " + all] : all.split(",").map((one) => path + " " + one))].map((l) => "set " + l);
+    const made = spawnSync(process.env.CONSOLE_BINARY, ["configure", "--config", file, "--no-apply"],
+      { input: [...lines, "save", "exit", ""].join("\n"), encoding: "utf8", timeout: 15000,
+        env: { ...process.env, NO_COLOR: "1" } });
+    const saved = readFileSync(file, "utf8");
+    check(/saved /.test(made.stdout + made.stderr) && saved.includes("wg9"),
+      `the fixture was refused: ${(made.stdout + made.stderr).slice(-600)}`);
+    writeFileSync(CONFIG, saved);
+    const r = await page.evaluate(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const read = {}, marks = new Set(), staging = new Set(), write = fieldLines;
+      // Every form hands its fields to fieldLines when it is staged.
+      fieldLines = (fields, widgets, path, before) => {
+        fields.forEach((f, i) => { if (widgets[i] && f[3]) read[path + " " + f[0]] = widgets[i].value; });
+        return write(fields, widgets, path, before);
+      };
+      const visit = async () => {
+        await refresh(); await wait(120);
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (b.textContent === "Edit" && b.getClientRects().length) b.click();
+        }
+        await wait(60);
+        for (const l of document.querySelectorAll("main .pickone")) {
+          if (l.textContent.includes("not declared")) marks.add(l.textContent);
+        }
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (!b.textContent.startsWith("Stage") || !b.getClientRects().length) continue;
+          staged = []; b.click();
+          for (const c of stagedCommands()) staging.add(c);
+        }
+        staged = []; dirty.clear(); renderStaged();
+      };
+      const kind = document.getElementById("groupkind"), kindWas = kind.value;
+      try {
+        for (const group of SECTIONS) for (const item of group.items) {
+          view = item.v; if (item.tab) tabs[item.v] = item.tab; panel = null;
+          for (const k of item.v === "groups" ? [...kind.options].map((o) => o.value) : [kindWas]) {
+            kind.value = k; await visit();
+          }
+        }
+        // One more tick goes to the end; the order of the others counts.
+        fieldPath = "multiwan policy voip"; fieldSubject = null;
+        const pick = multiPick(["eth0", "eth1", "eth2"], "eth1,eth0");
+        [...pick.querySelectorAll("input")].find((t) => t.value === "eth2").checked = true;
+        return { read, marks: [...marks].sort(), staging: [...staging], added: pick.value };
+      } finally { fieldLines = write; kind.value = kindWas; }
+    })()`);
+    const got = Object.fromEntries(Object.keys(lists).map((path) => [path, r.read[path]]));
+    equal({ staged: r.staging, got }, { staged: [], got: lists }, "untouched forms");
+    equal(r.marks, ["alice", "bob", "wg8", "wg9"].map((n) => n + " (not declared)"), "marked entries");
+    equal(r.added, "eth1,eth0,eth2", "the order after one more tick");
+  } finally {
+    writeFileSync(CONFIG, before);
+    rmSync(dir, { recursive: true, force: true });
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
+});
+
 await test("the console sees the account's group and the groups themselves", async () => {
   // The renderer used to drop both, so an administrator with full access was
   // shown as having none and the permission groups did not exist on screen at

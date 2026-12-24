@@ -4689,6 +4689,8 @@ const VOCAB = {{
 // Longest matching path wins, and `null` means the field is free text after all.
 const PATH_VOCAB = {{
   "protocols vrf": {{ import: null, export: null }},
+  // The members of a witness are the pair's addresses, not links of this box.
+  "system ha-witness": {{ member: null }},
   // And the other way about: a word too general to answer anywhere becomes an
   // answerable one here. A user group holds the remote-access accounts this
   // box has; `user` elsewhere is a login on somebody else's SMTP relay.
@@ -4728,14 +4730,16 @@ function localAddresses() {{
 /// A box of choices with a value, so the rest of the form can treat it as an
 /// ordinary widget: `.value` is the comma-separated selection, which is exactly
 /// what a repeatable setting is written from.
-function multiPick(options, current) {{
+/// `unknown` is what is written behind an entry the options do not have.
+function multiPick(options, current, unknown = "") {{
   const box = el("div", {{ class: "pick" }});
   const chosen = new Set((current || "").split(/[,\s]+/).filter(Boolean));
   const boxes = [];
   // An entry this list does not know is offered as well, each one by itself:
   // a box that is missing here would be a value lost with the next change.
   const known = new Set(options.map(optValue));
-  const all = [...[...chosen].filter((one) => !known.has(one)), ...options];
+  const all = [...[...chosen].filter((one) => !known.has(one))
+    .map((value) => ({{ value, label: value + unknown }})), ...options];
   for (const option of all) {{
     // A tick box may be labelled with something other than what it writes: the
     // days a rule is open are `mon`…`sun` to the appliance and Mon…Sun to
@@ -4752,11 +4756,13 @@ function multiPick(options, current) {{
   }}
   Object.defineProperty(box, "value", {{
     // With the same boxes ticked as at the start this is what was read, letter
-    // for letter: another order would look like a change.
+    // for letter. What stays ticked keeps its order and what is new comes last:
+    // the uplinks of a multi-WAN policy are listed best first.
     get: () => {{
       const now = boxes.filter((b) => b.checked).map((b) => b.value);
-      const same = now.length === chosen.size && now.every((one) => chosen.has(one));
-      return same ? current || "" : now.join(",");
+      const kept = [...chosen].filter((one) => now.includes(one));
+      if (kept.length === chosen.size && now.length === kept.length) return current || "";
+      return [...kept, ...now.filter((one) => !chosen.has(one))].join(",");
     }},
     set: (v) => {{
       const want = new Set(String(v || "").split(/[,\s]+/).filter(Boolean));
@@ -5732,7 +5738,7 @@ function fieldWidget(field, value) {{
     // A repeatable setting is ticked, a single one is chosen. Which it is comes
     // from the field itself — OSPF speaks on several interfaces, a VRRP group
     // holds its address on exactly one.
-    if (field[3]) return multiPick(vocabulary, value);
+    if (field[3]) return multiPick(vocabulary, value, " (not declared)");
     if (value && !vocabulary.includes(value)) vocabulary = [value, ...vocabulary];
     const sel = el("select", {{}});
     for (const option of ["", ...vocabulary]) {{
