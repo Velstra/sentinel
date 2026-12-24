@@ -52,9 +52,24 @@ pub fn held(appliance: &Appliance) -> BTreeSet<String> {
         .collect()
 }
 
-/// The held links that are down right now, by `down`.
-pub fn dark(appliance: &Appliance, down: impl Fn(&str) -> bool) -> Vec<String> {
-    held(appliance).into_iter().filter(|n| down(n)).collect()
+/// The held links that wait for the data plane right now: those that are down,
+/// by `down`. A radio or a modem's link can also be down because its program
+/// does not run or somebody switched it off, so there the program has to say
+/// that it waits, by `waiting`.
+pub fn dark(
+    appliance: &Appliance,
+    down: impl Fn(&str) -> bool,
+    waiting: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    appliance
+        .interfaces
+        .iter()
+        .filter(|i| crate::net::held_until_attached(i))
+        .filter(|i| down(&i.name) && (!crate::hook_wait::has_own_program(i) || waiting(&i.name)))
+        .map(|i| i.name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// The configuration the box is running: the last commit's snapshot, else the
@@ -155,7 +170,7 @@ pub fn watch(config: &Path) -> Result<()> {
     let mut watch = DarkLinkWatch::default();
     loop {
         if let Some(appliance) = running_appliance() {
-            let dark = dark(&appliance, link_down);
+            let dark = dark(&appliance, link_down, crate::hook_wait::waiting);
             let running = crate::system::unit_active("velstra.service");
             if let Some(alert) = watch.observe(&dark, running, Instant::now()) {
                 eprintln!("{}: {}", alert.subject, alert.detail);
@@ -437,8 +452,8 @@ disabled = true
         )
         .unwrap();
         assert_eq!(held(&appliance), BTreeSet::from(["lan0".to_string()]));
-        assert_eq!(dark(&appliance, |_| true), names(&["lan0"]));
-        assert!(dark(&appliance, |_| false).is_empty());
+        assert_eq!(dark(&appliance, |_| true, |_| false), names(&["lan0"]));
+        assert!(dark(&appliance, |_| false, |_| true).is_empty());
     }
 
     #[test]

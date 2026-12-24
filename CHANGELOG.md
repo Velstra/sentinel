@@ -80,6 +80,13 @@
   **Upgrading:** such a line stays down while the firewall service
   (`velstra.service`) does not run. Setting or removing the zone of a PPPoE
   interface dials the line again once.
+- **Wi-Fi and cellular links with a zone wait for the firewall.** They stay down
+  until the firewall is active on them, as other links with a zone do, and so
+  do the access point, the station and the modem connection. A card or a modem
+  that is unplugged and returns waits again. `show interfaces` and the journal
+  of the link's unit say what it waits for.
+  **Upgrading:** Wi-Fi is off while the firewall service (`velstra.service`)
+  does not run. Setting or removing the zone restarts the radio once.
 - **A disabled Wi-Fi or cellular interface is off.** Its access point, station
   or modem connection went on running.
 

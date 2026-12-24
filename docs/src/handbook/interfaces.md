@@ -42,6 +42,8 @@ stateDiagram-v2
 
 Sentinel holds a zoned data interface down until the data plane attaches; `sentinel show interfaces` gives the reason. Restore the data plane from the serial console or an independent management path before treating a held port as a cabling problem.
 
+The same holds for Wi-Fi and cellular links. The access point, the station or the modem connection starts once the firewall is active on the link, and again when the card or modem was unplugged and returns. Keep a wired way in: without the data plane there is no Wi-Fi.
+
 ### Keep a way in that does not depend on the data plane
 
 Keep a local or serial console, or a physically independent management interface, while changing data-plane attachment.

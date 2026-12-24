@@ -272,10 +272,10 @@ struct Collector {
     /// so only overflows during it are counted as its loss.
     ring_lost_base: Option<u64>,
     sequence: u64,
-    /// The running configuration's text and the links it holds for the data
-    /// plane, re-derived only when the text changes: a held link that is down
-    /// is shown as waiting for the datapath, not as merely "down".
-    held: Option<(String, std::collections::BTreeSet<String>)>,
+    /// The running configuration, parsed again only when its text changes: a
+    /// link it holds for the data plane is shown as waiting for the datapath
+    /// while it is down, not as merely "down".
+    running: Option<(String, Option<crate::config::Appliance>)>,
     /// Busy and total CPU jiffies at the previous sample: utilisation is the
     /// share of the time *between* two samples, never a figure since boot.
     cpu: Option<(u64, u64)>,
@@ -369,10 +369,10 @@ impl Collector {
                 None
             }
         };
-        let held = self.held_links();
+        let dark = self.dark_links();
         let interfaces = match std::fs::read_to_string("/proc/net/dev") {
             Ok(text) => self.interfaces(&text, Instant::now(), |name| {
-                held.contains(name) && crate::held_links::link_down(name)
+                dark.iter().any(|link| link == name)
             }),
             Err(e) => {
                 errors.insert("interfaces".into(), json!(e.to_string()));
@@ -486,22 +486,22 @@ impl Collector {
             }
         }
     }
-    /// The links the running configuration holds for the data plane (see
-    /// [`crate::held_links`]), parsed again only when the configuration moved.
-    fn held_links(&mut self) -> std::collections::BTreeSet<String> {
+    /// The links that wait for the data plane right now (see
+    /// [`crate::held_links::dark`]).
+    fn dark_links(&mut self) -> Vec<String> {
         let text = crate::session::Session::running_snapshot()
             .or_else(|| std::fs::read_to_string(crate::session::DEFAULT_CONFIG).ok());
         let Some(text) = text else {
-            return Default::default();
+            return Vec::new();
         };
-        if let Some((_, held)) = self.held.as_ref().filter(|(seen, _)| *seen == text) {
-            return held.clone();
+        if self.running.as_ref().is_none_or(|(seen, _)| *seen != text) {
+            let appliance = crate::config::Appliance::from_toml(&text).ok();
+            self.running = Some((text, appliance));
         }
-        let held = crate::config::Appliance::from_toml(&text)
-            .map(|a| crate::held_links::held(&a))
-            .unwrap_or_default();
-        self.held = Some((text, held.clone()));
-        held
+        let appliance = self.running.as_ref().and_then(|(_, a)| a.as_ref());
+        appliance.map_or_else(Vec::new, |a| {
+            crate::held_links::dark(a, crate::held_links::link_down, crate::hook_wait::waiting)
+        })
     }
     /// One row per link. `held` says whether the link is a held link that is
     /// down right now; such a link is reported as waiting for the datapath,

@@ -427,8 +427,13 @@ impl Note {
 
 /// Whether a program of its own raises `iface`, a radio or a modem, so that it
 /// can be down without the data plane being the reason.
-fn has_own_program(iface: &Interface) -> bool {
+pub(crate) fn has_own_program(iface: &Interface) -> bool {
     iface.wireless.is_some() || iface.wwan.is_some()
+}
+
+/// Whether the program of `link` waits for the data plane now.
+pub(crate) fn waiting(link: &str) -> bool {
+    !Note::read(link).why.is_empty()
 }
 
 /// The lines `show interfaces` adds for the links that wait here.

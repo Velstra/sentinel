@@ -2933,7 +2933,8 @@ fn show_multiwan() -> Result<()> {
 /// switched off. Silent when the running configuration cannot be read.
 fn show_held_links() {
     if let Some(appliance) = held_links::running_appliance() {
-        let dark = held_links::dark(&appliance, held_links::link_down);
+        // A radio or a modem is named below, with its reason.
+        let dark = held_links::dark(&appliance, held_links::link_down, |_| false);
         print!("{}", held_links::show_lines(&dark));
         print!("{}", hook_wait::show_lines(&appliance));
     }

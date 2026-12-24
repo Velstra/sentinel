@@ -978,20 +978,19 @@ fn ppp_secrets_safe(ifaces: &[Interface], bng: &PppoeServer) -> Result<()> {
 /// down neither receives nor transmits, so nothing crosses it before the
 /// firewall can see it, in either address family, however long the agent takes
 /// to notice. The agent is told which links these are (`activate` in its
-/// configuration) and raises each once hooked. Links networkd does not raise
-/// are not held, because it cannot hold them: pppd raises its own session (and
-/// waits for the hooks itself, [`crate::hook_wait`]), ModemManager
-/// the modem's link, hostapd the radio.
+/// configuration) and raises each once hooked.
+///
+/// A radio and a modem's link are held too: networkd raises whatever matches a
+/// `.network` file of its own, long before hostapd or ModemManager gets to it.
+/// Those programs can raise the link as well, so they wait for the hooks
+/// ([`crate::hook_wait`]). A PPPoE session has no `.network` file; there pppd
+/// alone waits.
 ///
 /// The cost is deliberate: with the agent not running, a held link stays down.
 /// An unzoned interface is never filtered and never held, which is what keeps
 /// out-of-band management reachable then.
 pub(crate) fn held_until_attached(iface: &Interface) -> bool {
-    !iface.disabled
-        && iface.zone.is_some()
-        && !iface.is_pppoe()
-        && iface.wwan.is_none()
-        && iface.wireless.is_none()
+    !iface.disabled && iface.zone.is_some() && !iface.is_pppoe()
 }
 
 /// The DHCP server as it is rendered: the configured one, with the segment's
@@ -4924,7 +4923,10 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
         system::service_start(AGENT_UNIT).context("starting the data plane")?;
         let reply = crate::velstra::query("reconcile-links")
             .context("verifying packet hooks after network reconciliation")?;
-        judge_reconcile_reply(&reply, verify)?;
+        judge_reconcile_reply(&reply, verify, |name| {
+            let link = appliance.interfaces.iter().find(|i| i.name == name);
+            link.is_some_and(crate::hook_wait::has_own_program)
+        })?;
     }
     Ok(())
 }
@@ -4967,7 +4969,11 @@ fn needs_data_plane_verify(appliance: &Appliance, exists: impl Fn(&str) -> bool)
 /// link watch keeps alerting on them) and succeeds. Anything else the agent
 /// says — a reconcile that itself failed, an agent that does not answer — is
 /// a failed apply either way.
-fn judge_reconcile_reply(reply: &str, verify: Verify) -> Result<()> {
+///
+/// A link that is `late` (a radio, a modem) may be down for reasons of its own:
+/// switched off by hand, no SIM, its program just starting. It is named, and
+/// fails nothing.
+fn judge_reconcile_reply(reply: &str, verify: Verify, late: impl Fn(&str) -> bool) -> Result<()> {
     let reply = reply.trim();
     if reply == "ok" {
         return Ok(());
@@ -4975,7 +4981,18 @@ fn judge_reconcile_reply(reply: &str, verify: Verify) -> Result<()> {
     let Some(links) = reply.strip_prefix("held-down:") else {
         anyhow::bail!("data-plane interface reconciliation: {reply}");
     };
-    let links = links.split_whitespace().collect::<Vec<_>>().join(", ");
+    let (late, links): (Vec<_>, Vec<_>) = links.split_whitespace().partition(|name| late(name));
+    if !late.is_empty() {
+        eprintln!(
+            "warning: {} is down for now; it comes up once its radio or modem is ready and the \
+             firewall is active on it (`show interfaces`)",
+            late.join(", ")
+        );
+    }
+    if links.is_empty() {
+        return Ok(());
+    }
+    let links = links.join(", ");
     match verify {
         Verify::Forward => anyhow::bail!(
             "{links} held down: the data plane could not hook them, so they stay \
@@ -5532,21 +5549,30 @@ mod tests {
     /// recovery timer retries it to exhaustion and every write is refused.
     #[test]
     fn a_dark_held_link_fails_a_commit_but_not_a_restore() {
-        assert!(judge_reconcile_reply("ok\n", Verify::Forward).is_ok());
-        assert!(judge_reconcile_reply("ok\n", Verify::Restore).is_ok());
+        let never = |_: &str| false;
+        assert!(judge_reconcile_reply("ok\n", Verify::Forward, never).is_ok());
+        assert!(judge_reconcile_reply("ok\n", Verify::Restore, never).is_ok());
         let dark = "held-down: lan0 eth2\n";
-        let error = judge_reconcile_reply(dark, Verify::Forward)
+        let error = judge_reconcile_reply(dark, Verify::Forward, never)
             .unwrap_err()
             .to_string();
         assert!(error.starts_with("lan0, eth2 held down"), "{error}");
         assert!(error.contains("remove its zone"), "{error}");
-        assert!(judge_reconcile_reply(dark, Verify::Restore).is_ok());
+        assert!(judge_reconcile_reply(dark, Verify::Restore, never).is_ok());
         // A reconcile that failed outright fails a restore too: only a link
         // that is dark — the fail-closed state — is survivable.
         let failed = "error: reconciling packet hooks: Failed (traffic blocked)\n";
         for verify in [Verify::Forward, Verify::Restore] {
-            assert!(judge_reconcile_reply(failed, verify).is_err());
+            assert!(judge_reconcile_reply(failed, verify, never).is_err());
         }
+
+        // A radio that is off fails nothing, and does not hide a NIC that is dark.
+        let radio = |name: &str| name == "wlan0";
+        assert!(judge_reconcile_reply("held-down: wlan0\n", Verify::Forward, radio).is_ok());
+        let error = judge_reconcile_reply("held-down: wlan0 eth2\n", Verify::Forward, radio)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("eth2 held down"), "{error}");
     }
 
     /// A box with no domain group must not carry the refresh timer at all — an
