@@ -8547,6 +8547,7 @@ const IGP_OSPF = [
   ["interface", "Interfaces", null, "list"], ["area", "Area"],
   ["network-type", "Network type", ["", "broadcast", "point-to-point"]],
   ["passive-interface", "Passive", null, "list"], ["vrf", "VRF"],
+  ["secondary-subnets", "Advertise every subnet", ["", "true", "false"]],
   ["mtu-ignore", "Accept a larger MTU", ["", "true", "false"]],
   ["#", "How it is preferred"],
   ["cost", "Cost"], ["router-priority", "Priority"],

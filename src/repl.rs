@@ -3672,6 +3672,10 @@ const OSPF_FIELDS: &[Cand] = &[
         "the advertised grace period (seconds)",
     ),
     (
+        "secondary-subnets",
+        "advertise all subnets of an interface (default true)",
+    ),
+    (
         "mtu-ignore",
         "accept a neighbour with a larger MTU (true/false)",
     ),
@@ -5787,7 +5791,11 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
             "set",
             "protocols",
             "ospf",
-            "auth-replay-protection" | "graceful-restart" | "mtu-ignore" | "bfd",
+            "auth-replay-protection"
+            | "graceful-restart"
+            | "mtu-ignore"
+            | "secondary-subnets"
+            | "bfd",
         ] => BOOLS,
         // A per-interface area: `ospf interface <name> area <id>`.
         [

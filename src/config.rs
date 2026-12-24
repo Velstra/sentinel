@@ -2280,6 +2280,14 @@ pub struct Ospf {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub mtu_ignore: bool,
+    /// Whether the further subnets of an interface with several addresses are
+    /// advertised, too. Wren does unless this is `false`.
+    #[serde(
+        default,
+        rename = "secondary-subnets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secondary_subnets: Option<bool>,
 }
 
 /// One OSPF/OSPFv3 interface placed in a specific area (`[[…ospf.interface]]`).

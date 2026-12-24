@@ -625,6 +625,8 @@ struct OspfDraft {
     instance_id: Option<u8>,
     bfd: bool,
     vrf: Option<String>,
+    /// OSPFv2 only.
+    secondary_subnets: Option<bool>,
     mtu_ignore: bool,
 }
 
@@ -656,6 +658,7 @@ impl OspfDraft {
             && self.graceful_restart_period.is_none()
             && self.instance_id.is_none()
             && !self.bfd
+            && self.secondary_subnets.is_none()
             && !self.mtu_ignore
             && self.vrf.is_none()
     }
@@ -757,6 +760,7 @@ fn ospf_to_draft(o: &Ospf) -> OspfDraft {
         graceful_restart: o.graceful_restart,
         graceful_restart_period: o.graceful_restart_period,
         instance_id: None,
+        secondary_subnets: o.secondary_subnets,
         mtu_ignore: o.mtu_ignore,
         bfd: o.bfd,
         vrf: o.vrf.clone(),
@@ -5543,6 +5547,9 @@ impl Session {
             ["protocols", proto @ ("ospf" | "ospf3"), "mtu-ignore", v] => {
                 self.draft.ospf_family_mut(proto).mtu_ignore = parse_bool(v)?;
             }
+            ["protocols", "ospf", "secondary-subnets", v] => {
+                self.draft.ospf.secondary_subnets = Some(parse_bool(v)?);
+            }
             ["protocols", "ospf3", "instance-id", v] => {
                 self.draft.ospf3.instance_id = Some(
                     v.parse()
@@ -6423,7 +6430,7 @@ impl Session {
                  set policy prefix-list <name> rule <seq> <prefix <addr/len> | ge <n> | le <n>>\n  \
                  set policy route-map <name> default <permit|deny>\n  \
                  set policy route-map <name> rule <seq> <action <permit|deny> | match <prefix-list <name> | prefix <p> | protocol <p> | metric-le <n> | metric-ge <n>> | set <metric <n> | preference <n> | community <c> | add-community <c> | ...>>\n  \
-                 set protocols ospf <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | passive-interface <if> | redistribute <src> | redistribute-metric <n> | stub-area <id> | nssa-area <id> | auth-type <none|text|md5> | auth-key <k> | hello-interval <n> | dead-interval <n> | graceful-restart <bool> | mtu-ignore <bool> | bfd <bool> | vrf <name>>\n  \
+                 set protocols ospf <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | passive-interface <if> | redistribute <src> | redistribute-metric <n> | stub-area <id> | nssa-area <id> | auth-type <none|text|md5> | auth-key <k> | hello-interval <n> | dead-interval <n> | graceful-restart <bool> | mtu-ignore <bool> | secondary-subnets <bool> | bfd <bool> | vrf <name>>\n  \
                  set protocols ospf3 <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | instance-id <n> | redistribute <src> | redistribute-metric <n> | mtu-ignore <bool> | bfd <bool>>\n  \
                  set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also interface <if> rxcost <n> | network <p> | router-id <ip>\n  \
                  set protocols ripng <interface <if> | redistribute <src> | redistribute-metric <n>>\n  \
@@ -6492,6 +6499,7 @@ impl Session {
             "dead-interval" => o.dead_interval = None,
             "graceful-restart" => o.graceful_restart = false,
             "mtu-ignore" => o.mtu_ignore = false,
+            "secondary-subnets" => o.secondary_subnets = None,
             "graceful-restart-period" => o.graceful_restart_period = None,
             "instance-id" => o.instance_id = None,
             "bfd" => o.bfd = false,
@@ -9534,6 +9542,7 @@ impl Session {
                 dead_interval: o.dead_interval,
                 graceful_restart: o.graceful_restart,
                 graceful_restart_period: o.graceful_restart_period,
+                secondary_subnets: o.secondary_subnets,
                 mtu_ignore: o.mtu_ignore,
                 bfd: o.bfd,
                 vrf: o.vrf.clone(),
@@ -13314,6 +13323,9 @@ fn render_ospf_body(out: &mut String, o: &OspfDraft, is_v3: bool) {
         }
         if let Some(v) = o.auth_replay_protection {
             out.push_str(&format!("        auth-replay-protection {v}\n"));
+        }
+        if let Some(v) = o.secondary_subnets {
+            out.push_str(&format!("        secondary-subnets {v}\n"));
         }
         if let Some(v) = o.hello_interval {
             out.push_str(&format!("        hello-interval {v}\n"));
@@ -18181,7 +18193,7 @@ action = "accept"
     }
 
     #[test]
-    fn ospf_mtu_ignore_and_babel_rxcost_survive_a_round_trip() {
+    fn the_newer_ospf_and_babel_settings_survive_a_round_trip() {
         let mut s = Session::empty();
         for command in [
             "set system hostname r1",
@@ -18190,6 +18202,7 @@ action = "accept"
             "set protocols router-id 10.0.0.1",
             "set protocols ospf interface eth1",
             "set protocols ospf mtu-ignore true",
+            "set protocols ospf secondary-subnets false",
             "set protocols ospf3 interface eth1",
             "set protocols ospf3 mtu-ignore true",
             "set protocols babel interface eth1",
@@ -18203,6 +18216,7 @@ action = "accept"
             assert!(run(&mut s, &command).is_err(), "{command}");
         }
         assert!(run(&mut s, "set protocols rip interface eth1 rxcost 96").is_err());
+        assert!(run(&mut s, "set protocols ospf3 secondary-subnets false").is_err());
 
         let a = s.commit().unwrap();
         assert!(a.protocols.ospf.as_ref().unwrap().mtu_ignore);
@@ -18210,8 +18224,12 @@ action = "accept"
         let reloaded = Appliance::from_toml(&a.to_toml().unwrap()).unwrap();
         let shown = render_appliance(&reloaded);
         assert_eq!(shown.matches("mtu-ignore true").count(), 2, "{shown}");
-        for cost in ["interface eth1 rxcost 512", "interface eth2 rxcost 96"] {
-            assert!(shown.contains(cost), "missing {cost:?} in:\n{shown}");
+        for line in [
+            "secondary-subnets false",
+            "interface eth1 rxcost 512",
+            "interface eth2 rxcost 96",
+        ] {
+            assert!(shown.contains(line), "missing {line:?} in:\n{shown}");
         }
 
         // Without its cost, Babel still runs on eth2; then no longer.
@@ -18225,9 +18243,11 @@ action = "accept"
         assert!(run(&mut s, "delete protocols babel interface eth1").is_err());
         run(&mut s, "delete protocols ospf mtu-ignore").unwrap();
         run(&mut s, "delete protocols ospf3 mtu-ignore").unwrap();
+        run(&mut s, "delete protocols ospf secondary-subnets").unwrap();
         let a = s.commit().unwrap();
         assert!(a.protocols.babel.is_none());
-        assert!(!a.protocols.ospf.unwrap().mtu_ignore);
+        let ospf = a.protocols.ospf.unwrap();
+        assert!(!ospf.mtu_ignore && ospf.secondary_subnets.is_none());
         assert!(!a.protocols.ospf3.unwrap().mtu_ignore);
     }
 

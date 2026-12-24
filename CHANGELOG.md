@@ -102,6 +102,8 @@
 - **OSPF with a neighbour of a larger MTU** (`protocols ospf mtu-ignore`, also
   under `ospf3`), for the router with the smaller MTU. Without it, such an
   adjacency stays in ExStart or Exchange.
+- **OSPFv2 can keep the further subnets of an interface to itself**
+  (`protocols ospf secondary-subnets false`). By default it advertises all.
 - **A cost per Babel link** (`protocols babel interface <if> rxcost <n>`, default
   256). The console has it under Routing → Babel → Link costs.
 - **`delete protocols babel interface <if>`** takes one interface out; before,

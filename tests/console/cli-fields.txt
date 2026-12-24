@@ -402,6 +402,7 @@ protocols rp-address
 protocols rtr
 protocols rtr-refresh
 protocols rxcost
+protocols secondary-subnets
 protocols shutdown
 protocols sp-source-id
 protocols spt-threshold

@@ -336,6 +336,8 @@ struct WrenOspf {
     #[serde(skip_serializing_if = "Option::is_none")]
     vrf: Option<String>,
     // Array-of-tables — must serialize after every scalar field of `[ospf]`.
+    #[serde(rename = "secondary-subnets", skip_serializing_if = "Option::is_none")]
+    secondary_subnets: Option<bool>,
     #[serde(rename = "mtu-ignore", skip_serializing_if = "std::ops::Not::not")]
     mtu_ignore: bool,
     #[serde(rename = "interface", skip_serializing_if = "Vec::is_empty")]
@@ -997,6 +999,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         graceful_restart_period: o.graceful_restart_period,
         bfd: o.bfd,
         vrf: o.vrf.clone(),
+        secondary_subnets: o.secondary_subnets,
         mtu_ignore: o.mtu_ignore,
         interface: ospf_interfaces(&o.interface),
     });
@@ -1760,7 +1763,7 @@ virtual-address = ["10.0.0.254"]
     }
 
     #[test]
-    fn mtu_ignore_and_rxcost_are_rendered_only_when_set() {
+    fn the_newer_ospf_and_babel_keys_are_rendered_only_when_set() {
         let plain = r#"
 [system]
 hostname = "r1"
@@ -1776,15 +1779,20 @@ interfaces = ["eth1"]
         let out = compile_wren(&Appliance::from_toml(plain).unwrap());
         let out = out.to_toml().unwrap();
         assert!(!out.contains("mtu-ignore"), "{out}");
+        assert!(!out.contains("secondary-subnets"), "{out}");
         assert!(!out.contains("[[babel.interface]]"), "{out}");
 
         let set = plain
-            .replace("[protocols.ospf]", "[protocols.ospf]\nmtu-ignore = true")
+            .replace(
+                "[protocols.ospf]",
+                "[protocols.ospf]\nmtu-ignore = true\nsecondary-subnets = false",
+            )
             .replace("[protocols.ospf3]", "[protocols.ospf3]\nmtu-ignore = true")
             + "[[protocols.babel.interface]]\nname = \"eth2\"\nrxcost = 96\n";
         let out = compile_wren(&Appliance::from_toml(&set).unwrap());
         let out = out.to_toml().unwrap();
         assert_eq!(out.matches("mtu-ignore = true").count(), 2, "{out}");
+        assert!(out.contains("secondary-subnets = false"), "{out}");
         let babel = "[[babel.interface]]\nname = \"eth2\"\nrxcost = 96";
         assert!(out.contains(babel), "{out}");
 
