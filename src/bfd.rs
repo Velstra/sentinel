@@ -206,13 +206,24 @@ fn is_multihop(a: &Appliance, bgp: &Bgp, n: &BgpNeighbor) -> Option<bool> {
         .then_some(true)
 }
 
-/// The enabled links that have an address: routed packets arrive on one of them.
+/// The enabled links that have an address.
 fn addressed(a: &Appliance) -> impl Iterator<Item = &Interface> {
     let has_address = |i: &&Interface| i.address.is_some() || i.address6.is_some();
     a.interfaces
         .iter()
         .filter(|i| !i.disabled)
         .filter(has_address)
+}
+
+/// The enabled links that routed packets can arrive on. Nothing arrives on a
+/// dummy, which often carries the loopback address of iBGP. PPPoE and a modem get
+/// their address from the provider, so the configuration does not name one.
+fn ways_in(a: &Appliance) -> impl Iterator<Item = &Interface> {
+    let addressed = |i: &Interface| i.address.is_some() || i.address6.is_some();
+    a.interfaces
+        .iter()
+        .filter(|i| !i.disabled && !i.is_dummy() && i.name != "lo")
+        .filter(move |i| addressed(i) || i.is_pppoe() || i.wwan.is_some())
 }
 
 /// A port the neighbour has to reach.
@@ -285,7 +296,7 @@ fn multihop_neighbours(a: &Appliance) -> Vec<Neighbour<'_>> {
             if !anywhere {
                 return n;
             }
-            let links = addressed(a).map(|i| i.name.as_str()).collect();
+            let links = ways_in(a).map(|i| i.name.as_str()).collect();
             Neighbour { links, ..n }
         })
         .collect()

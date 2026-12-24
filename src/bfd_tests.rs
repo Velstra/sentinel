@@ -531,6 +531,40 @@ fn a_far_neighbour_can_come_in_by_every_zone() {
     assert_eq!(said(&accepting), [""; 0]);
 }
 
+/// Nothing arrives on the link that only holds the loopback address of iBGP, so
+/// it does not count as an open way in.
+#[test]
+fn a_dummy_link_is_no_way_in() {
+    let dummy = "[[interface]]\nname = \"loop0\"\ntype = \"dummy\"\naddress = \"10.255.0.1/32\"\n";
+    let lan = "[zone.lan]\ndefault_action = \"drop\"\n[zone.loop]\ndefault_action = \"accept\"\n";
+    let closed = format!("{OWN_KEY}\n{lan}");
+    let want = said(&far(65001, &closed));
+    assert_eq!(want.len(), 1, "{want:?}");
+    for zone in ["", "zone = \"loop\"\n"] {
+        let text = far(65001, &format!("{closed}{dummy}{zone}"));
+        assert_eq!(said(&text), want, "{zone:?}");
+    }
+}
+
+/// The provider assigns the address of a PPPoE line, so none is configured.
+#[test]
+fn a_far_neighbour_can_come_in_by_pppoe() {
+    let lan = "[zone.lan]\ndefault_action = \"drop\"\n[zone.dsl]\ndefault_action = \"DSL\"\n";
+    let line = "[[interface]]\nname = \"ppp0\"\ntype = \"pppoe\"\nparent = \"eth1\"\nzone = \"dsl\"\n\
+                [interface.pppoe]\nusername = \"u\"\npassword = \"p\"\n";
+    let with = |action: &str| {
+        let zones = lan.replace("DSL", action);
+        said(&far(65001, &format!("{OWN_KEY}\n{zones}{line}")))
+    };
+    let warned = with("drop");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains("zones \"dsl\", \"lan\", \"wan\" drop BFD"),
+        "{warned:?}"
+    );
+    assert_eq!(with("accept"), [""; 0]);
+}
+
 #[test]
 fn a_multihop_session_without_a_key_is_named() {
     let open = |more: &str| said(&far(65001, more).replace("\"drop\"", "\"accept\""));
