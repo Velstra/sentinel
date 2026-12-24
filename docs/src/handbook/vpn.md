@@ -76,10 +76,20 @@ The server certificate, client address pool, DNS and permitted routes. Give each
 ```text
 set vpn openconnect certificate vpn-cert
 set vpn openconnect pool 10.99.0.0/24
-set vpn openconnect zone vpn
 set vpn openconnect dns 10.0.0.1
 set vpn openconnect routes 10.0.0.0/24
 set vpn openconnect user alice password <secret>
+```
+
+`zone` and the default action of the firewall do not apply to what the clients send; every commit says so. A rule with `direction out` on the zone they go to does apply. It closes the ports it names, not all others, and it does not cover the services of the appliance itself. This one closes SSH on the hosts of the LAN to the client pool:
+
+```text
+set firewall rule vpn-no-ssh from lan
+set firewall rule vpn-no-ssh direction out
+set firewall rule vpn-no-ssh source 10.99.0.0/24
+set firewall rule vpn-no-ssh proto tcp
+set firewall rule vpn-no-ssh port 22
+set firewall rule vpn-no-ssh action drop
 ```
 
 ## PKI

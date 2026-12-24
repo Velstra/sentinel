@@ -3213,6 +3213,16 @@ fn server_name(bng: &PppoeServer) -> String {
     bng.ac_name.clone().unwrap_or_else(system::current_hostname)
 }
 
+/// What a commit says about the sessions of the subscribers.
+pub(crate) fn pppoe_server_warning(appliance: &Appliance) -> Option<String> {
+    appliance.services.pppoe_server.runnable().then(|| {
+        "services pppoe-server: zones and their default action do not apply to what the \
+         subscribers send. To close a port behind the appliance to them, use a drop rule with \
+         `direction out` on the zone they go to"
+            .into()
+    })
+}
+
 /// The pppd options every accepted session runs with.
 ///
 /// Addresses are **not** here: `pppoe-server` puts `<local>:<remote>` on each
@@ -7546,6 +7556,15 @@ end = "17:00"
         assert!(
             ppp_secrets_body(std::slice::from_ref(&enabled), &PppoeServer::default()).is_some()
         );
+    }
+
+    #[test]
+    fn a_commit_names_the_rules_that_reach_the_subscribers() {
+        let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        assert_eq!(pppoe_server_warning(&appliance), None);
+        appliance.services.pppoe_server = bng(&[]);
+        let warning = pppoe_server_warning(&appliance).expect("a warning");
+        assert!(warning.contains("`direction out`"), "{warning}");
     }
 
     fn bng(users: &[(&str, &str, Option<&str>)]) -> PppoeServer {

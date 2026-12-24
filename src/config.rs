@@ -3759,8 +3759,8 @@ pub struct OpenConnectServer {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub default_route: bool,
-    /// The firewall zone the server's `vpn0` tun interface belongs to, so zone
-    /// rules apply to VPN clients. Optional (unset ⇒ no zone binding).
+    /// The firewall zone meant for the clients. It does not take effect yet, see
+    /// [`crate::openconnect::client_warning`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     /// The users allowed to connect (`[[vpn.openconnect.user]]`). Each is a
@@ -12129,6 +12129,8 @@ impl Appliance {
         out.extend(crate::wren::multiwan_default_warning(self));
         out.extend(crate::wren::replaced_static_warnings(self));
         out.extend(crate::bfd::warnings(self));
+        out.extend(crate::openconnect::client_warning(self));
+        out.extend(crate::net::pppoe_server_warning(self));
         out.extend(self.compile_contract_warnings());
         // An encrypted upstream named by hostname cannot be reached until
         // something resolves that hostname, and that something has to be

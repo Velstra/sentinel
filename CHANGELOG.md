@@ -129,6 +129,14 @@
   source. The same goes for TCP 179 of a BGP neighbour with `passive true`.
   Nothing is opened by itself, and nothing changes for a session that is up.
 
+### Known limitations
+
+- The zone of `vpn openconnect` and the default action of the firewall do not
+  apply to what the VPN clients send. The same goes for the subscribers of
+  `services pppoe-server`. A commit says so. Rules with `direction out` on the
+  zone they go to do apply: they close the ports they name on the hosts behind
+  the appliance, not the services of the appliance itself.
+
 ## [1.0.8]
 
 See the [1.0.8 release notes](docs/src/release-notes-1.0.8.md) for what to do before upgrading.
