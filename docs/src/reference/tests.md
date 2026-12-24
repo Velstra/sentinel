@@ -238,6 +238,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `linkbehaviour` | per-link forwarding, ARP and DHCP-client identity reach the kernel, and a mirror carries traffic |
 | `commit-hooks` | a commit fails and is undone when a link with a zone is up and not filtered; a bond member is down before it leaves; a VLAN zone that a bond cannot enforce is refused at the commit and named after a boot |
 | `vlan-strip` | on an emulated card that takes VLAN tags off, the zone of a VLAN judges its traffic and not the zone of the parent: after the commit that adds the VLAN and after a boot |
+| `vlan-strip-bond` | the same with the zone on a bond, for its members and for one that joins later |
 | `vti` | Brings up a route-based IPsec/VTI path. |
 | `wireless` | Verifies wireless configuration rendering; test radio behavior with actual hardware. |
 | `wwan` | Verifies modem configuration rendering; carrier and hardware behavior require a modem. |

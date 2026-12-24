@@ -8,14 +8,20 @@
 #
 # The host behind the trunk sends UDP to a host on the LAN all the time, without a
 # tag and with one: 9998 is accepted from both zones, 9999 from the parent's only.
-{ pkgs, self }:
+#
+# With `bond` the parent is a bond. The setting belongs on its members then, and on
+# one that joins later before it carries anything.
+{ pkgs, self, bond ? false }:
 let
+  parent = if bond then "bond0" else "eth2";
   lib = pkgs.lib;
   python = "${pkgs.python3}/bin/python3";
   # A cable of its own between the two cards; the test network has virtio only.
-  card = mac: [
-    "-netdev socket,id=trunk,mcast=230.0.0.1:12020,localaddr=127.0.0.1"
-    "-device igb,netdev=trunk,mac=${mac}"
+  # The virtual functions of a card take two slots, 16 further on. The upper ones
+  # have to be free of the USB controller of the machine (0x1d).
+  card = id: slot: mac: [
+    "-netdev socket,id=${id},mcast=230.0.0.1:12020,localaddr=127.0.0.1"
+    "-device igb,netdev=${id},mac=${mac},addr=${slot}"
   ];
 
   sender = pkgs.writeText "sender.py" ''
@@ -50,14 +56,15 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "sentinel-vlan-strip";
+  name = "sentinel-vlan-strip" + lib.optionalString bond "-bond";
   globalTimeout = 1200;
   nodes = {
     fw = {
       imports = [ self.nixosModules.sentinel ];
       virtualisation.vlans = [ 1 ];
       virtualisation.memorySize = 2048;
-      virtualisation.qemu.options = card "52:54:00:20:00:01";
+      virtualisation.qemu.options = card "trunk" "0x8" "52:54:00:20:00:01"
+        ++ lib.optionals bond (card "second" "0xa" "52:54:00:20:00:03");
       networking.firewall.enable = lib.mkForce false;
       environment.systemPackages = [ pkgs.ethtool ];
       services.velstra.interface = lib.mkForce "eth1";
@@ -65,8 +72,9 @@ pkgs.testers.runNixOSTest {
         system.hostname = "vlan-strip";
         interface = [
           { name = "eth1"; zone = "lan"; address = "10.1.0.1/24"; }
-          { name = "eth2"; zone = "trunk"; address = "10.2.0.1/24"; }
-        ];
+          ({ name = parent; zone = "trunk"; address = "10.2.0.1/24"; }
+            // lib.optionalAttrs bond { type = "bond"; bond-mode = "active-backup"; member = [ "eth2" ]; })
+        ] ++ lib.optionals bond [ { name = "eth2"; } { name = "eth3"; } ];
         zone = { lan = { }; trunk = { }; guests = { }; };
         firewall = { default_action = "drop"; stateful = true; };
         rule = [
@@ -89,7 +97,7 @@ pkgs.testers.runNixOSTest {
     outside = {
       virtualisation.vlans = [ ];
       virtualisation.memorySize = 512;
-      virtualisation.qemu.options = card "52:54:00:20:00:02";
+      virtualisation.qemu.options = card "trunk" "0x8" "52:54:00:20:00:02";
       networking.firewall.enable = false;
       networking.useDHCP = false;
       systemd.services.sender = {
@@ -115,6 +123,8 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     TRUNK, GUESTS = "10.2.0.2", "10.20.0.2"
+    PARENT, BOND = "${parent}", ${if bond then "True" else "False"}
+    cards = ["eth2"]
     problems = []
 
     def arrives(port, source, timeout=90):
@@ -124,7 +134,7 @@ pkgs.testers.runNixOSTest {
         return int(lan.succeed(f"grep -cx '{port} {source}' /run/received || true"))
 
     def strips():
-        return "rx-vlan-offload: on" in fw.succeed("ethtool -k eth2")
+        return [card for card in cards if "rx-vlan-offload: on" in fw.succeed(f"ethtool -k {card}")]
 
     def configure(*lines):
         commands = " ".join(f"'{line}'" for line in (*lines, "commit", "save", "exit"))
@@ -140,8 +150,8 @@ pkgs.testers.runNixOSTest {
         fw.sleep(5)
         if found := count(9999, GUESTS):
             problems.append(f"{what}: {found} packets of the VLAN passed by the zone of the parent")
-        if strips():
-            problems.append(f"{what}: the card still takes the tags off")
+        if found_on := strips():
+            problems.append(f"{what}: {found_on} still take the tags off")
 
     start_all()
     for node in (fw, lan, outside):
@@ -151,13 +161,13 @@ pkgs.testers.runNixOSTest {
         assert "driver: igb" in fw.succeed("ethtool -i eth2")
         arrives(9999, TRUNK)
         assert strips(), "the emulated card does not take tags off, this test proves nothing"
-        mode = fw.succeed("ip -details link show eth2")
+        mode = fw.succeed(f"ip -details link show {PARENT}")
         assert "xdp" in mode and "xdpgeneric" not in mode, mode
 
     with subtest("the commit that adds the first VLAN"):
         before = fw.succeed("cat /sys/class/net/eth2/carrier_down_count").strip()
         out = configure(
-            "set interface eth2.20 zone guests", "set interface eth2.20 address 10.20.0.1/24",
+            f"set interface {PARENT}.20 zone guests", f"set interface {PARENT}.20 address 10.20.0.1/24",
             "set firewall rule guests from guests", "set firewall rule guests proto udp",
             "set firewall rule guests port 9998", "set firewall rule guests action accept",
         )
@@ -165,6 +175,30 @@ pkgs.testers.runNixOSTest {
         check("commit")
         after = fw.succeed("cat /sys/class/net/eth2/carrier_down_count").strip()
         print(f"RESULT carrier losses of the trunk at the switch: {int(after) - int(before)}")
+
+    if BOND:
+        with subtest("a member that joins later"):
+            fw.succeed(
+                "systemd-run --unit=joining ${pkgs.bash}/bin/bash -c 'while :; do "
+                "[ -e /sys/class/net/eth3/master ] && ${pkgs.ethtool}/bin/ethtool -k eth3 | ${pkgs.gnugrep}/bin/grep rx-vlan-off; "
+                "done > /run/joined'"
+            )
+            lan.succeed(": > /run/received")
+            out = configure("set interface bond0 member eth3")
+            assert "commit ok" in out, out
+            fw.wait_until_succeeds("test -s /run/joined", timeout=30)
+            fw.succeed("systemctl stop joining.service")
+            seen = fw.succeed("sort /run/joined | uniq -c")
+            print("RESULT the setting of the new member since it joined:", seen)
+            if "offload: on" in seen:
+                problems.append(f"the new member took the tags off after it had joined: {seen}")
+            cards.append("eth3")
+            check("member joined")
+            # Now it carries the traffic.
+            fw.succeed("ip link set eth2 down")
+            assert "eth3" in fw.succeed("cat /sys/class/net/bond0/bonding/active_slave")
+            check("over the new member")
+            fw.succeed("ip link set eth2 up")
 
     with subtest("after a boot"):
         fw.shutdown()
@@ -178,7 +212,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a setting that keeps it on is followed, with a warning"):
         out = configure("set interface eth2 offload rxvlan true")
-        assert "rxvlan true" in out and "eth2.20" in out, out
+        assert "rxvlan true" in out and f"{PARENT}.20" in out, out
         assert strips(), "the setting was not followed"
         configure("delete interface eth2 offload rxvlan")
         check("setting removed")
