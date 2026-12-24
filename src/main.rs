@@ -1597,14 +1597,14 @@ fn refresh_firewall() -> Result<()> {
     // the lock released again.
     for attempt in 0..2 {
         if let Ok(source) = firewall_refresh_source(saved, running)
-            && let Ok(intent) = Appliance::load_lenient(source)
+            && let Ok(intent) = Appliance::load_own(source)
         {
             repl::refresh_groups(&intent);
         }
         let lock = system::apply_lock()?;
         let source = firewall_refresh_source(saved, running)?;
         if attempt == 0
-            && let Ok(intent) = Appliance::load_lenient(source)
+            && let Ok(intent) = Appliance::load_own(source)
             && !(feed::unfetched(&intent).is_empty() && domain::unresolved(&intent).is_empty())
         {
             drop(lock);

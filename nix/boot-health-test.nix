@@ -4,6 +4,31 @@
 let
   checker = "${pkgs.python3}/bin/python3 -I ${./boot-health.py}";
   sentinel = self.packages.x86_64-linux.sentinel;
+  # A saved file from a version that took it: a BFD key this one cannot use and
+  # an accept without a protocol that has a source and a destination zone.
+  refused = pkgs.writeText "qa-refused.toml" ''
+
+    [[rule]]
+    name = "old-wide"
+    from = "lan"
+    to = "lan"
+    source = "192.0.2.0/24"
+    action = "accept"
+    [protocols.bfd]
+    auth-type = "simple"
+    auth-key = "far-too-long-for-simple"
+  '';
+  receiver = pkgs.writeText "qa-receiver.py" ''
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class Hook(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            with open("/tmp/alerts", "ab") as alerts:
+                alerts.write(body + b"\n")
+            self.send_response(200)
+            self.end_headers()
+    HTTPServer(("127.0.0.1", 9099), Hook).serve_forever()
+  '';
 in pkgs.testers.runNixOSTest {
   name = "sentinel-boot-health";
   nodes.factory = { lib, ... }: {
@@ -188,6 +213,47 @@ in pkgs.testers.runNixOSTest {
         machine.fail(f"cmp {runtime} /tmp/other-address.toml")
         said = machine.fail(verify + " --runtime /tmp/other-address.toml 2>&1")
         assert "compiled runtime differs" in said, said
+
+    with subtest("a file with values this version refuses is healthy, and all of it is said"):
+        saved = "/var/lib/sentinel/appliance.toml"
+        commit("delete firewall rule no-trackers", "delete firewall rule no-gone",
+               "set services alerts webhook http://127.0.0.1:9099/hook")
+        machine.succeed(f"cat ${refused} >> {saved}")
+        machine.fail(f"sentinel config check {saved}")
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("velstra.service")
+        machine.wait_until_succeeds(verify, timeout=60)
+        machine.succeed("systemctl start boot-complete.target")
+        machine.succeed("systemctl is-active velstra-boot-verify.service")
+        shown = machine.succeed("sentinel show system 2>&1")
+        for part in ("SAVED BFD KEYS THIS VERSION REFUSES", "SAVED RULES THIS VERSION REFUSES"):
+            assert part in shown, shown
+            assert part in machine.succeed("journalctl -b -u sentinel-boot --no-pager"), part
+        # No commit since the boot: what reads the saved file on its own.
+        machine.succeed("sentinel refresh-firewall", "sentinel show configuration commands >&2")
+        machine.succeed("systemctl start sentinel-alert@qa.service")
+        said = machine.succeed("journalctl -b -u sentinel-alert@qa.service --no-pager")
+        assert "could not read" not in said, said
+        # The receiver comes up after the first attempt, as a network may.
+        machine.succeed("systemd-run --unit=qa-hook ${pkgs.python3}/bin/python3 ${receiver}")
+        machine.wait_until_succeeds("grep -F 'not applied as written' /tmp/alerts", timeout=90)
+        alerts = machine.succeed("cat /tmp/alerts")
+        assert "protocols bfd" in alerts and "old-wide" in alerts, alerts
+        for text in (alerts, shown, machine.succeed("cat /run/sentinel/boot-legacy.json")):
+            assert "far-too-long-for-simple" not in text, "the key was printed"
+        # Repaired from the console's side of the box, after which it is quiet.
+        commit("delete firewall rule old-wide", "delete protocols bfd auth-key",
+               "delete protocols bfd auth-type")
+        machine.succeed(f"sentinel config check {saved}")
+        assert "THIS VERSION REFUSES" not in machine.succeed("sentinel show system 2>&1")
+
+    with subtest("a setting this image does not know is named, until it is gone"):
+        machine.succeed(f"sed '/^hostname/a later-setting = 1' {saved} > /tmp/newer.toml")
+        said = machine.fail(verify + " --config /tmp/newer.toml 2>&1")
+        assert "unknown field `system.later-setting`" in said and "update again" in said, said
+        machine.succeed("sed -i '/^later-setting/d' /tmp/newer.toml")
+        machine.succeed(verify + " --config /tmp/newer.toml")
 
     with subtest("a stopped selected dataplane blocks boot-complete instead of blessing"):
         machine.succeed("systemctl stop boot-complete.target velstra-boot-verify.service systemd-boot-check-no-failures.service")

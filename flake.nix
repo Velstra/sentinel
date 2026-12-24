@@ -2292,6 +2292,8 @@
           inherit guestV6;
         };
         ota-stage = import ./nix/ota-stage-test.nix { inherit pkgs self; };
+        # An update stays with a saved file a commit would refuse.
+        boot-keep = import ./nix/boot-keep-test.nix { inherit pkgs self; };
         ota-publication-failure = import ./nix/ota-stage-test.nix {
           inherit pkgs self;
           publicationFailure = true;
