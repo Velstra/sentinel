@@ -106,6 +106,9 @@
 - **A line that is down does not send an update back.** The check after the first
   boot of a new image accepts a PPPoE line without a session and a radio or modem
   that is down. A link that is there without its packet filter still fails it.
+- **A box holds its links on every configuration that it boots.** When the
+  firewall stops, a link with a zone goes down also if the saved file has a
+  setting or a rule that only the boot accepts and nothing was committed since.
 - **A port that leaves a bond is set down first.** It comes up again on its own
   settings, with a zone once the firewall is active on it.
 - **A VLAN whose zone cannot be enforced on its bond is refused.** On bonds of

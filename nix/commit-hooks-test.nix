@@ -183,6 +183,15 @@ pkgs.testers.runNixOSTest {
         # configuration must not fall back to the old one.
         fw.succeed("${pkgs.python3}/bin/python3 -I ${./boot-health.py} verify >&2")
         fw.succeed("su admin -c 'sentinel show system' | grep 'bond0.30: its zone guests cannot be enforced' >/dev/null")
+        # Nothing was committed since the boot, and only a boot accepts this
+        # file. An agent that ends without its hooks still leaves no link open.
+        fw.fail("test -e /run/sentinel/running.toml")
+        fw.succeed("sed -i '1i from-a-newer-version = true' /var/lib/sentinel/appliance.toml")
+        fw.fail("sentinel config check /var/lib/sentinel/appliance.toml")
+        fw.succeed("rm /sys/fs/bpf/velstra/links/*; systemctl stop velstra.service")
+        for link in ("eth1", "bond0", "bond0.30"):
+            if int(fw.succeed(f"cat /sys/class/net/{link}/flags"), 16) & 1:
+                problems.append(f"boot: {link} is up without a filter")
 
     print("\n".join(problems))
     assert not problems, problems

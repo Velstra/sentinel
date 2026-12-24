@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::config::Appliance;
 
@@ -76,9 +76,20 @@ pub fn dark(
 /// saved document a boot applied. `None` when neither can be read, which a
 /// caller showing state treats as "nothing to add", never as an error.
 pub fn running_appliance() -> Option<Appliance> {
-    crate::session::Session::running_snapshot()
-        .and_then(|text| Appliance::from_toml(&text).ok())
-        .or_else(|| Appliance::load(Path::new(crate::session::DEFAULT_CONFIG)).ok())
+    let saved = Path::new(crate::session::DEFAULT_CONFIG);
+    load_applied(Path::new(crate::session::Session::RUNNING), saved).ok()
+}
+
+/// Reads as tolerantly as the boot does: a box that came up on a document this
+/// version would refuse in a commit has the same links to hold.
+fn load_applied(running: &Path, saved: &Path) -> Result<Appliance> {
+    if running.exists() {
+        match Appliance::load_lenient(running) {
+            Ok(appliance) => return Ok(appliance),
+            Err(error) => eprintln!("warning: the running configuration: {error:#}"),
+        }
+    }
+    Appliance::load_lenient(saved).context("cannot tell which links have a zone")
 }
 
 /// The lines `show interfaces` adds under the kernel's own listing: one per
@@ -167,14 +178,25 @@ impl DarkLinkWatch {
 /// `OnFailure=`; a running agent that cannot hook one NIC fails nothing, and a
 /// crash-looping one is easy to miss among its own restarts.
 pub fn watch(config: &Path) -> Result<()> {
+    let running = Path::new(crate::session::Session::RUNNING);
     let mut watch = DarkLinkWatch::default();
+    let mut read = None;
+    let mut appliance = None;
     loop {
-        if let Some(appliance) = running_appliance() {
-            let dark = dark(&appliance, link_down, crate::hook_wait::waiting);
+        // Parsed again only after a change: reading may leave warnings behind.
+        let texts = [running, config].map(|path| std::fs::read(path).ok());
+        if read.as_ref() != Some(&texts) {
+            appliance = load_applied(running, config)
+                .inspect_err(|error| eprintln!("link watch: {error:#}"))
+                .ok();
+            read = Some(texts);
+        }
+        if let Some(appliance) = &appliance {
+            let dark = dark(appliance, link_down, crate::hook_wait::waiting);
             let running = crate::system::unit_active("velstra.service");
             if let Some(alert) = watch.observe(&dark, running, Instant::now()) {
                 eprintln!("{}: {}", alert.subject, alert.detail);
-                match Appliance::load(config) {
+                match Appliance::load_lenient(config) {
                     Ok(a) => {
                         crate::alert::deliver(&a.services.alerts, &alert);
                     }
@@ -338,9 +360,8 @@ fn pinned_link_ifindex(path: &Path) -> Option<u32> {
 /// every zoned link back into the hold. Each link is tried even if one fails,
 /// and a failure fails the command, so the unit's `OnFailure=` alert names it.
 pub fn hold_down(config: &Path) -> Result<()> {
-    let appliance = running_appliance()
-        .map(Ok)
-        .unwrap_or_else(|| Appliance::load(config))?;
+    let appliance = load_applied(Path::new(crate::session::Session::RUNNING), config)
+        .context("no link is held")?;
     let mut failed = Vec::new();
     for link in to_hold_down(&appliance, link_up) {
         // A persisting agent (`[state] persist`) leaves its pinned hooks
@@ -570,6 +591,38 @@ name = "eth2"
         // eth0 is already down; eth2 is unzoned and never held.
         let up = |n: &str| n != "eth0";
         assert_eq!(to_hold_down(&appliance, up), vec!["eth1".to_string()]);
+    }
+
+    #[test]
+    fn a_document_that_only_the_boot_accepts_still_names_the_links_to_hold() {
+        let dir = std::env::temp_dir().join(format!("sentinel-applied-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (running, saved) = (dir.join("running.toml"), dir.join("appliance.toml"));
+        let document = |link: &str, more: &str| {
+            format!(
+                "{more}\n[system]\nhostname = \"fw\"\n[zone.lan]\n[zone.wan]\n\
+                 [[interface]]\nname = \"{link}\"\nzone = \"lan\"\n"
+            )
+        };
+        let old_rule =
+            "[[rule]]\nname = \"old\"\nfrom = \"lan\"\nto = \"wan\"\naction = \"accept\"";
+        let held = || load_applied(&running, &saved).map(|a| to_hold_down(&a, |_| true));
+
+        for more in ["from-a-newer-version = true", old_rule] {
+            std::fs::write(&saved, document("eth1", more)).unwrap();
+            assert!(Appliance::load(&saved).is_err(), "a commit accepts {more}");
+            assert_eq!(held().unwrap(), ["eth1"], "{more}");
+        }
+        // What a commit left behind comes first, unless it cannot be read.
+        std::fs::write(&running, document("eth2", "")).unwrap();
+        assert_eq!(held().unwrap(), ["eth2"]);
+        std::fs::write(&running, "[system").unwrap();
+        assert_eq!(held().unwrap(), ["eth1"]);
+        std::fs::write(&saved, "[system").unwrap();
+        assert!(held().is_err());
+        std::fs::remove_file(&running).unwrap();
+        std::fs::remove_file(&saved).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
