@@ -1318,6 +1318,9 @@ await test("no list and no form shows a secret, and an untouched form keeps it",
       const words = l.split(" ");
       return { path: words.slice(1, -2).join(" "), key: words.at(-2), value: words.at(-1) };
     });
+    // A witness holds its members' secret or a key made from it, never both. The
+    // appliance shows the page neither, so only the name counts here.
+    secrets.push({ path: "system ha-witness", key: "key", value: "5ec2e7ab".repeat(8) });
     check(secrets.length > 25, `only ${secrets.length} secrets in the fixture`);
     writeFileSync(CONFIG, readFileSync(file));
     const r = await page.evaluate(`(async () => {

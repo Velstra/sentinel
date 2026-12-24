@@ -12292,6 +12292,33 @@ mod tests {
         }
     }
 
+    /// `key` and `community` are secrets in one place each, which the page has
+    /// to name. A second such setting needs a decision here, in
+    /// `SECRET_ONLY_UNDER` and in the redaction.
+    #[test]
+    fn a_key_or_a_community_is_a_secret_only_where_the_page_says_so() {
+        let settings: Vec<[String; 3]> = serde_json::from_str(&catalogue_for(false)).unwrap();
+        let mut named: Vec<&str> = settings
+            .iter()
+            .map(|[_, _, path]| path.as_str())
+            .filter(|path| path.ends_with(" key") || path.ends_with(" community"))
+            .collect();
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            [
+                "interface <name> key", // the number of a GRE tunnel
+                "policy route-map to-transit rule <name> set community", // a route tag
+                "protocols bgp community", // a route tag
+                "services snmp community",
+                "system ha-witness key",
+            ]
+        );
+        assert!(page().contains(
+            r#"const SECRET_ONLY_UNDER = { key: "system ha-witness", community: "services snmp" };"#
+        ));
+    }
+
     /// The catalogue file is the Community console's. The Enterprise one adds
     /// exactly the entitlement row, once, in label order, and stays the shape
     /// the page embeds.
