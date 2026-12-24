@@ -36,6 +36,24 @@ class BootHealthTests(unittest.TestCase):
             self.assertTrue(health.link_failures(self.desired, self.compiled, [broken]), field)
         self.assertTrue(health.link_failures(self.desired, self.compiled, []))
 
+    def test_a_pppoe_line_that_is_down_has_no_device(self):
+        self.desired["interface"].append({"name": "ppp0", "type": "pppoe", "zone": "wan"})
+        self.compiled["interface"].append({"name": "ppp0", "policy": 1})
+        self.assertEqual(health.link_failures(self.desired, self.compiled, [self.link]), [])
+        line = {"ifname": "ppp0", "flags": ["UP"]}
+        self.assertEqual(health.link_failures(self.desired, self.compiled, [self.link, line]),
+                         ["ppp0: XDP attachment is missing"])
+
+    def test_a_radio_or_modem_may_be_down_but_not_missing_or_unfiltered(self):
+        for kind in ("wireless", "wwan"):
+            with self.subTest(kind):
+                self.desired["interface"][0][kind] = {}
+                down = {**self.link, "flags": []}
+                self.assertEqual(health.link_failures(self.desired, self.compiled, [down]), [])
+                self.assertTrue(health.link_failures(self.desired, self.compiled, [{**down, "xdp": {}}]))
+                self.assertTrue(health.link_failures(self.desired, self.compiled, []))
+                del self.desired["interface"][0][kind]
+
     def test_disabled_links_and_offline_dhcp_do_not_require_a_lease_or_carrier(self):
         self.assertEqual(health.link_failures({"interface": [{"name": "absent", "disabled": True}]}, {}, []), [])
         self.desired["interface"][0]["address"] = "dhcp"

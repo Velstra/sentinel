@@ -106,10 +106,18 @@ def query(path: str, request: bytes | None = None) -> bytes:
 def link_failures(desired: dict, compiled: dict, links: list[dict]) -> list[str]:
     actual = {link["ifname"]: link for link in links}
     failures = []
+    # A PPPoE line has a device only while the provider answers.
+    offline = {interface["name"] for interface in desired.get("interface", [])
+               if interface.get("type") == "pppoe" and interface["name"] not in actual}
+    # The program of a radio or a modem takes its link down for reasons of its own.
+    own_program = {interface["name"] for interface in desired.get("interface", [])
+                   if "wireless" in interface or "wwan" in interface}
     for interface in desired.get("interface", []):
         if interface.get("disabled", False):
             continue
         name = interface["name"]
+        if name in offline:
+            continue
         if name not in actual:
             failures.append(f"{name}: configured interface is missing")
             continue
@@ -127,6 +135,8 @@ def link_failures(desired: dict, compiled: dict, links: list[dict]) -> list[str]
                 failures.append(f"{name}: configured {field} is not reconciled")
     for interface in compiled.get("interface", []):
         name = interface["name"]
+        if name in offline:
+            continue
         link = actual.get(name, {})
         xdp = link.get("xdp", {})
         # Pinned iproute2 uses numeric mode (1=driver, 2=generic, 3=offload),
@@ -134,7 +144,8 @@ def link_failures(desired: dict, compiled: dict, links: list[dict]) -> list[str]
         program = xdp.get("prog", {}).get("id", 0)
         if xdp.get("mode") not in (1, 2, 3) or type(program) is not int or program <= 0:
             failures.append(f"{name}: XDP attachment is missing")
-        if interface.get("activate", False) and "UP" not in link.get("flags", []):
+        if (interface.get("activate", False) and name not in own_program
+                and "UP" not in link.get("flags", [])):
             failures.append(f"{name}: link is still held down")
     return failures
 

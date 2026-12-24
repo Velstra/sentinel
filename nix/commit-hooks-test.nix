@@ -166,6 +166,9 @@ pkgs.testers.runNixOSTest {
     with subtest("a saved configuration like that boots and says so"):
         configure("set interface bond0.30 zone wan", "set interface bond0.30 address 10.30.0.1/24",
                   "set interface bond0 bond-mode balance-xor", "set interface bond0 bond hash-policy vlan+srcmac",
+                  # Nobody answers on this line, as when the provider has a fault.
+                  "set interface ppp0 type pppoe", "set interface ppp0 parent eth1", "set interface ppp0 zone wan",
+                  "set interface ppp0 pppoe username u", "set interface ppp0 pppoe password p",
                   "commit", "save")
         fw.succeed(
             "${pkgs.python3}/bin/python3 -c 'import re,sys; p=\"/var/lib/sentinel/appliance.toml\"; t=open(p).read(); "

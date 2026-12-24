@@ -103,6 +103,9 @@
   enough, it fails and says so.
   It fails as well if a NIC joins a bridge and still has the packet filter of the
   zone it had before.
+- **A line that is down does not send an update back.** The check after the first
+  boot of a new image accepts a PPPoE line without a session and a radio or modem
+  that is down. A link that is there without its packet filter still fails it.
 - **A port that leaves a bond is set down first.** It comes up again on its own
   settings, with a zone once the firewall is active on it.
 - **A VLAN whose zone cannot be enforced on its bond is refused.** On bonds of
