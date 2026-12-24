@@ -926,7 +926,17 @@
               ExecStart = "${pkgs.writeShellScript "pppoe-session" ''
                 peer=/run/sentinel/ppp/peers/$1
                 if grep -q '^net-pre-up-script ' "$peer"; then
-                  ${sentinel}/bin/sentinel await-firewall "$1" || exit
+                  # pppd goes on without a word when it cannot run a script.
+                  for script in $(sed -n 's/^net-[a-z-]*-script //p' "$peer"); do
+                    if ! [ -x "$script" ]; then
+                      echo "<3>$1: $script is missing; the line stays down" >&2
+                      exit 1
+                    fi
+                  done
+                  if ! ${sentinel}/bin/sentinel await-firewall --session "$1"; then
+                    echo "<3>$1: the wait for the firewall failed; the line stays down" >&2
+                    exit 1
+                  fi
                 fi
                 exec ${pkgs.ppp}/bin/pppd file "$peer" nodetach
               ''} %i";
@@ -935,17 +945,17 @@
               RestartSec = "5s";
             };
           };
-          # Run by pppd before a session of a zoned link raises it. pppd ignores
-          # the result, so whatever keeps the wait from succeeding ends the
-          # session here. TERM and not HUP: after a HUP pppd dials again at once,
-          # after a TERM it exits and the unit dials after its `RestartSec`, so a
-          # provider does not see one login after the other. OBJECT_PID files the
-          # message under the unit of pppd for `journalctl -u`.
+          # Run by pppd for a session of a zoned link, before it logs in and again
+          # before it raises the link. pppd ignores the result, so whatever keeps
+          # the wait from succeeding ends the session here. TERM and not HUP: after
+          # a HUP pppd dials again at once, after a TERM it exits and the unit dials
+          # after a pause, which grows with every try. OBJECT_PID files the message
+          # under the unit of pppd for `journalctl -u`.
           environment.etc."sentinel/pppoe-pre-up".source = pkgs.writeShellScript "pppoe-pre-up" ''
             why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
             kill -TERM "$PPPD_PID"
             ${pkgs.util-linux}/bin/logger --journald <<EOF
-            MESSAGE=$1: ''${why#Error: }. The line stays down until the firewall is active on it; next try in 5 s if the firewall runs. Check: systemctl status velstra
+            MESSAGE=$1: ''${why#Error: }. Check: systemctl status velstra
             PRIORITY=3
             SYSLOG_IDENTIFIER=pppd
             OBJECT_PID=$PPPD_PID

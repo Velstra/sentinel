@@ -260,7 +260,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | Check | Intended fixture scope |
 |---|---|
 | `pppoe` | a PPPoE session against a real concentrator, plus MSS clamping |
-| `pppoe-reconnect` | twenty reconnects of a PPPoE session, more while the data plane reloads and restarts, while it does not hook the link and while it is stopped: a line with a zone comes up only when the firewall is active on it, is not dialled while the firewall does not run and never without a pause, one without a zone comes up at once |
+| `pppoe-reconnect` | twenty reconnects of a PPPoE session, more while the data plane reloads and restarts, while it does not hook the link and while it is stopped: a line with a zone logs in and comes up only when the firewall is active on it, is not dialled while the firewall does not run or a script of its is missing, and waits longer after every try, one without a zone comes up at once; a reconnect raises no other link |
 | `qos` | a CAKE shaper is live in the kernel at the configured bandwidth |
 
 ## VPN

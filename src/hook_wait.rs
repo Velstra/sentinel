@@ -1,0 +1,405 @@
+//! Waiting for the data plane before a link comes up that somebody else raises.
+//!
+//! networkd leaves a zoned link down and the agent raises it
+//! ([`crate::net::held_until_attached`]). A link that a program of its own
+//! makes or raises needs the other way round: the program waits. Every such
+//! wait goes through this module, so that there is one answer to "is this link
+//! filtered".
+//!
+//! The answer is read from the kernel (the hooks the agent pinned, on the link
+//! as it exists now) and from the agent's `status`. Nothing here asks the agent
+//! to do anything: it hooks a new link by itself within its two-second poll,
+//! and a request to reconcile would also raise links an operator took down.
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+
+use crate::config::{Appliance, Interface};
+use crate::held_links::{HELD_ALERT_AFTER, HELD_STATE, pinned_hooks};
+
+/// How long a PPP session waits for its hooks. The peer gives up on a session
+/// that does not negotiate after about 30 s (RFC 1661: ten requests, 3 s
+/// apart); one question to the agent may take three of them.
+const HOOK_WAIT: Duration = Duration::from_secs(20);
+
+/// The pause of a unit between two tries (`RestartSec=` in the image), and the
+/// longest one after it has doubled with every try.
+const FIRST_PAUSE: Duration = Duration::from_secs(5);
+const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+
+/// What each link waits for: the number of failed tries, then the reason.
+const NOTES: &str = "/run/sentinel/waiting";
+
+/// The hooks a link has to carry before it may forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Needs {
+    Ingress,
+    IngressAndEgress,
+}
+
+/// The hooks the agent puts on `link` under its configuration `config`; `None`
+/// when the configuration does not name the link.
+///
+/// The agent attaches ingress to every interface it is given, and egress where
+/// something needs it (`egress_interfaces` in fabric): a stateful policy, which
+/// makes it cover every interface, source NAT, an MSS ceiling, a rule for the
+/// way out, or a prefix translation.
+pub(crate) fn needs(config: &str, link: &str) -> Result<Option<Needs>> {
+    let config: toml::Table = config.parse().context("the firewall's configuration")?;
+    let rows = |table: &toml::Table, key: &str| -> Vec<toml::Table> {
+        let rows = table.get(key).and_then(toml::Value::as_array);
+        rows.into_iter()
+            .flatten()
+            .filter_map(|row| row.as_table().cloned())
+            .collect()
+    };
+    let is = |table: &toml::Table, key: &str| {
+        table.get(key).and_then(toml::Value::as_bool) == Some(true)
+    };
+    let interfaces = rows(&config, "interface");
+    let named =
+        |row: &toml::Table, key: &str| row.get(key).and_then(toml::Value::as_str) == Some(link);
+    let Some(interface) = interfaces.iter().find(|row| named(row, "name")) else {
+        return Ok(None);
+    };
+    let policies = rows(&config, "policy");
+    let own_policy = policies
+        .iter()
+        .find(|policy| policy.get("id") == interface.get("policy"));
+    let egress = is(&config, "stateful")
+        || policies.iter().any(|policy| is(policy, "stateful"))
+        || is(interface, "masquerade")
+        || interface.contains_key("mss")
+        || own_policy.is_some_and(|policy| {
+            rows(policy, "port_rule")
+                .iter()
+                .any(|rule| rule.get("direction").and_then(toml::Value::as_str) == Some("out"))
+        })
+        || rows(&config, "npt66")
+            .iter()
+            .any(|rule| named(rule, "interface"));
+    Ok(Some(if egress {
+        Needs::IngressAndEgress
+    } else {
+        Needs::Ingress
+    }))
+}
+
+/// Whether the data plane filters `link` now, else the reason why not.
+pub(crate) fn filtered(link: &str) -> Result<(), String> {
+    let config = std::fs::read_to_string(crate::repl::DEFAULT_VELSTRA_OUT)
+        .map_err(|error| format!("the firewall has no configuration: {error}"))?;
+    let needs = needs(&config, link)
+        .map_err(|error| format!("{error:#}"))?
+        .ok_or("the firewall's configuration does not name it")?;
+    let hooks = pinned_hooks(link);
+    if !hooks.ingress {
+        // An agent that does not run is the better reason.
+        firewall_ready(&crate::velstra::query("status"))?;
+        return Err("the firewall has not hooked it".into());
+    }
+    if needs == Needs::IngressAndEgress && !hooks.egress {
+        return Err("the firewall has not hooked its way out".into());
+    }
+    firewall_ready(&crate::velstra::query("status"))
+}
+
+/// Whether the agent answered `status` with its configuration in force.
+fn firewall_ready(status: &Result<String>) -> Result<(), String> {
+    match status {
+        Ok(reply) if reply.lines().next() == Some("Ready") => Ok(()),
+        Ok(reply) => Err(reply.trim().replace('\n', "; ")),
+        Err(error) => Err(format!("{error:#}")),
+    }
+}
+
+/// `sentinel await-hooks`, run by pppd twice for each session: once its device
+/// exists, which is before the login at the provider, and again before the
+/// device is raised. Return once the link is filtered.
+///
+/// An error means it is not, and the caller has to end the session. The error
+/// names the next try.
+pub fn await_hooks(link: &str) -> Result<()> {
+    let start = Instant::now();
+    let why = loop {
+        let Err(why) = filtered(link) else {
+            Note::clear(link);
+            return Ok(());
+        };
+        if start.elapsed() >= HOOK_WAIT {
+            break why;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let tries = Note::read(link).tries.saturating_add(1);
+    Note::write(link, tries, &why);
+    anyhow::bail!(
+        "the firewall is not active on this link after {} s ({why}). The line stays down until \
+         it is; next try in {} s",
+        HOOK_WAIT.as_secs(),
+        pause(tries).as_secs()
+    )
+}
+
+/// `sentinel await-firewall`, run in front of a program that makes or raises
+/// `link`: return once that is safe.
+///
+/// There is no limit. The unit counts as started meanwhile, so neither a commit
+/// nor the boot waits for this.
+///
+/// The device of a `session` does not exist before it is dialled, so all there
+/// is to wait for is the agent; [`await_hooks`] does the rest. After tries that
+/// found no hooks the pause grows, unless somebody started the unit.
+pub fn await_firewall(link: &str, session: bool) {
+    if session {
+        let tries = Note::read(link).tries;
+        if tries > 0 && restarted_by_systemd(&format!("sentinel-pppoe@{link}.service")) {
+            std::thread::sleep(pause(tries).saturating_sub(FIRST_PAUSE));
+        } else {
+            Note::clear(link);
+        }
+    }
+    let start = Instant::now();
+    let mut told = false;
+    loop {
+        let state = if session {
+            firewall_ready(&crate::velstra::query("status"))
+        } else {
+            filtered(link)
+        };
+        let Err(why) = state else { break };
+        if !told && start.elapsed() >= HELD_ALERT_AFTER {
+            // `<3>` is the priority, for journald.
+            eprintln!(
+                "<3>{link}: stays down until the firewall runs and is active on it ({why}). \
+                 Check: systemctl status velstra"
+            );
+            Note::write(link, Note::read(link).tries, &why);
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if !session {
+        Note::clear(link);
+    }
+    if told {
+        eprintln!("{link}: the firewall is ready, starting");
+    }
+}
+
+/// The whole pause after `tries` failed ones.
+fn pause(tries: u32) -> Duration {
+    let doubled = 2u32.saturating_pow(tries.saturating_sub(1));
+    FIRST_PAUSE.saturating_mul(doubled).min(LONGEST_PAUSE)
+}
+
+/// Whether systemd started `unit` again by itself. A commit, a boot or an
+/// operator resets the count.
+fn restarted_by_systemd(unit: &str) -> bool {
+    std::process::Command::new(crate::system::bin("systemctl"))
+        .args(["show", "--property=NRestarts", "--value", unit])
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() != "0")
+}
+
+/// What a link waits for, kept for the next try and for `show interfaces`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Note {
+    tries: u32,
+    why: String,
+}
+
+impl Note {
+    fn path(link: &str) -> PathBuf {
+        Path::new(NOTES).join(link)
+    }
+
+    fn parse(text: &str) -> Self {
+        let (tries, why) = text.split_once('\n').unwrap_or((text, ""));
+        Self {
+            tries: tries.parse().unwrap_or(0),
+            why: why.trim().to_owned(),
+        }
+    }
+
+    fn read(link: &str) -> Self {
+        std::fs::read_to_string(Self::path(link))
+            .map(|text| Self::parse(&text))
+            .unwrap_or_default()
+    }
+
+    /// A note that cannot be written costs the longer pause and a line in
+    /// `show interfaces`, not the wait.
+    fn write(link: &str, tries: u32, why: &str) {
+        let why = why.replace('\n', "; ");
+        let written = std::fs::create_dir_all(NOTES)
+            .and_then(|()| std::fs::write(Self::path(link), format!("{tries}\n{why}\n")));
+        if let Err(error) = written {
+            eprintln!("{link}: {NOTES}: {error}");
+        }
+    }
+
+    fn clear(link: &str) {
+        match std::fs::remove_file(Self::path(link)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("{link}: {NOTES}: {error}");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a program of its own, not networkd, makes `iface`, so that the
+/// program is what waits.
+fn waits(iface: &Interface) -> bool {
+    !iface.disabled && iface.zone.is_some() && iface.is_pppoe()
+}
+
+/// The lines `show interfaces` adds for the links that wait here.
+pub fn show_lines(appliance: &Appliance) -> String {
+    let links = appliance.interfaces.iter().filter(|i| waits(i));
+    lines(links.map(|i| (i.name.as_str(), Note::read(&i.name))))
+}
+
+fn lines<'a>(notes: impl Iterator<Item = (&'a str, Note)>) -> String {
+    notes
+        .filter(|(_, note)| !note.why.is_empty())
+        .map(|(link, note)| format!("{link}: {HELD_STATE} ({})\n", note.why))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AGENT: &str = r#"
+stateful = false
+[[policy]]
+id = 1
+stateful = false
+[[policy.port_rule]]
+direction = "in"
+[[policy]]
+id = 2
+stateful = false
+[[policy.port_rule]]
+direction = "out"
+[[interface]]
+name = "plain0"
+policy = 1
+[[interface]]
+name = "out0"
+policy = 2
+[[interface]]
+name = "nat0"
+policy = 1
+masquerade = true
+[[interface]]
+name = "mss0"
+policy = 1
+mss = 1452
+[[interface]]
+name = "npt0"
+policy = 1
+[[npt66]]
+interface = "npt0"
+"#;
+
+    #[test]
+    fn a_link_needs_the_egress_hook_where_the_agent_attaches_one() {
+        let of = |config: &str, link: &str| needs(config, link).unwrap();
+        assert_eq!(of(AGENT, "plain0"), Some(Needs::Ingress));
+        for link in ["out0", "nat0", "mss0", "npt0"] {
+            assert_eq!(of(AGENT, link), Some(Needs::IngressAndEgress), "{link}");
+        }
+        // One stateful policy covers every interface, whatever its own says.
+        for stateful in [
+            AGENT.replacen("stateful = false", "stateful = true", 1),
+            AGENT.replace("id = 2\nstateful = false", "id = 2\nstateful = true"),
+        ] {
+            assert_eq!(of(&stateful, "plain0"), Some(Needs::IngressAndEgress));
+        }
+        assert_eq!(of(AGENT, "other0"), None);
+        assert!(needs("interface = [", "plain0").is_err());
+    }
+
+    /// The names above are the ones Sentinel renders.
+    #[test]
+    fn a_rendered_configuration_is_read_as_the_agent_reads_it() {
+        let render = |stateful: bool, extra: &str| {
+            let appliance = Appliance::from_toml(&format!(
+                r#"
+[system]
+hostname = "fw"
+[firewall]
+stateful = {stateful}
+[zone.wan]
+[zone.lan]
+[[interface]]
+name = "eth0"
+zone = "wan"
+[[interface]]
+name = "eth1"
+zone = "lan"
+{extra}
+"#
+            ))
+            .unwrap();
+            toml::to_string(&crate::compile::compile(&appliance)).unwrap()
+        };
+        let nat = "[[nat.source]]\nname = \"out\"\nzone = \"wan\"\n";
+        assert_eq!(
+            needs(&render(false, ""), "eth0").unwrap(),
+            Some(Needs::Ingress)
+        );
+        for (config, link) in [(render(true, ""), "eth1"), (render(false, nat), "eth0")] {
+            assert_eq!(
+                needs(&config, link).unwrap(),
+                Some(Needs::IngressAndEgress),
+                "{config}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_agent_with_its_configuration_in_force_is_ready() {
+        for (reply, ready) in [
+            ("Ready\n", true),
+            ("Ready\nLast update: refused\n", true),
+            ("Updating\n", false),
+            ("Failed (traffic blocked)\nLast update: Ready\n", false),
+            ("error: Ready\n", false),
+            ("", false),
+        ] {
+            let answer = firewall_ready(&Ok(reply.to_owned()));
+            assert_eq!(answer.is_ok(), ready, "{reply:?}");
+        }
+        assert!(firewall_ready(&Err(anyhow::anyhow!("no socket"))).is_err());
+    }
+
+    #[test]
+    fn the_pause_doubles_up_to_five_minutes() {
+        let seconds: Vec<u64> = (1..=8).map(|tries| pause(tries).as_secs()).collect();
+        assert_eq!(seconds, [5, 10, 20, 40, 80, 160, 300, 300]);
+        assert_eq!(pause(u32::MAX), LONGEST_PAUSE);
+    }
+
+    #[test]
+    fn a_note_survives_the_round_trip_and_garbage_counts_as_none() {
+        let note = Note::parse("3\nthe firewall has not hooked it\n");
+        assert_eq!(note.tries, 3);
+        assert_eq!(note.why, "the firewall has not hooked it");
+        for text in ["", "x\n", "\n\n"] {
+            assert_eq!(Note::parse(text), Note::default(), "{text:?}");
+        }
+        let shown = lines([("ppp0", note), ("ppp1", Note::default())].into_iter());
+        assert_eq!(
+            shown,
+            "ppp0: held: waiting for datapath (the firewall has not hooked it)\n"
+        );
+    }
+}

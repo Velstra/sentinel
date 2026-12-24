@@ -44,6 +44,7 @@ mod grammar_walk;
 mod ha;
 mod health;
 mod held_links;
+mod hook_wait;
 mod identity;
 mod ids;
 mod image;
@@ -728,10 +729,15 @@ enum Command {
     /// by pppd through `/etc/sentinel/pppoe-pre-up`, not by hand.
     #[command(hide = true)]
     AwaitHooks { link: String },
-    /// Wait until the data plane runs, before a session of a zoned link is
-    /// dialled. Run by `sentinel-pppoe@.service`, not by hand.
+    /// Wait until the data plane is ready for a zoned link that the program
+    /// after this one makes or raises. Run by that program's unit, not by hand.
     #[command(hide = true)]
-    AwaitFirewall { link: String },
+    AwaitFirewall {
+        /// The link is a session whose device exists only once it is dialled.
+        #[arg(long)]
+        session: bool,
+        link: String,
+    },
     /// Alert when zoned links stay held down because the data plane has not
     /// hooked them. Run by `sentinel-link-watch.service`, not by hand.
     #[command(hide = true)]
@@ -1129,9 +1135,9 @@ async fn main() -> Result<()> {
         }
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
-        Command::AwaitHooks { link } => held_links::await_hooks(&link),
-        Command::AwaitFirewall { link } => {
-            held_links::await_firewall(&link);
+        Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
+        Command::AwaitFirewall { session, link } => {
+            hook_wait::await_firewall(&link, session);
             Ok(())
         }
         Command::BroadcastRelay => {
@@ -2907,6 +2913,7 @@ fn show_held_links() {
     if let Some(appliance) = held_links::running_appliance() {
         let dark = held_links::dark(&appliance, held_links::link_down);
         print!("{}", held_links::show_lines(&dark));
+        print!("{}", hook_wait::show_lines(&appliance));
     }
 }
 

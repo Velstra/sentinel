@@ -203,23 +203,33 @@ fn link_up(name: &str) -> bool {
 /// Where a persisting agent pins its interface hooks (fabric `persist.rs`).
 const PINNED_LINKS: &str = "/sys/fs/bpf/velstra/links";
 
-/// Whether `link` is still filtered by hooks a persisting agent pinned: an XDP
-/// pin for it exists and is attached to the link's *current* incarnation, and
-/// so is its egress pin if it has one. A pin whose interface was recreated
-/// reports another (or no) ifindex, so that link is held as before.
-fn pinned_hooks_enforce(
+/// The hooks pinned for a link that are attached to the link as it exists now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PinnedHooks {
+    pub(crate) ingress: bool,
+    pub(crate) egress: bool,
+    /// A pin is left from an earlier device of this name, or cannot be read.
+    stale: bool,
+}
+
+/// The hooks a persisting agent has on `link`.
+pub(crate) fn pinned_hooks(link: &str) -> PinnedHooks {
+    read_pinned_hooks(link, PINNED_LINKS, link_index, pinned_link_ifindex)
+}
+
+fn read_pinned_hooks(
     link: &str,
     dir: &str,
     index: impl Fn(&str) -> Option<u32>,
     pinned: impl Fn(&Path) -> Option<u32>,
-) -> bool {
+) -> PinnedHooks {
+    let mut hooks = PinnedHooks::default();
     let Some(current) = index(link) else {
-        return false;
+        return hooks;
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+        return hooks;
     };
-    let mut xdp = false;
     for entry in entries.flatten() {
         let file = entry.file_name();
         let file = file.to_string_lossy();
@@ -231,100 +241,20 @@ fn pinned_hooks_enforce(
             continue;
         }
         if pinned(&entry.path()) != Some(current) {
-            return false;
+            hooks.stale = true;
+            continue;
         }
-        xdp |= is_xdp;
+        hooks.ingress |= is_xdp;
+        hooks.egress |= is_egress;
     }
-    xdp
+    hooks
 }
 
-/// How long a PPP session waits for its hooks. The peer gives up on address
-/// negotiation after about 30 s (RFC 1661: ten requests, 3 s apart).
-const HOOK_WAIT: Duration = Duration::from_secs(20);
-
-/// `sentinel await-hooks`, run by pppd before a session may raise its link: ask
-/// the data plane to hook `link` now, and return once it is filtered.
-///
-/// An error means it is not, and the caller has to end the session. The agent
-/// is asked on a thread, so one that accepts the question and never answers
-/// cannot stretch the wait.
-pub fn await_hooks(link: &str) -> Result<()> {
-    let deadline = Instant::now() + HOOK_WAIT;
-    let (answer, answers) = std::sync::mpsc::channel();
-    let name = link.to_owned();
-    std::thread::spawn(move || {
-        loop {
-            let state = match crate::velstra::query("reconcile-links") {
-                Err(error) => Err(format!("{error:#}")),
-                Ok(reply) if reply.starts_with("error:") => Err(reply.trim().to_owned()),
-                Ok(_)
-                    if pinned_hooks_enforce(
-                        &name,
-                        PINNED_LINKS,
-                        link_index,
-                        pinned_link_ifindex,
-                    ) =>
-                {
-                    Ok(())
-                }
-                Ok(_) => Err("the data plane has not hooked it".to_owned()),
-            };
-            if answer.send(state).is_err() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    });
-    let mut last = "the data plane does not answer".to_owned();
-    while let Ok(state) = answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        match state {
-            Ok(()) => return Ok(()),
-            Err(why) => last = why,
-        }
-    }
-    anyhow::bail!(
-        "the firewall is not active on this link after {} s ({last})",
-        HOOK_WAIT.as_secs()
-    )
-}
-
-/// `sentinel await-firewall`, run before a PPP session of a zoned link is
-/// dialled: return once the data plane answers with its configuration in force.
-///
-/// Without it no session could come up, and each try would be a login at the
-/// provider. There is no limit: the unit counts as started meanwhile, so
-/// neither a commit nor the boot waits for this.
-pub fn await_firewall(link: &str) {
-    let start = Instant::now();
-    let mut told = false;
-    loop {
-        let state = crate::velstra::query("status");
-        if firewall_ready(&state) {
-            break;
-        }
-        if !told && start.elapsed() >= HELD_ALERT_AFTER {
-            let why = match state {
-                Ok(reply) => reply.trim().replace('\n', "; "),
-                Err(error) => format!("{error:#}"),
-            };
-            // `<3>` is the priority, for journald.
-            eprintln!(
-                "<3>{link}: not dialled until the firewall runs ({why}). \
-                 Check: systemctl status velstra"
-            );
-            told = true;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    if told {
-        eprintln!("{link}: the firewall runs, dialling");
-    }
-}
-
-fn firewall_ready(status: &Result<String>) -> bool {
-    status
-        .as_ref()
-        .is_ok_and(|reply| reply.lines().next() == Some("Ready"))
+/// Whether the hooks an agent left behind still filter their link: ingress is
+/// attached, and no pin belongs to an earlier device of that name. A link with
+/// a stale pin is held as before.
+fn still_enforced(hooks: PinnedHooks) -> bool {
+    hooks.ingress && !hooks.stale
 }
 
 fn link_index(name: &str) -> Option<u32> {
@@ -401,7 +331,7 @@ pub fn hold_down(config: &Path) -> Result<()> {
         // agent swaps its programs into them atomically. Downing such a link
         // would only add an outage — and flush its addresses — across a
         // restart that keeps every connection (DP-12/DP-27).
-        if pinned_hooks_enforce(&link, PINNED_LINKS, link_index, pinned_link_ifindex) {
+        if still_enforced(pinned_hooks(&link)) {
             eprintln!(
                 "hold-links-down: {link} kept up: its pinned datapath hooks are still attached"
             );
@@ -435,6 +365,14 @@ mod tests {
             std::fs::write(dir.join(file), b"").unwrap();
         }
         let dir_text = dir.to_str().unwrap();
+        fn pinned_hooks_enforce(
+            link: &str,
+            dir: &str,
+            index: impl Fn(&str) -> Option<u32>,
+            pinned: impl Fn(&Path) -> Option<u32>,
+        ) -> bool {
+            still_enforced(read_pinned_hooks(link, dir, index, pinned))
+        }
         let index = |name: &str| match name {
             "wan0" => Some(7),
             "lan0" => Some(8),
@@ -453,6 +391,15 @@ mod tests {
             index,
             detached_egress
         ));
+        assert_eq!(
+            read_pinned_hooks("wan0", dir_text, index, detached_egress),
+            PinnedHooks {
+                ingress: true,
+                egress: false,
+                stale: true
+            }
+        );
+        assert!(!read_pinned_hooks("lan0", dir_text, index, |_| Some(8)).egress);
         // No pin, an unreadable pin, a missing link or a missing directory: hold.
         assert!(!pinned_hooks_enforce("dmz0", dir_text, index, |_| Some(9)));
         assert!(!pinned_hooks_enforce("wan0", dir_text, index, |_| None));
@@ -464,21 +411,6 @@ mod tests {
             |_| Some(7)
         ));
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_session_is_dialled_only_with_the_configuration_in_force() {
-        for (reply, ready) in [
-            ("Ready\n", true),
-            ("Ready\nLast update: refused\n", true),
-            ("Updating\n", false),
-            ("Failed (traffic blocked)\nLast update: Ready\n", false),
-            ("error: Ready\n", false),
-            ("", false),
-        ] {
-            assert_eq!(firewall_ready(&Ok(reply.to_owned())), ready, "{reply:?}");
-        }
-        assert!(!firewall_ready(&Err(anyhow::anyhow!("no socket"))));
     }
 
     fn names(list: &[&str]) -> Vec<String> {
