@@ -8,7 +8,9 @@
 #
 # The host behind the trunk sends UDP to a host on the LAN all the time, without a
 # tag and with one: 9998 is accepted from both zones, 9999 from the parent's only
-# and 9997 from the VLAN's only.
+# and 9997 from the VLAN's only. The host on the LAN also opens a connection to
+# the one in the VLAN (TCP 9996). What leaves over the VLAN passes the hooks of
+# both interfaces, and the answer has to be let in.
 #
 # With `bond` the parent is a bond. The setting belongs on its members then, and on
 # one that joins later before it carries anything.
@@ -55,6 +57,21 @@ let
             for s in select.select(list(sockets), [], [])[0]:
                 log.write(f"{sockets[s]} {s.recvfrom(100)[1][0]}\n")
   '';
+  answerer = pkgs.writeText "answerer.py" ''
+    import socket
+
+    server = socket.create_server(("0.0.0.0", 9996))
+    while True:
+        connection, _ = server.accept()
+        with connection:
+            connection.sendall(b"answer")
+  '';
+  caller = pkgs.writeText "caller.py" ''
+    import socket
+
+    with socket.create_connection(("10.20.0.2", 9996), timeout=10) as connection:
+        assert connection.recv(100) == b"answer"
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "sentinel-vlan-strip" + lib.optionalString bond "-bond";
@@ -80,6 +97,7 @@ pkgs.testers.runNixOSTest {
         firewall = { default_action = "drop"; stateful = true; };
         rule = [
           { name = "trunk"; from = "trunk"; proto = "udp"; port = "9998-9999"; action = "accept"; }
+          { name = "lan"; from = "lan"; proto = "tcp"; port = 9996; action = "accept"; }
         ];
       });
     };
@@ -101,6 +119,10 @@ pkgs.testers.runNixOSTest {
       virtualisation.qemu.options = card "trunk" "0x8" "52:54:00:20:00:02";
       networking.firewall.enable = false;
       networking.useDHCP = false;
+      systemd.services.answerer = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${python} ${answerer}";
+      };
       systemd.services.sender = {
         wantedBy = [ "multi-user.target" ];
         path = [ pkgs.iproute2 pkgs.gnugrep pkgs.coreutils ];
@@ -144,7 +166,7 @@ pkgs.testers.runNixOSTest {
         return out
 
     def check(what):
-        """The VLAN carries traffic, and its own zone judges it."""
+        """The VLAN carries traffic both ways, and its own zone judges it."""
         lan.succeed(": > /run/received")
         arrives(9998, GUESTS)
         arrives(9999, TRUNK)
@@ -153,6 +175,8 @@ pkgs.testers.runNixOSTest {
             problems.append(f"{what}: {found} packets of the VLAN passed by the zone of the parent")
         if not count(9997, GUESTS):
             problems.append(f"{what}: the zone of the parent refused what the zone of the VLAN accepts")
+        if lan.execute("${python} ${caller}")[0] != 0:
+            problems.append(f"{what}: a connection from the LAN into the VLAN gets no answer")
         if found_on := strips():
             problems.append(f"{what}: {found_on} still take the tags off")
 
