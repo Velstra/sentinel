@@ -50,6 +50,10 @@ class BootHealthTests(unittest.TestCase):
                 self.desired["interface"][0][kind] = {}
                 down = {**self.link, "flags": []}
                 self.assertEqual(health.link_failures(self.desired, self.compiled, [down]), [])
+                # It gets its address when it comes up.
+                bare = {**down, "addr_info": []}
+                self.assertEqual(health.link_failures(self.desired, self.compiled, [bare]), [])
+                self.assertTrue(health.link_failures(self.desired, self.compiled, [{**bare, "flags": ["UP"]}]))
                 self.assertTrue(health.link_failures(self.desired, self.compiled, [{**down, "xdp": {}}]))
                 self.assertTrue(health.link_failures(self.desired, self.compiled, []))
                 del self.desired["interface"][0][kind]

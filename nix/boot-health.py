@@ -121,6 +121,8 @@ def link_failures(desired: dict, compiled: dict, links: list[dict]) -> list[str]
         if name not in actual:
             failures.append(f"{name}: configured interface is missing")
             continue
+        if name in own_program and "UP" not in actual[name].get("flags", []):
+            continue  # It gets its addresses when it comes up.
         addresses = actual[name].get("addr_info", [])
         for field in ("address", "address6"):
             value = interface.get(field)
