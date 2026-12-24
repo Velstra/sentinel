@@ -146,6 +146,9 @@
   **Upgrading:** a saved configuration with different zones there still boots,
   with a message in the journal, in `show system` and in `configure`. The next
   commit asks for another bond mode or the same zone.
+- **Routing and data plane fixes.** Wren moves to 810c47d and Fabric to 25907a4,
+  both on their release/0.5 branches; their versions stay 0.5.0. The 1.0.9
+  release notes say what changes for you.
 
 ### Changed
 
