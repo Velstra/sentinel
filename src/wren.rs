@@ -1012,15 +1012,18 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         })
         .collect();
 
-    let bfd = p.bfd.as_ref().map(|b| WrenBfd {
-        min_tx: b.min_tx,
-        min_rx: b.min_rx,
-        detect_mult: b.detect_mult,
-        auth_type: b.auth_type.clone(),
-        auth_key_id: b.auth_key_id,
-        auth_key: b.auth_key.clone(),
-        echo: b.echo,
-        echo_interval: b.echo_interval,
+    let bfd = p.bfd.as_ref().map(|b| {
+        let key = crate::bfd::rendered_key(b);
+        WrenBfd {
+            min_tx: b.min_tx,
+            min_rx: b.min_rx,
+            detect_mult: b.detect_mult,
+            auth_type: key.auth_type,
+            auth_key_id: key.id,
+            auth_key: key.secret,
+            echo: b.echo,
+            echo_interval: b.echo_interval,
+        }
     });
 
     let multicast = p.multicast.as_ref().map(|m| WrenMulticast {
@@ -1153,6 +1156,7 @@ fn compile_spb(appliance: &Appliance, s: &crate::config::Spb) -> WrenSpb {
 /// Translate one appliance BGP neighbour into its Wren form (a thin field copy —
 /// the appliance model is already shaped after Wren's schema).
 fn compile_neighbor(n: &crate::config::BgpNeighbor) -> WrenNeighbor {
+    let bfd_key = crate::bfd::rendered_neighbor_key(n);
     WrenNeighbor {
         address: n.address.clone(),
         remote_as: n.remote_as,
@@ -1174,9 +1178,9 @@ fn compile_neighbor(n: &crate::config::BgpNeighbor) -> WrenNeighbor {
         export: n.export.clone(),
         role: n.role.clone(),
         bfd: n.bfd,
-        bfd_auth_type: n.bfd_auth_type.clone(),
-        bfd_auth_key_id: n.bfd_auth_key_id,
-        bfd_auth_key: n.bfd_auth_key.clone(),
+        bfd_auth_type: bfd_key.auth_type,
+        bfd_auth_key_id: bfd_key.id,
+        bfd_auth_key: bfd_key.secret,
         local_as: n.local_as,
         update_source: n.update_source.clone(),
         ebgp_multihop: n.ebgp_multihop,

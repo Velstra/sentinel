@@ -6484,7 +6484,7 @@ function firstGroup(fields) {{
 const SECRETS = [
   "psk", "password", "hashed-password", "private-key", "preshared-key",
   "auth-key", "secret", "passphrase", "macsec-key", "subscription-key", "enrollment-token",
-  "ao-key", "totp", "peer-identity",
+  "ao-key", "bfd-auth-key", "totp", "peer-identity",
 ];
 
 // One classification owns both readback redaction and editing. Otherwise adding
@@ -11344,6 +11344,19 @@ if (token) signedIn();
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The console has a list of its own for the settings it masks. The keys of
+    /// the routing protocols are on it, as they are on the one of the API.
+    #[test]
+    fn the_console_masks_the_keys_of_the_routing_protocols() {
+        let page = page();
+        let list = page.split("const SECRETS = [").nth(1).unwrap();
+        let list = list.split("];").next().unwrap();
+        for key in ["auth-key", "ao-key", "bfd-auth-key"] {
+            assert!(crate::redact::SECRET_FIELDS.contains(&key), "{key}");
+            assert!(list.contains(&format!("\"{key}\"")), "{key}: {list}");
+        }
+    }
 
     #[test]
     fn the_page_is_self_contained() {

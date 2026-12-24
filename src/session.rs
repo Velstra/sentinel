@@ -17577,6 +17577,7 @@ action = "accept"
             "set protocols bgp neighbor 10.10.0.2 export to-peer",
             "set protocols bgp neighbor 10.10.0.2 bfd true",
             "set protocols bgp neighbor 10.10.0.2 bfd-auth-type meticulous-sha1",
+            "set protocols bgp neighbor 10.10.0.2 bfd-auth-key bfd-s3cret",
             "set policy route-map from-peer default deny",
             "set policy route-map from-peer rule 10 match prefix 10.0.0.0/8+",
             "set policy route-map from-peer rule 10 set metric 100",

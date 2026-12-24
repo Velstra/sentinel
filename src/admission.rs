@@ -97,6 +97,11 @@ pub(crate) fn check(previous: Option<&Appliance>, candidate: &Appliance) -> Resu
     // boots and pairs with it (boot does not use this gate), but no change is
     // accepted until it is rotated.
     candidate.refuse_weak_sync_secret()?;
+    // Like the secret above: a configuration of an earlier version may hold a
+    // BFD key that cannot be used. It loads, boots and can be restored, and the
+    // key is left out of what the routing daemon gets; no change is accepted
+    // until it is fixed.
+    crate::bfd::refuse_unusable_keys(&candidate)?;
     // P0-5a backstop: the redaction marker is a reader's placeholder, never a
     // secret. Every write door restores it first; one that reaches here came
     // through a door that does not, was typed as a value, or was stored by

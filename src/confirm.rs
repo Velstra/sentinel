@@ -703,6 +703,28 @@ port = 443
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The snapshot for the revert is read as strictly as any configuration, so
+    /// what the saved one holds since an earlier version has to pass there. The
+    /// VM check `commit-confirm` runs the revert itself.
+    #[test]
+    fn the_snapshot_of_a_saved_bfd_key_that_cannot_be_used_reads_back() {
+        let dir = fixture();
+        let saved = dir.join("appliance.toml");
+        let text = "[system]\nhostname='saved'\n[protocols.bfd]\nauth-type='keyed-sha1'\n";
+        std::fs::write(&saved, text).unwrap();
+        let previous = previous_active(&saved, &dir.join("running.toml")).unwrap();
+        assert!(crate::admission::check(Some(&previous), &previous).is_err());
+        let mut fixed = previous.clone();
+        fixed.protocols.bfd.as_mut().unwrap().auth_key = Some("k".into());
+        crate::admission::check(Some(&previous), &fixed).unwrap();
+        let snapshot = Appliance::from_toml(&previous.to_toml().unwrap()).unwrap();
+        assert_eq!(
+            snapshot.protocols.bfd.unwrap().auth_type.as_deref(),
+            Some("keyed-sha1")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn invalid_or_nonregular_active_and_missing_or_invalid_boot_baselines_fail_closed() {
         let dir = fixture();

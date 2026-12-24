@@ -16682,14 +16682,56 @@
 
         # BFD (RFC 5880, wren) fast failure detection under BGP: two Sentinels peer
         # over BGP with `bfd true` on the neighbour. The BFD control session (UDP
-        # 3784, passed by the WAN policy under default-action accept) comes up
-        # alongside the BGP session. A BGP hold-time of 180s means BGP's OWN failure
+        # 3784) needs a rule in a zone that drops by default: the check shows that it
+        # stays down without one, that the commit says so, and that it comes up with
+        # the lines the commit prints. A BGP hold-time of 180s means BGP's OWN failure
         # detection is minutes away, so when the peer's link drops, BFD — with its
         # sub-second detection — is what tears the session down and withdraws the
         # peer's route within seconds. That gap is the point of BFD.
         #   nix build .#checks.x86_64-linux.bfd -L
         bfd =
           let
+            # `send SOURCE ADDRESS...` reaches for UDP 3784 and TCP 179 of each
+            # address and says which TCP connections came up; `listen` answers on
+            # both ports and says who came, each of them once.
+            probe = pkgs.writeText "bfd-probe.py" ''
+              import socket, sys, threading
+
+              UDP, TCP = 3784, 179
+
+              def listen():
+                  seen = set()
+                  def came(*who):
+                      if who not in seen:
+                          seen.add(who)
+                          print(*who, flush=True)
+                  def tcp():
+                      s = socket.create_server(("", TCP))
+                      while True:
+                          conn, peer = s.accept()
+                          came("tcp", peer[0])
+                          conn.close()
+                  threading.Thread(target=tcp, daemon=True).start()
+                  s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                  s.bind(("", UDP))
+                  print("ready", flush=True)
+                  while True:
+                      came("udp", s.recvfrom(100)[1][0])
+
+              def send(source, *targets):
+                  for target in targets:
+                      s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                      s.bind((source, 0))
+                      for _ in range(50):
+                          s.sendto(b"x", (target, UDP))
+                      try:
+                          socket.create_connection((target, TCP), 3, (source, 0)).close()
+                          print("connected", target)
+                      except OSError as error:
+                          print("refused", target, error)
+
+              listen() if sys.argv[1] == "listen" else send(*sys.argv[2:])
+            '';
             node = hostname: addr: {
               lib,
               ...
@@ -16707,6 +16749,8 @@
               virtualisation.vlans = [ 1 ];
               virtualisation.memorySize = 2048;
               services.velstra.interface = lib.mkForce "eth1";
+              environment.systemPackages = [ pkgs.python3 ];
+              environment.etc."bfd-probe.py".source = probe;
             };
           in
           pkgs.testers.runNixOSTest {
@@ -16726,24 +16770,76 @@
 
               # BGP with a BFD-tracked neighbour and a long hold-time (so BGP's own
               # keepalive detection stays out of the way — BFD is the fast path).
-              def configure(m, myaddr, myas, mynet, peer, peeras):
-                  m.succeed(
-                      "su admin -c \"printf '%s\\n' "
-                      "'set firewall global default-action accept' "
-                      "'set interface eth1 zone wan' "
-                      f"'set protocols router-id {myaddr}' "
-                      f"'set protocols bgp local-as {myas}' "
-                      f"'set protocols bgp network {mynet}' "
-                      f"'set protocols bgp neighbor {peer} remote-as {peeras}' "
-                      f"'set protocols bgp neighbor {peer} hold-time 180' "
-                      f"'set protocols bgp neighbor {peer} bfd true' "
-                      "commit save exit "
-                      "| sentinel configure\""
+              def cli(m, *lines):
+                  """Commit and save `lines`; what the commit said."""
+                  words = " ".join(f"'{line}'" for line in lines)
+                  return m.succeed(
+                      f"su admin -c \"printf '%s\\n' {words} commit save exit "
+                      "| sentinel configure 2>&1\""
+                  )
+
+              def configure(m, myaddr, myas, mynet, peer, peeras, *more):
+                  said = cli(
+                      m,
+                      "set firewall zone wan default-action drop",
+                      "set interface eth1 zone wan",
+                      f"set interface eth1 address {myaddr}/24",
+                      f"set protocols router-id {myaddr}",
+                      f"set protocols bgp local-as {myas}",
+                      f"set protocols bgp network {mynet}",
+                      f"set protocols bgp neighbor {peer} remote-as {peeras}",
+                      f"set protocols bgp neighbor {peer} hold-time 180",
+                      f"set protocols bgp neighbor {peer} bfd true",
+                      *more,
                   )
                   m.wait_for_unit("wren.service")
+                  assert "drops BFD (udp/3784)" in said, said
+                  assert f"set firewall rule bfd-wan source {peer}/32" in said, said
+                  return said
 
-              configure(bfd1, "10.10.0.1", 65001, "10.11.0.0/24", "10.10.0.2", 65002)
-              configure(bfd2, "10.10.0.2", 65002, "10.12.0.0/24", "10.10.0.1", 65001)
+              def dropped(m):
+                  """Packets the default of a zone dropped."""
+                  for line in m.succeed("sentinel show firewall statistics").splitlines():
+                      if "dropped_default" in line:
+                          return int(next(w for w in line.split() if w.isdigit()))
+                  raise AssertionError("no counter for the default action")
+
+              def stays_down(m, watch, state):
+                  """For 10 s the zone of `m` drops packets and `state` is not reached."""
+                  before = dropped(m)
+                  m.succeed("sleep 10")
+                  assert dropped(m) > before, "nothing was dropped"
+                  m.succeed(f"wren show {watch}")
+                  m.fail(f"wren show {watch} | grep -qiwE '{state}'")
+
+              # Until the agent is live, a commit has nothing to reload.
+              for m in (bfd1, bfd2):
+                  m.wait_until_succeeds(
+                      "journalctl -u velstra.service -o cat | grep -qF 'Velstra is live.'",
+                      timeout=120,
+                  )
+
+              def printed(said, rule):
+                  """The lines a commit printed for `rule`, to be entered as they are."""
+                  lines = [line.strip() for line in said.splitlines()]
+                  lines = [x for x in lines if x.startswith(f"set firewall rule {rule} ")]
+                  assert len(lines) == 5, said
+                  return lines
+
+              # Neither end admits anything, and bfd1 does not open the connection
+              # either.
+              said1 = configure(
+                  bfd1, "10.10.0.1", 65001, "10.11.0.0/24", "10.10.0.2", 65002,
+                  "set protocols bgp neighbor 10.10.0.2 passive true",
+              )
+              assert "drops the connection (tcp/179)" in said1, said1
+              said2 = configure(
+                  bfd2, "10.10.0.2", 65002, "10.12.0.0/24", "10.10.0.1", 65001,
+              )
+              assert "tcp/179" not in said2, said2
+              stays_down(bfd1, "bgp neighbors", "established")
+              said = cli(bfd1, *printed(said1, "bgp-wan"))
+              assert "tcp/179" not in said, said
 
               # The neighbour's config carries the BFD flag.
               bfd1.succeed("grep -q 'bfd = true' /run/sentinel/wren.toml")
@@ -16756,6 +16852,14 @@
                   "ip -4 route show proto bgp | grep -q '10.11.0.0/24'", timeout=90
               )
 
+              # BGP is up and BFD is not: both zones drop what the other end sends.
+              for m in (bfd1, bfd2):
+                  stays_down(m, "bfd", "init|up")
+              # The lines the commit printed let it in.
+              for m, said in ((bfd1, said1), (bfd2, said2)):
+                  said = cli(m, *printed(said, "bfd-wan"))
+                  assert "udp/3784" not in said, said
+
               # Headline 1 — the BFD control session comes Up on both ends (proves
               # BFD runs end-to-end over the datapath, not just BGP).
               bfd1.wait_until_succeeds(
@@ -16764,6 +16868,40 @@
               bfd2.wait_until_succeeds(
                   "wren show bfd | grep 10.10.0.1 | grep -qw Up", timeout=40
               )
+
+              # They admit the neighbour and nobody else: another address on the link
+              # reaches neither bfd1 nor a host behind it.
+              bfd1.succeed(
+                  "ip netns add behind",
+                  "ip link add behind0 type veth peer name behind1 netns behind",
+                  "ip addr add 10.30.0.1/24 dev behind0",
+                  "ip link set behind0 up",
+                  "ip -n behind addr add 10.30.0.2/24 dev behind1",
+                  "ip -n behind link set behind1 up",
+                  "ip -n behind route add default via 10.30.0.1",
+                  "sysctl -w net.ipv4.ip_forward=1",
+                  "systemd-run --unit=behind -- ip netns exec behind "
+                  "$(command -v python3) /etc/bfd-probe.py listen",
+              )
+              bfd1.wait_until_succeeds("journalctl -u behind -o cat | grep -qx ready")
+              bfd2.succeed(
+                  "ip addr add 10.10.0.77/24 dev eth1",
+                  "ip route add 10.30.0.0/24 via 10.10.0.1",
+              )
+              before = dropped(bfd1)
+              said = bfd2.succeed("python3 /etc/bfd-probe.py send 10.10.0.77 10.10.0.1 10.30.0.2")
+              assert "connected" not in said, said
+              assert dropped(bfd1) >= before + 100, "the probes were not dropped"
+              # The neighbour's own address does get there: the probe works, and a
+              # rule that names a source cannot name a destination as well.
+              said = bfd2.succeed("python3 /etc/bfd-probe.py send 10.10.0.2 10.10.0.1 10.30.0.2")
+              assert said.count("connected") == 2, said
+              for proto in ("udp", "tcp"):
+                  bfd1.wait_until_succeeds(
+                      f"journalctl -u behind -o cat | grep -qx '{proto} 10.10.0.2'", timeout=30
+                  )
+              came = bfd1.succeed("journalctl -u behind -o cat")
+              assert "10.10.0.77" not in came, came
 
               # Headline 2 — fail bfd2's link. bfd1's own eth1 stays up, so BGP's own
               # keepalives would otherwise hold the peer for the full 180s hold-time.

@@ -19,6 +19,7 @@ mod api_listener;
 mod api_session;
 mod api_throttle;
 mod archive;
+mod bfd;
 mod boot_entry;
 mod boot_fallback;
 mod build_info;
@@ -4209,6 +4210,7 @@ fn config_cmd(action: ConfigAction) -> Result<()> {
         }
         ConfigAction::Check { file, live } => {
             let appliance = Appliance::load(&file)?;
+            bfd::refuse_unusable_keys(&appliance)?;
             compile::check_capacity(&appliance)?;
             // The same verdict commit, save and the boot seed ask for.
             match agent_contract::check(&appliance)? {

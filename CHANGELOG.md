@@ -105,6 +105,22 @@
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.
+- **`commit` refuses a BFD key that cannot be used**, under `protocols bfd` and on
+  a BGP neighbour: a type without a key, a key or key id without a type, an
+  empty key, and a `simple` key over 16 bytes. A saved configuration that holds
+  one still boots. BFD then runs without that key, as before, and `show system`
+  and the journal name the setting. Until the key is fixed, every change is
+  refused. In an HA pair an upgraded member does not take a synchronized
+  configuration that holds such a key: fix it on the member that sends it,
+  best before the upgrade.
+- **`commit` says which firewall rule BFD needs.** The neighbour sends its BFD
+  packets from a port of its own to UDP 3784, so in a zone that drops by default
+  BFD needs a rule, as every other service does. Without one the session stays
+  Down while the routing protocol runs, and a failure is noticed only by that
+  protocol's timers. `commit`, `config check` and the console now name the zone
+  and the neighbours and print the lines to set, with the neighbours as the only
+  source. The same goes for TCP 179 of a BGP neighbour with `passive true`.
+  Nothing is opened by itself, and nothing changes for a session that is up.
 
 ### Fixed
 
@@ -125,6 +141,8 @@
     (`peer-silence-ms`). Update the witness together with both members.
   - HA with a witness: a commit that takes longer to apply than the lease no
     longer fences both members when the standby holds no state.
+- The console treats the BFD key of a BGP neighbour as a secret field, with the
+  same input as the other keys.
 - **A boot stage that hangs no longer takes the console with it.**
   `sentinel-boot` had no time limit, and every login prompt, the network and
   the health check of a new image wait for it. It is now ended after ten
