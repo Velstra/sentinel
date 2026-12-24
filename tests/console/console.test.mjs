@@ -553,6 +553,8 @@ await test("a setting with a name of several words is read back, and can be clea
       "pim spt-threshold": "5" }),
     panel("routing", "filters", "redistfilters", "protocols",
       { "import static": "to-transit", "export kernel": "to-transit" }),
+    panel("routing", "bfd", "igp-bfd", "protocols bfd", { "multihop min-tx": "700",
+      "multihop min-rx": "800", "multihop detect-mult": "5" }),
     panel("system", null, "sys-ident", "system",
       { "console device": "ttyS0", "console speed": "115200", "metrics enable": "true" }),
     panel("interfaces", null, null, "interface eth0", { "offload gro": "false",
