@@ -238,7 +238,7 @@ pkgs.testers.runNixOSTest {
         dialled(before=hang_up())
         link = fw.succeed("cat /sys/class/net/ppp0/ifindex")
         fw.sleep(10)
-        fw.succeed("systemctl stop asking.service; journalctl -u asking.service | grep -q ok")
+        fw.succeed("systemctl stop asking.service; journalctl -u asking.service | grep ok >/dev/null")
         if fw.succeed("cat /sys/class/net/ppp0/ifindex") != link:
             problems.append("asking: the session did not last")
         fw.wait_until_succeeds("grep -q ' 9998 v4$' /run/received", timeout=30)
