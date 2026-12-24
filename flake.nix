@@ -2212,6 +2212,7 @@
         vlan-strip = import ./nix/vlan-strip-test.nix { inherit pkgs self; };
         vlan-strip-bond = import ./nix/vlan-strip-test.nix { inherit pkgs self; bond = true; };
         # No commit succeeds with a zoned link that is up and not filtered.
+        agent-restart = import ./nix/agent-restart-test.nix { inherit pkgs self; };
         commit-hooks = import ./nix/commit-hooks-test.nix { inherit pkgs self; };
         # A bond that does not configure carrier checks still loses a dead member.
         bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
