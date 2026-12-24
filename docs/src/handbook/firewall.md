@@ -77,6 +77,7 @@ set firewall zone lan default-action accept    # trust the LAN
 Assign interfaces to zones first, then override only the zones that differ from the global default.
 
 - **`block-icmp`** refuses new inbound ICMP, even where a rule accepts it. Answers still arrive: echo replies to pings the firewall or a LAN host sent, and ICMP errors about a tracked connection (packet-too-big and fragmentation-needed included, so path-MTU discovery works). Outbound ICMP is not affected.
+- **`default-action` and `block-icmp` judge what arrives through the zone**, not what other zones send to it. A zone with `default-action drop` still receives everything a zone with `default-action accept` sends. To protect it, close the zones that send and accept what they need. A single service can be refused at the zone itself, with a rule that has [`direction out`](#rules), a `proto` and, for TCP and UDP, a port.
 - **IPv6 neighbour discovery and MLD** always pass on every zone, whatever its default action, rules or `block-icmp`; a zone needs no ICMPv6 rule for IPv6 to work.
 - **TCP/UDP with IPv4 options** is dropped on stateful zones: it cannot be tracked, proxied or translated (RFC 7126 practice). A stateless zone judges it by its rules.
 - **Address family:** an IPv4 address rule applies to IPv4 only, an IPv6 one to IPv6 only; a rule with no address applies to both unless `family` limits it.

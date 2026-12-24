@@ -102,6 +102,9 @@
 
 ### Changed
 
+- **The handbook says which way a zone's default works.** `default-action` and
+  `block-icmp` judge what arrives through the zone, not what other zones send
+  to it.
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.
