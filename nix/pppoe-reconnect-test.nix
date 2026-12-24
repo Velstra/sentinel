@@ -304,7 +304,8 @@ pkgs.testers.runNixOSTest {
         check("not hooked")
         if logins() != already:
             problems.append(f"not hooked: {logins() - already} logins at the provider")
-        shown = fw.succeed("sentinel show interfaces")
+        # As an operator, who may not read what only root may.
+        shown = fw.succeed("su admin -c 'sentinel show interfaces'")
         if "ppp0: held: waiting for datapath" not in shown:
             problems.append(f"not hooked: show interfaces does not say so: {shown}")
         never_raised("not hooked", lost)

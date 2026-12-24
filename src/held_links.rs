@@ -209,7 +209,7 @@ pub(crate) struct PinnedHooks {
     pub(crate) ingress: bool,
     pub(crate) egress: bool,
     /// A pin is left from an earlier device of this name, or cannot be read.
-    stale: bool,
+    pub(crate) stale: bool,
 }
 
 /// The hooks a persisting agent has on `link`.

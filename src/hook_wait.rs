@@ -12,6 +12,7 @@
 //! and a request to reconcile would also raise links an operator took down.
 
 use std::{
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -19,7 +20,7 @@ use std::{
 use anyhow::{Context, Result};
 
 use crate::config::{Appliance, Interface};
-use crate::held_links::{HELD_ALERT_AFTER, HELD_STATE, pinned_hooks};
+use crate::held_links::{HELD_ALERT_AFTER, HELD_STATE, PinnedHooks, pinned_hooks};
 
 /// How long a PPP session waits for its hooks. The peer gives up on a session
 /// that does not negotiate after about 30 s (RFC 1661: ten requests, 3 s
@@ -46,8 +47,8 @@ pub(crate) enum Needs {
 ///
 /// The agent attaches ingress to every interface it is given, and egress where
 /// something needs it (`egress_interfaces` in fabric): a stateful policy, which
-/// makes it cover every interface, source NAT, an MSS ceiling, a rule for the
-/// way out, or a prefix translation.
+/// makes it cover every interface, source NAT, an MSS ceiling, a rule or a
+/// default for the way out, or a prefix translation.
 pub(crate) fn needs(config: &str, link: &str) -> Result<Option<Needs>> {
     let config: toml::Table = config.parse().context("the firewall's configuration")?;
     let rows = |table: &toml::Table, key: &str| -> Vec<toml::Table> {
@@ -75,9 +76,10 @@ pub(crate) fn needs(config: &str, link: &str) -> Result<Option<Needs>> {
         || is(interface, "masquerade")
         || interface.contains_key("mss")
         || own_policy.is_some_and(|policy| {
-            rows(policy, "port_rule")
-                .iter()
-                .any(|rule| rule.get("direction").and_then(toml::Value::as_str) == Some("out"))
+            is(policy, "egress_default_drop")
+                || rows(policy, "port_rule")
+                    .iter()
+                    .any(|rule| rule.get("direction").and_then(toml::Value::as_str) == Some("out"))
         })
         || rows(&config, "npt66")
             .iter()
@@ -96,16 +98,22 @@ pub(crate) fn filtered(link: &str) -> Result<(), String> {
     let needs = needs(&config, link)
         .map_err(|error| format!("{error:#}"))?
         .ok_or("the firewall's configuration does not name it")?;
+    // The hooks first: the agent answers only once it is through with a change.
     let hooks = pinned_hooks(link);
+    judge(needs, hooks, &crate::velstra::query("status"))
+}
+
+/// Whether `hooks` are what the link needs and the agent is ready. An agent that
+/// is not is the better reason, so it is looked at first.
+fn judge(needs: Needs, hooks: PinnedHooks, status: &Result<String>) -> Result<(), String> {
+    firewall_ready(status)?;
     if !hooks.ingress {
-        // An agent that does not run is the better reason.
-        firewall_ready(&crate::velstra::query("status"))?;
         return Err("the firewall has not hooked it".into());
     }
     if needs == Needs::IngressAndEgress && !hooks.egress {
         return Err("the firewall has not hooked its way out".into());
     }
-    firewall_ready(&crate::velstra::query("status"))
+    Ok(())
 }
 
 /// Whether the agent answered `status` with its configuration in force.
@@ -183,7 +191,11 @@ pub fn await_firewall(link: &str, session: bool) {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    if !session {
+    let tries = if session { Note::read(link).tries } else { 0 };
+    if tries > 0 {
+        // The count stays until a session finds its hooks, the reason does not.
+        Note::write(link, tries, "");
+    } else {
         Note::clear(link);
     }
     if told {
@@ -235,12 +247,24 @@ impl Note {
     /// A note that cannot be written costs the longer pause and a line in
     /// `show interfaces`, not the wait.
     fn write(link: &str, tries: u32, why: &str) {
-        let why = why.replace('\n', "; ");
-        let written = std::fs::create_dir_all(NOTES)
-            .and_then(|()| std::fs::write(Self::path(link), format!("{tries}\n{why}\n")));
-        if let Err(error) = written {
+        let note = Self {
+            tries,
+            why: why.replace('\n', "; "),
+        };
+        if let Err(error) = note.write_to(Path::new(NOTES), link) {
             eprintln!("{link}: {NOTES}: {error}");
         }
+    }
+
+    /// The modes are set, not left to the umask: pppd gives its scripts one that
+    /// would keep an operator from reading the reason.
+    fn write_to(&self, dir: &Path, link: &str) -> std::io::Result<()> {
+        let mode = std::fs::Permissions::from_mode;
+        let path = dir.join(link);
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, mode(0o755))?;
+        std::fs::write(&path, format!("{}\n{}\n", self.tries, self.why))?;
+        std::fs::set_permissions(&path, mode(0o644))
     }
 
     fn clear(link: &str) {
@@ -323,6 +347,8 @@ interface = "npt0"
         ] {
             assert_eq!(of(&stateful, "plain0"), Some(Needs::IngressAndEgress));
         }
+        let drops = AGENT.replacen("id = 1\n", "id = 1\negress_default_drop = true\n", 1);
+        assert_eq!(of(&drops, "plain0"), Some(Needs::IngressAndEgress));
         assert_eq!(of(AGENT, "other0"), None);
         assert!(needs("interface = [", "plain0").is_err());
     }
@@ -379,6 +405,51 @@ zone = "lan"
             assert_eq!(answer.is_ok(), ready, "{reply:?}");
         }
         assert!(firewall_ready(&Err(anyhow::anyhow!("no socket"))).is_err());
+    }
+
+    #[test]
+    fn a_link_is_filtered_with_every_hook_it_needs_and_a_ready_agent() {
+        let ready = Ok("Ready\n".to_owned());
+        let with = |ingress, egress| PinnedHooks {
+            ingress,
+            egress,
+            ..PinnedHooks::default()
+        };
+        let both = Needs::IngressAndEgress;
+        assert!(judge(both, with(true, true), &ready).is_ok());
+        assert!(judge(Needs::Ingress, with(true, false), &ready).is_ok());
+        for (needs, hooks) in [
+            (Needs::Ingress, with(false, false)),
+            (both, with(false, true)),
+            (both, with(true, false)),
+        ] {
+            let why = judge(needs, hooks, &ready).unwrap_err();
+            assert!(why.contains("has not hooked"), "{why}");
+        }
+        for status in [
+            Ok("Updating\n".to_owned()),
+            Err(anyhow::anyhow!("no socket")),
+        ] {
+            assert!(judge(both, with(true, true), &status).is_err());
+        }
+    }
+
+    #[test]
+    fn everyone_may_read_a_note_whatever_the_umask() {
+        let root = std::env::temp_dir().join(format!("hook-wait-{}", std::process::id()));
+        let dir = root.join("waiting");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let note = Note {
+            tries: 2,
+            why: "not hooked".into(),
+        };
+        note.write_to(&dir, "ppp0").unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&dir.join("ppp0"))), (0o755, 0o644));
+        let text = std::fs::read_to_string(dir.join("ppp0")).unwrap();
+        assert_eq!(Note::parse(&text), note);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
