@@ -40,6 +40,14 @@
   is now restarted once in that case and takes the rest of the configuration;
   the route returns with the uplink. The journal says so. The same holds for a
   change in the console that is not confirmed.
+- **OSPF finds its neighbours again after a link is replaced.** Some changes
+  delete a link and make it anew under the same name: the id or the parent of
+  a VLAN, the options of a bond or a bridge, the endpoints of a tunnel. The
+  routing daemon stayed on the deleted link, and OSPF on it did not come back
+  until the next restart. If a routing protocol names such a link, the commit
+  now waits up to ten seconds for its addresses, restarts the routing daemon
+  once and says so, also when the commit fails and the box goes back. All
+  neighbours and sessions are gone for a moment.
 - **A bond notices a dead member without `mii-interval`.** An active-backup
   bond has no link monitoring in the kernel unless somebody asks for it, and
   the appliance did not: with the cable of the active member out, the bond

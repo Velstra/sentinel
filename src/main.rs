@@ -80,6 +80,7 @@ mod reconcile;
 mod redact;
 mod relay;
 mod repl;
+mod replaced_links;
 mod safe_apply;
 mod secret_prompt;
 mod session;
