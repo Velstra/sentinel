@@ -89,6 +89,11 @@
   does not run. Setting or removing the zone restarts the radio once.
 - **A disabled Wi-Fi or cellular interface is off.** Its access point, station
   or modem connection went on running.
+- **The zone of a VLAN judges its traffic on cards that take the tags off.** On
+  such a card the zone of the parent did. Sentinel now switches `rxvlan` off on a
+  card that has a zone and carries VLANs, and on the members of such a bond. If
+  a card cannot switch it off, the commit and the boot say so and name the
+  VLANs. `offload rxvlan true` keeps it on, with a warning.
 
 ### Changed
 

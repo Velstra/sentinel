@@ -2204,6 +2204,8 @@
         pppoe-reconnect = import ./nix/pppoe-reconnect-test.nix { inherit pkgs self; };
         # The same for a Wi-Fi link, as an access point and as a station.
         radio-hold = import ./nix/radio-hold-test.nix { inherit pkgs self; };
+        # A trunk on a card that takes VLAN tags off in hardware.
+        vlan-strip = import ./nix/vlan-strip-test.nix { inherit pkgs self; };
         # A bond that does not configure carrier checks still loses a dead member.
         bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
         # One uplink without carrier must not take routing down on the other.

@@ -1,0 +1,189 @@
+# A network card that takes VLAN tags off (`rxvlan`), as a trunk: the parent has
+# a zone that accepts everything, the VLAN on it one that accepts one port.
+#
+# With the tag gone, the data plane takes the VLAN's packets for the parent's and
+# routes them to the LAN. So Sentinel has to switch `rxvlan` off, at the commit
+# that adds the first VLAN and at the next boot. The emulated card (igb) takes the
+# tags off as the real one does, and runs XDP in its driver.
+#
+# The host behind the trunk sends UDP to a host on the LAN all the time, without a
+# tag and with one: 9998 is accepted from both zones, 9999 from the parent's only.
+{ pkgs, self }:
+let
+  lib = pkgs.lib;
+  python = "${pkgs.python3}/bin/python3";
+  # A cable of its own between the two cards; the test network has virtio only.
+  card = mac: [
+    "-netdev socket,id=trunk,mcast=230.0.0.1:12020,localaddr=127.0.0.1"
+    "-device igb,netdev=trunk,mac=${mac}"
+  ];
+
+  sender = pkgs.writeText "sender.py" ''
+    import socket, time
+
+    flows = []
+    for source in ("10.2.0.2", "10.20.0.2"):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind((source, 0))
+        flows += [(s, port) for port in (9998, 9999)]
+    while True:
+        for s, port in flows:
+            try:
+                s.sendto(b"ping", ("10.1.0.2", port))
+            except OSError:
+                pass
+        time.sleep(0.01)
+  '';
+  receiver = pkgs.writeText "receiver.py" ''
+    import select, socket
+
+    sockets = {}
+    for port in (9998, 9999):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("0.0.0.0", port))
+        sockets[s] = port
+    # Appending, because the test empties the file in between.
+    with open("/run/received", "a", buffering=1) as log:
+        while True:
+            for s in select.select(list(sockets), [], [])[0]:
+                log.write(f"{sockets[s]} {s.recvfrom(100)[1][0]}\n")
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "sentinel-vlan-strip";
+  globalTimeout = 1200;
+  nodes = {
+    fw = {
+      imports = [ self.nixosModules.sentinel ];
+      virtualisation.vlans = [ 1 ];
+      virtualisation.memorySize = 2048;
+      virtualisation.qemu.options = card "52:54:00:20:00:01";
+      networking.firewall.enable = lib.mkForce false;
+      environment.systemPackages = [ pkgs.ethtool ];
+      services.velstra.interface = lib.mkForce "eth1";
+      services.velstra.appliance = lib.mkForce ((pkgs.formats.toml { }).generate "vlan-strip.toml" {
+        system.hostname = "vlan-strip";
+        interface = [
+          { name = "eth1"; zone = "lan"; address = "10.1.0.1/24"; }
+          { name = "eth2"; zone = "trunk"; address = "10.2.0.1/24"; }
+        ];
+        zone = { lan = { }; trunk = { }; guests = { }; };
+        firewall = { default_action = "drop"; stateful = true; };
+        rule = [
+          { name = "trunk"; from = "trunk"; proto = "udp"; port = "9998-9999"; action = "accept"; }
+        ];
+      });
+    };
+    lan = {
+      virtualisation.vlans = [ 1 ];
+      virtualisation.memorySize = 512;
+      networking.firewall.enable = false;
+      networking.useDHCP = false;
+      networking.interfaces.eth1.ipv4.addresses = [ { address = "10.1.0.2"; prefixLength = 24; } ];
+      networking.defaultGateway = "10.1.0.1";
+      systemd.services.receiver = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${python} ${receiver}";
+      };
+    };
+    outside = {
+      virtualisation.vlans = [ ];
+      virtualisation.memorySize = 512;
+      virtualisation.qemu.options = card "52:54:00:20:00:02";
+      networking.firewall.enable = false;
+      networking.useDHCP = false;
+      systemd.services.sender = {
+        wantedBy = [ "multi-user.target" ];
+        path = [ pkgs.iproute2 pkgs.gnugrep pkgs.coreutils ];
+        # The card has no fixed name here; each network has its own way out.
+        script = ''
+          until link=$(grep -l 52:54:00:20:00:02 /sys/class/net/*/address); do sleep 0.2; done
+          link=$(basename "$(dirname "$link")")
+          ip link set "$link" up
+          ip address add 10.2.0.2/24 dev "$link"
+          ip link add link "$link" name tagged type vlan id 20
+          ip address add 10.20.0.2/24 dev tagged
+          ip link set tagged up
+          ip rule add from 10.2.0.2 table 2
+          ip rule add from 10.20.0.2 table 20
+          ip route add 10.1.0.0/24 via 10.2.0.1 table 2
+          ip route add 10.1.0.0/24 via 10.20.0.1 table 20
+          exec ${python} ${sender}
+        '';
+      };
+    };
+  };
+  testScript = ''
+    TRUNK, GUESTS = "10.2.0.2", "10.20.0.2"
+    problems = []
+
+    def arrives(port, source, timeout=90):
+        lan.wait_until_succeeds(f"grep -qx '{port} {source}' /run/received", timeout=timeout)
+
+    def count(port, source):
+        return int(lan.succeed(f"grep -cx '{port} {source}' /run/received || true"))
+
+    def strips():
+        return "rx-vlan-offload: on" in fw.succeed("ethtool -k eth2")
+
+    def configure(*lines):
+        commands = " ".join(f"'{line}'" for line in (*lines, "commit", "save", "exit"))
+        out = fw.succeed(f"su admin -c \"printf '%s\\n' {commands} | sentinel configure\" 2>&1")
+        print(out)
+        return out
+
+    def check(what):
+        """The VLAN carries traffic, and its own zone judges it."""
+        lan.succeed(": > /run/received")
+        arrives(9998, GUESTS)
+        arrives(9999, TRUNK)
+        fw.sleep(5)
+        if found := count(9999, GUESTS):
+            problems.append(f"{what}: {found} packets of the VLAN passed by the zone of the parent")
+        if strips():
+            problems.append(f"{what}: the card still takes the tags off")
+
+    start_all()
+    for node in (fw, lan, outside):
+        node.wait_for_unit("multi-user.target")
+
+    with subtest("without a VLAN the card is left alone"):
+        assert "driver: igb" in fw.succeed("ethtool -i eth2")
+        arrives(9999, TRUNK)
+        assert strips(), "the emulated card does not take tags off, this test proves nothing"
+        mode = fw.succeed("ip -details link show eth2")
+        assert "xdp" in mode and "xdpgeneric" not in mode, mode
+
+    with subtest("the commit that adds the first VLAN"):
+        before = fw.succeed("cat /sys/class/net/eth2/carrier_down_count").strip()
+        out = configure(
+            "set interface eth2.20 zone guests", "set interface eth2.20 address 10.20.0.1/24",
+            "set firewall rule guests from guests", "set firewall rule guests proto udp",
+            "set firewall rule guests port 9998", "set firewall rule guests action accept",
+        )
+        assert "rxvlan" not in out, out
+        check("commit")
+        after = fw.succeed("cat /sys/class/net/eth2/carrier_down_count").strip()
+        print(f"RESULT carrier losses of the trunk at the switch: {int(after) - int(before)}")
+
+    with subtest("after a boot"):
+        fw.shutdown()
+        lan.succeed(": > /run/received")
+        fw.start()
+        fw.wait_for_unit("multi-user.target")
+        arrives(9998, GUESTS)
+        if found := count(9999, GUESTS):
+            problems.append(f"boot: {found} packets of the VLAN passed by the zone of the parent")
+        check("boot")
+
+    with subtest("a setting that keeps it on is followed, with a warning"):
+        out = configure("set interface eth2 offload rxvlan true")
+        assert "rxvlan true" in out and "eth2.20" in out, out
+        assert strips(), "the setting was not followed"
+        configure("delete interface eth2 offload rxvlan")
+        check("setting removed")
+
+    print("\n".join(problems))
+    assert not problems, problems
+  '';
+}

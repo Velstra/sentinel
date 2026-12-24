@@ -236,6 +236,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `tunnel` | kernel GRE tunnels between two appliances |
 | `linkopts` | per-interface MTU (jumbo frames / PPPoE) and MAC cloning reach the link |
 | `linkbehaviour` | per-link forwarding, ARP and DHCP-client identity reach the kernel, and a mirror carries traffic |
+| `vlan-strip` | on an emulated card that takes VLAN tags off, the zone of a VLAN judges its traffic and not the zone of the parent: after the commit that adds the VLAN and after a boot |
 | `vti` | Brings up a route-based IPsec/VTI path. |
 | `wireless` | Verifies wireless configuration rendering; test radio behavior with actual hardware. |
 | `wwan` | Verifies modem configuration rendering; carrier and hardware behavior require a modem. |

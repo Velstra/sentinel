@@ -2151,6 +2151,10 @@ fn apply_live_as(
     // restoring the old hooks can itself raise a previously held-down uplink.
     // Keep the HA guard earlier in the stack so it is still restored last.
     let routing_recovery_slot = rb.steps.len();
+    // Before the data plane judges a new parent of VLANs, or a new VLAN on one.
+    if act.enabled {
+        crate::vlan_tags::keep(appliance);
+    }
     // Firewall install/reload may now have an earlier guard to unwind.
     let undo = match apply_service_with(
         &act.velstra_out,

@@ -100,6 +100,7 @@ mod update_observer;
 mod update_stage;
 mod velstra;
 mod verified_image;
+mod vlan_tags;
 mod webui;
 mod wgkey;
 mod wireless;
@@ -1795,6 +1796,8 @@ fn apply_boot(
 
     net::preflight_login_accounts(&appliance)?;
     system::write_compiled(out, rendered.as_bytes())?;
+    // The data plane starts after this unit.
+    vlan_tags::keep(&appliance);
 
     // Routing: seed the Wren config too (the daemon starts after, so no reload).
     system::write_compiled(wren_out, wren_rendered.as_bytes())?;

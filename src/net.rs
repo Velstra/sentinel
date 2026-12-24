@@ -4844,6 +4844,7 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     // names one this card lacks must not take the firewall's policy down with
     // it.
     apply_offload(appliance)?;
+    crate::vlan_tags::report(appliance);
     // Kernel parameters (`[system.sysctl]`) — after the links exist, because a
     // per-interface parameter needs its interface.
     apply_sysctl(appliance)?;
