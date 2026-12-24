@@ -80,6 +80,8 @@
   **Upgrading:** such a line stays down while the firewall service
   (`velstra.service`) does not run. Setting or removing the zone of a PPPoE
   interface dials the line again once.
+- **A disabled Wi-Fi or cellular interface is off.** Its access point, station
+  or modem connection went on running.
 
 ### Changed
 

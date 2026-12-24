@@ -182,11 +182,13 @@ pub(crate) fn radio_inputs_safe(iface: &str, w: &Wireless) -> Result<()> {
     crate::textcheck::reject_unsafe_in(&format!("interface {iface} wireless"), w)
 }
 
-/// The radios this box configures.
+/// The radios this box runs. A disabled one is left out, which stops its daemon:
+/// hostapd and wpa_supplicant would raise the link, and nothing filters it.
 fn radios(appliance: &Appliance) -> Vec<(&Interface, &Wireless)> {
     appliance
         .interfaces
         .iter()
+        .filter(|i| !i.disabled)
         .filter_map(|i| i.wireless.as_ref().map(|w| (i, w)))
         .collect()
 }

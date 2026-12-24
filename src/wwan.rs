@@ -132,11 +132,12 @@ done
     s
 }
 
-/// The modems this box dials.
+/// The modems this box dials. A disabled one is left out, which stops its unit.
 fn modems(appliance: &Appliance) -> Vec<(&Interface, &Wwan)> {
     appliance
         .interfaces
         .iter()
+        .filter(|i| !i.disabled)
         .filter_map(|i| i.wwan.as_ref().map(|w| (i, w)))
         .collect()
 }
