@@ -869,6 +869,43 @@ await test("Apply stays locked while an apply runs, and works again after it", a
     "Apply did not come back after two applies that overlapped");
 });
 
+await test("pressing Apply again while an apply still runs leaves a button that works", async () => {
+  // As an operator does it, with the real button: on the dashboard, whose
+  // readings used to unlock it, and with a slow answer for the configuration.
+  const seen = await page.evaluate(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms)), real = window.fetch;
+    const button = document.getElementById("applystaged"), resting = button.textContent;
+    const until = async (what) => { for (let i = 0; i < 200 && !what(); i++) await wait(50); return !!what(); };
+    const close = () => { const d = document.getElementById("result"); if (d.open) d.close(); };
+    const change = (text) => stage("Interface eth1", ["set interface eth1 description " + text]);
+    let runs = 0;
+    window.fetch = async (url, opts) => {
+      if (String(url).endsWith("/configure")) runs++;
+      if (String(url).endsWith("/show/configuration")) await wait(500);
+      return real(url, opts);
+    };
+    try {
+      staged = []; dirty.clear(); view = "dashboard"; panel = null; await refresh();
+      close(); change("press-one"); button.click();
+      const answered = await until(() => document.getElementById("result").open);
+      close(); change("press-two"); renderWho();
+      button.click(); button.click();
+      const rested = await until(() => !applying && !button.disabled);
+      const between = { text: button.textContent === resting, disabled: button.disabled, runs };
+      if (!stagedCommands().length) change("press-two");
+      button.click();
+      const again = await until(() => document.getElementById("result").open);
+      await until(() => !applying); close();
+      return { answered, rested, between, again, text: button.textContent === resting, left: stagedCommands() };
+    } finally {
+      window.fetch = real; staged = []; dirty.clear(); renderStaged();
+    }
+  })()`);
+  equal(seen, { answered: true, rested: true, between: { text: true, disabled: false, runs: 1 },
+    again: true, text: true, left: [] }, "Apply after a second press");
+  check(/description = "press-two"/.test(readFileSync(CONFIG, "utf8")), "the later change was not applied");
+});
+
 // --- reading ----------------------------------------------------------------
 
 await test("each live-state pane says which command produced it", async () => {
