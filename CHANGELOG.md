@@ -109,7 +109,10 @@
   a BGP neighbour: a type without a key, a key or key id without a type, an
   empty key, and a `simple` key over 16 bytes. A saved configuration that holds
   one still boots. BFD then runs without that key, as before, and `show system`
-  and the journal name the setting.
+  and the journal name the setting. Until the key is fixed, every change is
+  refused. In an HA pair an upgraded member does not take a synchronized
+  configuration that holds such a key: fix it on the member that sends it,
+  best before the upgrade.
 - **`commit` says which firewall rule BFD needs.** The neighbour sends its BFD
   packets from a port of its own to UDP 3784, so in a zone that drops by default
   BFD needs a rule, as every other service does. Without one the session stays
