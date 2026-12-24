@@ -808,6 +808,15 @@ fn static_metric(appliance: &Appliance, route: &StaticRoute) -> Option<u32> {
     }
 }
 
+/// Where a static route leads, as a message names it.
+fn static_target(route: &StaticRoute) -> String {
+    match (&route.via, &route.dev) {
+        (Some(via), _) => format!("via {via}"),
+        (None, Some(dev)) => format!("dev {dev}"),
+        (None, None) => "blackhole".to_owned(),
+    }
+}
+
 /// Says at commit which static routes have no effect. Wren holds one static route per
 /// prefix and routing table, and each replaces the one before it, whatever their
 /// metrics and distances. A saved configuration has to keep loading, so this is not
@@ -829,11 +838,7 @@ pub(crate) fn replaced_static_warnings(appliance: &Appliance) -> Vec<String> {
             continue;
         }
         let in_vrf = vrf.as_ref().map(|v| format!(" in vrf {v}"));
-        let target = match (&last.via, &last.dev) {
-            (Some(via), _) => format!("via {via}"),
-            (None, Some(dev)) => format!("dev {dev}"),
-            (None, None) => "blackhole".to_owned(),
-        };
+        let target = static_target(last);
         warnings.push(format!(
             "protocols static {network}{}: of the {} routes to this prefix only the last one \
              ({target}) is used. Metric and distance do not make the others a fallback, so \
@@ -848,22 +853,29 @@ pub(crate) fn replaced_static_warnings(appliance: &Appliance) -> Vec<String> {
 
 /// Says at commit what multi-WAN does to a static default route.
 pub(crate) fn multiwan_default_warning(appliance: &Appliance) -> Option<String> {
+    let defaults = appliance.protocols.statics.iter();
+    let defaults: Vec<_> = defaults.filter(|r| is_main_v4_default(r)).collect();
     // Of several, the last one is used.
-    let mut defaults = appliance.protocols.statics.iter().rev();
     let route = defaults
-        .find(|r| is_main_v4_default(r))
+        .last()
         .filter(|r| collides_with_multiwan(appliance, r))?;
+    let others = match defaults.len() {
+        1 => "",
+        2 => ". The other static default route is not used at all",
+        _ => ". The other static default routes are not used at all",
+    };
     let effect = if route.blackhole {
         "discards"
     } else {
         "carries"
     };
     Some(format!(
-        "protocols static {}: multi-WAN sets the IPv4 default route, so this one is installed \
-         with metric {MULTIWAN_STATIC_DEFAULT_METRIC} and {effect} traffic only while no uplink \
-         has a link. A metric of your own orders it among the fallbacks, always behind \
+        "protocols static {} ({}): multi-WAN sets the IPv4 default route, so this one is \
+         installed with metric {MULTIWAN_STATIC_DEFAULT_METRIC} and {effect} traffic only while \
+         no uplink has a link{others}. A metric of your own orders it among the fallbacks, always behind \
          multi-WAN; the check targets and priorities of the uplinks decide where traffic goes",
-        route.prefix
+        route.prefix,
+        static_target(route),
     ))
 }
 
@@ -2085,7 +2097,14 @@ via = "192.168.1.254"
         };
         let (via, own) = ("via = \"192.0.2.1\"", "via = \"192.0.2.9\"\nmetric = 50");
         let (multiwan, replaced) = warnings("blackhole = true", via);
-        assert!(multiwan.unwrap().contains("carries traffic"));
+        let multiwan = multiwan.unwrap();
+        assert!(multiwan.contains("carries traffic"));
+        // It says which one, and what becomes of the other.
+        assert!(
+            multiwan.contains("0.0.0.0/0 (via 192.0.2.1): "),
+            "{multiwan}"
+        );
+        assert!(multiwan.contains("The other static default route is not used"));
         assert!(replaced.is_empty(), "{replaced:?}");
         let (multiwan, replaced) = warnings(via, "blackhole = true");
         assert!(multiwan.unwrap().contains("discards traffic"));
