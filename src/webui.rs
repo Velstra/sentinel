@@ -4732,7 +4732,11 @@ function multiPick(options, current) {{
   const box = el("div", {{ class: "pick" }});
   const chosen = new Set((current || "").split(/[,\s]+/).filter(Boolean));
   const boxes = [];
-  for (const option of options) {{
+  // An entry this list does not know is offered as well, each one by itself:
+  // a box that is missing here would be a value lost with the next change.
+  const known = new Set(options.map(optValue));
+  const all = [...[...chosen].filter((one) => !known.has(one)), ...options];
+  for (const option of all) {{
     // A tick box may be labelled with something other than what it writes: the
     // days a rule is open are `mon`…`sun` to the appliance and Mon…Sun to
     // anybody reading them.
@@ -4743,11 +4747,17 @@ function multiPick(options, current) {{
     boxes.push(tick);
     box.append(el("label", {{ class: "pickone" }}, [tick, el("span", {{ text: optLabel(option) }})]));
   }}
-  if (!options.length) {{
+  if (!all.length) {{
     box.append(el("span", {{ class: "sub", text: "nothing to choose from yet" }}));
   }}
   Object.defineProperty(box, "value", {{
-    get: () => boxes.filter((b) => b.checked).map((b) => b.value).join(","),
+    // With the same boxes ticked as at the start this is what was read, letter
+    // for letter: another order would look like a change.
+    get: () => {{
+      const now = boxes.filter((b) => b.checked).map((b) => b.value);
+      const same = now.length === chosen.size && now.every((one) => chosen.has(one));
+      return same ? current || "" : now.join(",");
+    }},
     set: (v) => {{
       const want = new Set(String(v || "").split(/[,\s]+/).filter(Boolean));
       for (const b of boxes) b.checked = want.has(b.value);
@@ -5718,11 +5728,12 @@ function fieldWidget(field, value) {{
     // a picker that quietly drops a value it cannot account for turns "I edited
     // the description" into "I deleted the time zone", and the operator finds
     // out from the diff.
-    if (value && !vocabulary.includes(value)) vocabulary = [value, ...vocabulary];
+    //
     // A repeatable setting is ticked, a single one is chosen. Which it is comes
     // from the field itself — OSPF speaks on several interfaces, a VRRP group
     // holds its address on exactly one.
     if (field[3]) return multiPick(vocabulary, value);
+    if (value && !vocabulary.includes(value)) vocabulary = [value, ...vocabulary];
     const sel = el("select", {{}});
     for (const option of ["", ...vocabulary]) {{
       const o = el("option", {{ value: option, text: option === "" ? "(none)" : option }});

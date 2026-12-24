@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- **A tick list in the console keeps every entry.** Staging a form dropped the
+  entries its lists did not offer, even if nothing else was changed: interfaces
+  that are not declared under `interface` in routing protocols, VRFs, VRRP
+  tracking, intrusion detection and interface groups, user groups with accounts
+  that do not exist, redistribution from `ripng` or `ospf3`, and both member
+  addresses of an HA witness. The uplinks of a multi-WAN policy, best first,
+  were put into another order. Such an entry is now listed, ticked and marked
+  as not declared, an unchanged list stays as it is, and the witness members
+  are typed as addresses.
 - **Console: `Apply` could stop working until the page was reloaded** when two
   applies overlapped, and on the dashboard it could be pressed again while one
   was still running.

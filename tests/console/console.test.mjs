@@ -1354,6 +1354,47 @@ await test("no list and no form shows a secret, and an untouched form keeps it",
   }
 });
 
+await test("a tick list keeps an entry it does not know, and changes only what was ticked", async () => {
+  // OSPF may speak on a link that has no `interface` of its own, and the
+  // entries need not stand in the order the page offers them.
+  const shown = "interface eth0 {\n    zone lan\n}\ninterface eth1 {\n    zone lan\n}\n"
+    + "protocols {\n    ospf {\n        interface wg9\n        interface eth1\n        interface eth0\n    }\n}\n";
+  const r = await page.evaluate(`(async () => {
+    const wait = () => new Promise((r) => setTimeout(r, 300)), real = window.fetch;
+    window.fetch = (url, opts) => String(url).endsWith("/show/configuration")
+      ? Promise.resolve(new Response(${JSON.stringify(shown)})) : real(url, opts);
+    try {
+      const open = async () => {
+        staged = []; dirty.clear(); renderStaged();
+        view = "routing"; tabs.routing = "ospf"; panel = null; await refresh(); await wait();
+        const ticks = [...document.querySelectorAll("main .pick input[type=checkbox]")]
+          .filter((t) => t.getClientRects().length && ["wg9", "eth0", "eth1"].includes(t.value));
+        const box = ticks[0].closest(".pick");
+        let host = box;
+        while (![...host.querySelectorAll("button")].some((b) => b.textContent.startsWith("Stage"))) host = host.parentElement;
+        const stageIt = [...host.querySelectorAll("button")].find((b) => b.textContent.startsWith("Stage"));
+        return { box, ticks: ticks.filter((t) => box.contains(t)), stageIt };
+      };
+      let form = await open();
+      const ticked = form.ticks.filter((t) => t.checked).map((t) => t.value).sort();
+      form.stageIt.click();
+      const untouched = stagedCommands();
+      form = await open();
+      form.ticks.find((t) => t.value === "eth1").click();
+      form.stageIt.click();
+      const changed = stagedCommands();
+      return { ticked, untouched, changed };
+    } finally {
+      window.fetch = real; staged = []; dirty.clear(); renderStaged(); await refresh();
+    }
+  })()`);
+  equal({ ticked: r.ticked, staged: r.untouched }, { ticked: ["eth0", "eth1", "wg9"], staged: [] },
+    "an untouched list is not what the appliance has");
+  check(r.changed.includes("delete protocols ospf interface")
+    && r.changed.some((c) => c.startsWith("set protocols ospf interface ") && c.includes("wg9") && c.includes("eth0") && !c.includes("eth1")),
+    `one tick changed more than itself: ${JSON.stringify(r.changed)}`);
+});
+
 await test("the console sees the account's group and the groups themselves", async () => {
   // The renderer used to drop both, so an administrator with full access was
   // shown as having none and the permission groups did not exist on screen at
