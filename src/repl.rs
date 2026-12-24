@@ -7715,7 +7715,7 @@ mod tests {
     fn service_recovery_leaves_a_restored_wren_alone() {
         let dir = ServiceTestDir::new();
         let path = dir.config();
-        let recover = |is_restored, is_same_network, is_ready: bool| {
+        let recover = |is_restored: bool, is_same_network: bool, is_ready: bool| {
             std::fs::write(&path, b"old").unwrap();
             let restores = std::rc::Rc::new(std::cell::Cell::new(0));
             let counted = restores.clone();
@@ -7798,8 +7798,7 @@ address = "192.0.2.1/24"
             assert!(is_same_network(&candidate, &base), "{same}");
             assert!(is_same_network(&base, &candidate), "{same}");
         }
-        let vlan =
-            "[[interface]]\nname = \"lan0.20\"\nparent = \"lan0\"\nvlan = 20\n";
+        let vlan = "[[interface]]\nname = \"lan0.20\"\nparent = \"lan0\"\nvlan = 20\n";
         let vrf = "[[protocols.vrf]]\nname = \"blue\"\ntable = 100\n";
         for other in [
             format!("{BASE}{vlan}"),
