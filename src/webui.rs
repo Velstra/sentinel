@@ -3932,7 +3932,9 @@ function stagedCommands() {{
 
 // While an apply is out, the badge says so and nothing redraws it away —
 // the apply path itself redraws the staged list halfway through.
-let applying = false;
+// How many applies are running. An apply still reads the configuration again
+// after it has shown its result, so two can overlap.
+let applying = 0;
 
 function renderStaged() {{
   const n = staged.length;
@@ -4047,27 +4049,30 @@ async function applyStaged(tail) {{
 }}
 
 /// Mark buttons as working until the returned function is called: disabled,
-/// a spinner, and the verb in the present tense. Restored exactly, including
-/// a disabled state the write gate had set.
+/// a spinner, and the verb in the present tense. The first apply notes the
+/// text, the last one to end puts it back: one that started in between would
+/// note "Applying…" and leave the button locked. `renderWho` decides what the
+/// account may press.
+const restingText = new Map();
 function busy(ids, label) {{
-  const was = [];
   for (const id of ids) {{
     const b = $(id);
     if (!b) continue;
-    was.push([b, b.textContent, b.disabled]);
+    if (!applying) restingText.set(b, b.textContent);
     b.disabled = true;
     b.classList.add("busy");
     if (label && id !== "validate") b.textContent = label;
   }}
-  applying = true;
+  applying++;
   renderStaged();
   return () => {{
-    for (const [b, text, disabled] of was) {{
+    applying--;
+    if (applying) return;
+    for (const [b, text] of restingText) {{
       b.classList.remove("busy");
       b.textContent = text;
-      b.disabled = disabled;
     }}
-    applying = false;
+    renderWho();
     renderStaged();
   }};
 }}
@@ -10958,7 +10963,7 @@ function renderWho() {{
   for (const id of ["applystaged", "validate", "discard"]) {{
     const b = $(id);
     if (!b) continue;
-    b.disabled = readOnly;
+    b.disabled = readOnly || (applying > 0 && id !== "discard");
     b.title = readOnly ? "This account may read the configuration, not change it" : "";
   }}
   gateWrites();
