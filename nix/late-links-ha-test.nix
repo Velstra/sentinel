@@ -154,6 +154,11 @@ pkgs.testers.runNixOSTest {
     def owns(node):
         return "10.2.0.100/" in node.succeed("ip -4 -o address show dev eth2")
 
+    def not_starved():
+        """The first member gives its lease back when it restarts. It loses one only if it cannot renew it in time."""
+        lost = "journalctl -b -u wren.service -o cat --no-pager | grep -a 'event.*Inactive.*authority_expired[^ ]*Some(true)'"
+        assert master.execute(lost)[0] != 0, "the first member lost its lease: a withdrawal of its addresses says authority_expired. Check first whether the VMs had enough CPU, a lease lasts one second"
+
     def watch_address(what, seconds, act):
         client.succeed(f"systemd-run --unit ask --collect -p StandardOutput=truncate:/tmp/ask.json ${pkgs.python3}/bin/python3 ${ask} eth1 10.2.0.10 10.2.0.100 {seconds}")
         witness.succeed(f"systemd-run --unit adverts --collect -p StandardOutput=truncate:/tmp/adverts timeout {seconds} ${pkgs.tcpdump}/bin/tcpdump -tt -l -n -i eth1 'ip proto 112'")
@@ -169,6 +174,7 @@ pkgs.testers.runNixOSTest {
         seen["senders"] = [s for i, s in enumerate(senders) if i == 0 or senders[i - 1] != s]
         seen["silent"] = round(max((b - a for a, b in zip(times, times[1:])), default=-1), 2)
         print("SEEN", what, seen, "starts", starts(master), starts(backup))
+        not_starved()
         return seen
 
     def boot():
@@ -183,6 +189,7 @@ pkgs.testers.runNixOSTest {
         ''}
         # Until the pair is quiet.
         master.sleep(60)
+        not_starved()
         assert owns(master) and not owns(backup)
         assert starts(master) == 1 and starts(backup) == 1
 
