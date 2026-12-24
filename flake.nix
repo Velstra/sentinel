@@ -1307,6 +1307,29 @@
           systemd.services.velstra.serviceConfig.ExecStartPre =
             "-+${sentinel}/bin/sentinel hold-links-down --config /var/lib/sentinel/appliance.toml";
 
+          # OSPF and others leave out for good an interface that they cannot use when
+          # the routing daemon starts. `-`: a start must never fail on writing that down.
+          systemd.services.wren.serviceConfig.ExecStartPre = "-${sentinel}/bin/sentinel routing-start";
+          systemd.services.sentinel-routing-watch = {
+            description = "Restart routing once when a late interface is usable";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "sentinel-boot.service" ];
+            startLimitIntervalSec = 0;
+            # Reads the links, takes the configuration lock and asks systemd for the restart.
+            serviceConfig = sandboxStrict [ "CAP_CHOWN" ] // {
+              ExecStart = "${sentinel}/bin/sentinel routing-watch";
+              # `ip` asks bpf(2) for the name of an XDP program and goes on without it.
+              SystemCallErrorNumber = "EPERM";
+              # A commit of an operator leaves the configuration of wren and the lock to
+              # them and the group. Root without CAP_DAC_OVERRIDE reads them as the group.
+              SupplementaryGroups = [ "wheel" ];
+              ReadWritePaths = [ "/run/sentinel" ];
+              Restart = "always";
+              RestartSec = "5s";
+              UMask = "0022";
+            };
+          };
+
           systemd.services.sentinel-link-watch = {
             description = "Alert when zoned links stay held down for the data plane";
             wantedBy = [ "multi-user.target" ];
@@ -2220,6 +2243,9 @@
         bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
         # One uplink without carrier must not take routing down on the other.
         ospf-device-replaced = import ./nix/ospf-device-replaced-test.nix { inherit pkgs self; };
+        late-links = import ./nix/late-links-test.nix { inherit pkgs self; };
+        late-links-ha = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = true; };
+        late-links-vrrp = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = false; };
         uplink-carrier-loss = import ./nix/uplink-carrier-loss-test.nix { inherit pkgs self; };
         ssh-persistence = import ./nix/ssh-persistence-test.nix { inherit pkgs self; };
         ssh-policy = import ./nix/ssh-policy-test.nix { inherit pkgs self; };

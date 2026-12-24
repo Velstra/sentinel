@@ -74,6 +74,20 @@ set protocols ospf redistribute static
 set protocols ospf3 interface eth1 area 0.0.0.0     # IPv6
 ```
 
+### A link that comes up late {#late-links}
+
+OSPF, RIP, Babel and IS-IS look for their interfaces when the routing daemon
+starts. If a link gets its carrier or address only later, does not exist yet, or
+is a PPPoE line that dials in anew, the appliance restarts the routing daemon
+once the link has been usable for a few seconds. All routing sessions of the box
+are gone for a moment then. The same link causes at most one restart in ten
+minutes, so OSPF may stay off that long on a line that reconnects all the time.
+`show system` names the link and the time of the last restart, and
+`journalctl -u sentinel-routing-watch` all of them.
+
+On the active member of an HA pair the restart hands the virtual addresses to the
+other member, and back if the member preempts.
+
 ## RIP / RIPng / Babel / IS-IS
 
 Limit it to the intended interfaces. Babel on a transit link:

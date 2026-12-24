@@ -58,6 +58,17 @@
   now waits up to ten seconds for its addresses, restarts the routing daemon
   once and says so, also when the commit fails and the box goes back. All
   neighbours and sessions are gone for a moment.
+- **OSPF, RIP, Babel and IS-IS come up on a link that is late.** They look for
+  their interfaces when the routing daemon starts. A link without a carrier or
+  address at that moment was left out until the next restart, and one that did
+  not exist yet, such as a PPPoE line, ended the protocol on every interface.
+  After a power cut a switch that boots slower than the box was enough. The
+  same happened to a PPPoE line that dialled in anew. The routing daemon is now
+  restarted when such a link has been usable for a few seconds; several at a
+  time share one restart. All neighbours and sessions are gone for a moment
+  then, so the same link causes at most one restart in ten minutes. It never
+  happens during a commit or while `commit-confirm` waits. The journal of
+  `sentinel-routing-watch` and `show system` name the link.
 - **A bond notices a dead member without `mii-interval`.** An active-backup
   bond has no link monitoring in the kernel unless somebody asks for it, and
   the appliance did not: with the cable of the active member out, the bond

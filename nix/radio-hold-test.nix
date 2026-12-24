@@ -163,6 +163,8 @@ pkgs.testers.runNixOSTest {
       ];
       zone = { lan = { }; wifi = { }; };
       firewall = { default_action = "drop"; stateful = true; };
+      # Routing has to notice when the station is ready, and not before.
+      protocols = { router-id = "10.1.0.1"; ospf = { area = "0.0.0.0"; interface = [ { name = "wlan2"; area = "0.0.0.0"; } ]; }; };
       rule = [
         { name = "counted"; from = "wifi"; proto = "udp"; port = "9998"; action = "accept"; }
       ];
@@ -205,6 +207,10 @@ pkgs.testers.runNixOSTest {
     def is_up(link):
         return int(fact(f"cat /sys/class/net/{link}/flags"), 16) & 1 == 1
 
+    def routing_starts():
+        log = "journalctl -b -u wren.service -o cat --no-pager | grep -c '^Started Wren routing daemon' || true"
+        return int(fact(log))
+
     def state(link):
         unit = LINKS[link][0]
         return (
@@ -241,6 +247,8 @@ pkgs.testers.runNixOSTest {
         for link in LINKS:
             phy = fact(f"cat /sys/class/net/{link}/phy80211/name")
             fw.succeed(f"iw dev {link} del && iw phy {phy} interface add {link} type managed")
+        fw.succeed("systemctl restart wren.service")
+        starts = routing_starts()
         # The packets of the cards as they were before.
         fw.sleep(3)
         forget()
@@ -256,10 +264,15 @@ pkgs.testers.runNixOSTest {
             if f"{link}: held: waiting for datapath" not in fact("sentinel show interfaces"):
                 problems.append(f"card back: show interfaces does not name {link}")
         check("card back")
+        if routing_starts() != starts:
+            problems.append("card back: routing was restarted for a link that waits")
         fw.succeed("systemctl start velstra.service")
         for link in LINKS:
             carries(link)
-        fw.sleep(5)
+        fw.sleep(20)
+        if routing_starts() != starts + 1:
+            problems.append(f"card back: {routing_starts() - starts} restarts of routing, not one")
+        fw.succeed("journalctl -b -u sentinel-routing-watch -o cat | grep 'usable after its start: wlan2' >/dev/null")
         check("card back, data plane too")
         if "waiting for datapath" in fact("sentinel show interfaces"):
             problems.append("card back: a link still counts as waiting")

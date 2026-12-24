@@ -59,6 +59,7 @@ mod installer_tui;
 mod ipsec;
 mod ipsec_guards;
 mod journal;
+mod late_links;
 mod link_names;
 mod lockout;
 mod lookup;
@@ -768,6 +769,14 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// Write down which interfaces the routing daemon cannot use yet. Run by
+    /// `wren.service` before each start, not by hand.
+    #[command(hide = true)]
+    RoutingStart,
+    /// Restart the routing daemon once when they have become usable. Run by
+    /// `sentinel-routing-watch.service`, not by hand.
+    #[command(hide = true)]
+    RoutingWatch,
     /// Alert when zoned links stay held down because the data plane has not
     /// hooked them. Run by `sentinel-link-watch.service`, not by hand.
     #[command(hide = true)]
@@ -1171,6 +1180,8 @@ async fn main() -> Result<()> {
             system::ignore_sigpipe();
             ids::watch()
         }
+        Command::RoutingStart => late_links::remember(),
+        Command::RoutingWatch => late_links::watch(),
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
         Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
@@ -2999,6 +3010,9 @@ fn show_op(args: &[String]) -> Result<()> {
             run_show(&system::bin("systemctl"), &["is-active", "velstra.service"])?;
             print!("routing:    ");
             run_show(&system::bin("systemctl"), &["is-active", "wren.service"])?;
+            if let Some(line) = late_links::show_line() {
+                println!("{line}");
+            }
             // Which XDP mode the hook is in. `xdpgeneric` is the software path
             // — correct, and an order of magnitude slower than a driver hook —
             // and nothing said so, which is a poor way to learn why a firewall
