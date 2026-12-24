@@ -22,6 +22,7 @@
 ["Addresses","groups","firewall group address-group <name> address"],
 ["Administratively down","routing:bgp","protocols bgp neighbor <name> shutdown"],
 ["Advert interval (ms)","ha","protocols vrrp <name> advert-interval"],
+["Advertise every subnet","routing:ospf","protocols ospf secondary-subnets"],
 ["Allow from","services:management","services snmp allow"],
 ["Allow from","services:resolution","services ntp allow-from"],
 ["Allow queries from","services:resolution","services dns allow-from"],
