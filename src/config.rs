@@ -9498,6 +9498,19 @@ impl Appliance {
                 && rule.source_mac_group.is_none()
                 && matches!(rule.action, Action::Drop | Action::Reject)
             {
+                // The default of a zone judges what arrives through it only, so it is
+                // no way out for a rule about what leaves.
+                if matches!(rule.direction.as_deref(), Some("out" | "both")) {
+                    bail!(
+                        "rule {:?}: a drop or reject rule for what leaves through {} needs a \
+                         `proto`, and a port for tcp and udp. To close {} as a whole, set \
+                         `default-action drop` on the zones that send to {}",
+                        rule.name,
+                        rule.from,
+                        rule.from,
+                        rule.from
+                    );
+                }
                 bail!(
                     "rule {:?}: broad drop/reject rules are not supported yet — set \
                      `firewall zone {} default-action drop` instead, or give the rule proto/port",
@@ -15020,6 +15033,32 @@ port = "8000-8100"
         // Re-parse the saved form unchanged.
         let b = Appliance::from_toml(&out).unwrap();
         assert_eq!(b.rules[1].port, vec![PortSpec::Range(8000, 8100)]);
+    }
+
+    #[test]
+    fn a_refused_broad_drop_names_only_what_works_in_its_direction() {
+        let refusal = |direction: &str| {
+            let toml = format!(
+                "[system]\nhostname = \"fw\"\n\
+                 [[interface]]\nname = \"dmz0\"\nzone = \"dmz\"\n\
+                 [[rule]]\nname = \"closed\"\nfrom = \"dmz\"\naction = \"drop\"\n{direction}"
+            );
+            format!("{:#}", Appliance::from_toml(&toml).unwrap_err())
+        };
+        for inbound in ["", "direction = \"in\"\n"] {
+            let said = refusal(inbound);
+            assert!(
+                said.contains("set `firewall zone dmz default-action drop` instead"),
+                "{said}"
+            );
+        }
+        // The default of the rule's zone does not cover what leaves through it.
+        for outbound in ["direction = \"out\"\n", "direction = \"both\"\n"] {
+            let said = refusal(outbound);
+            assert!(!said.contains("zone dmz default-action"), "{said}");
+            assert!(said.contains("`proto`"), "{said}");
+            assert!(said.contains("the zones that send to dmz"), "{said}");
+        }
     }
 
     #[test]
