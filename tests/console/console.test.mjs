@@ -528,6 +528,93 @@ await test("what a create panel stages is a command the appliance parses", async
   console.log(`       ${cases.length} creation panels accepted by API and installed CLI; saved configuration unchanged`);
 });
 
+await test("a setting with a name of several words is read back, and can be cleared", async () => {
+  // The appliance writes `rpki rtr` on one line and `pim rp-address` as a
+  // block. The masks looked for neither, so what was configured read as unset.
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, copyFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(tmpdir() + "/readback-");
+  const run = (lines) => {
+    copyFileSync(CONFIG, dir + "/config.toml");
+    const r = spawnSync(process.env.CONSOLE_BINARY,
+      ["configure", "--config", dir + "/config.toml", "--no-apply"],
+      { input: lines.join("\n") + "\nshow\n", encoding: "utf8", timeout: 15000,
+        env: { ...process.env, NO_COLOR: "1" } });
+    return (r.stdout || "") + (r.stderr || "");
+  };
+  const panel = (view, tab, box, node, values) => ({ view, tab, box, node, values });
+  const cases = [
+    panel("routing", "bgp", "bgpglobal", "protocols bgp", { "confederation id": "65010",
+      "confederation member": "65011", "rpki rtr": "192.0.2.9:3323", "rpki rtr-refresh": "600",
+      "rpki reject-invalid": "true" }),
+    panel("routing", "multicast", "mcastform", "protocols multicast", { "pim enabled": "true",
+      "pim rp-address": "10.0.0.1", "pim interface": "eth0", "pim hello-interval": "20",
+      "pim spt-threshold": "5" }),
+    panel("routing", "filters", "redistfilters", "protocols",
+      { "import static": "to-transit", "export kernel": "to-transit" }),
+    panel("system", null, "sys-ident", "system",
+      { "console device": "ttyS0", "console speed": "115200", "metrics enable": "true" }),
+    panel("interfaces", null, null, "interface eth0", { "offload gro": "false",
+      "ethernet rx-ring": "512", "ip proxy-arp": "true", "ipv6 dad-transmits": "2" }),
+  ];
+  const bad = [];
+  try {
+    for (const c of cases) {
+      const lines = Object.entries(c.values).map(([key, v]) => `set ${c.node} ${key} ${v}`);
+      const shown = run(lines);
+      check(!/error:/i.test(shown), `the fixture for ${c.node} was refused: ${shown.slice(-600)}`);
+      const r = await page.evaluate(`(async () => {
+        const c = ${JSON.stringify(c)}, shown = ${JSON.stringify(shown)};
+        const wait = () => new Promise((r) => setTimeout(r, 300));
+        const real = window.fetch;
+        window.fetch = (url, opts) => String(url).endsWith("/show/configuration")
+          ? Promise.resolve(new Response(shown)) : real(url, opts);
+        try {
+          staged = []; dirty.clear(); renderStaged();
+          view = c.view; if (c.tab) tabs[c.view] = c.tab; panel = null; await refresh(); await wait();
+          let box = c.box && document.getElementById(c.box);
+          if (!box) {
+            box = document.getElementById("ifacelist");
+            const row = [...box.querySelectorAll("tr")].find((tr) => tr.textContent.includes("eth0"));
+            [...row.querySelectorAll("button")].find((b) => b.textContent === "Edit").click();
+            await wait();
+          }
+          // What the fields hold when Stage reads them; then empty them, as an
+          // operator would, and let the page write its commands.
+          const got = {};
+          const write = fieldLines;
+          fieldLines = (fields, widgets, ...rest) => {
+            fields.forEach((f, i) => {
+              if (!(f[0] in c.values)) return;
+              got[f[0]] = widgets[i].value;
+              widgets[i].value = "";
+            });
+            return write(fields, widgets, ...rest);
+          };
+          try {
+            [...box.querySelectorAll("button")].find((b) => b.textContent.startsWith("Stage")).click();
+          } finally { fieldLines = write; }
+          await wait();
+          const cleared = stagedCommands();
+          staged = []; dirty.clear(); renderStaged();
+          return { got, cleared };
+        } finally { window.fetch = real; }
+      })()`);
+      for (const [key, v] of Object.entries(c.values)) {
+        if (r.got[key] !== v) bad.push(`${c.node} ${key}: ${JSON.stringify(r.got[key])}, not ${v}`);
+        if (!r.cleared.includes(`delete ${c.node} ${key}`)) bad.push(`${c.node} ${key}: not cleared`);
+      }
+      const after = run([...lines, ...r.cleared]);
+      if (/error:/i.test(after)) bad.push(`${c.node}: clearing was refused: ${after.slice(-300)}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
+  equal(bad, [], "settings the console does not read back");
+});
+
 // --- editing and saving -----------------------------------------------------
 
 await test("a settings mask stages only what changed", async () => {

@@ -121,6 +121,11 @@
   best before the upgrade.
 ### Fixed
 
+- **Console: settings with a name of several words were shown as unset** and
+  could not be cleared: BGP confederation and RPKI, PIM, route filters, serial
+  console and history, and on an interface the settings under `offload`,
+  `ethernet`, `ip`, `ipv6`, `dhcp` and others.
+- **`delete system metrics enable`** works; it was offered and refused.
 - **Routing daemon fixes from the new wren pin.**
   - IS-IS and SPB: a PSNP that acknowledges an LSP no longer makes the
     router send that LSP again. Two routers on a point-to-point link could

@@ -4354,17 +4354,43 @@ function entriesUnder(leaves, prefix) {{
     if (l.path.length < depth + 2) continue;
     if (prefix.some((p, i) => l.path[i] !== p)) continue;
     const name = l.path[depth];
-    if (!out.has(name)) out.set(name, {{ name }});
+    if (!out.has(name)) out.set(name, withLines({{ name }}));
     addLeaf(out.get(name), l.path.slice(depth + 1).join(" "), l.value);
+    out.get(name).lines.push([...l.path.slice(depth + 1), l.value].join(" "));
   }}
   return [...out.values()];
 }}
 
+// A row also keeps the lines it was read from. It is not enumerable, so that a
+// loop over the settings of a row does not meet it.
+function withLines(row) {{
+  return Object.defineProperty(row, "lines", {{ value: [] }});
+}}
+
+// A setting whose name has more than one word — `rpki rtr`, `pim rp-address`,
+// `offload gro` — is written by the appliance either as a block or on one line.
+// Only the field table knows where such a name ends and its value begins, so
+// every mask and every list reads its row through this.
+function readFields(fields, row) {{
+  if (!row || !row.lines) return row;
+  const out = {{ ...row }};
+  for (const key of new Set(fields.map((f) => f[0]))) {{
+    if (!key.includes(" ") || out[key] !== undefined) continue;
+    for (const line of row.lines) {{
+      if (line.startsWith(key + " ")) addLeaf(out, key, line.slice(key.length + 1));
+    }}
+  }}
+  return out;
+}}
+
 // Every leaf directly under one node, as a row the field grid can read.
 function fieldsOf(leaves, node) {{
-  const row = {{}};
+  const row = withLines({{}});
+  const under = node + " ";
   for (const l of leaves) {{
     if (l.node === node) addLeaf(row, l.path[l.path.length - 1], l.value);
+    const line = l.path.join(" ") + " " + l.value;
+    if (line.startsWith(under)) row.lines.push(line.slice(under.length));
   }}
   return row;
 }}
@@ -6369,7 +6395,8 @@ function fieldLines(fields, widgets, path, before) {{
 // the browser is the one state the console must never look calm about.
 const dirty = new Set();
 
-function settingsPanel(boxId, fields, current, path, label, form) {{
+function settingsPanel(boxId, fields, read, path, label, form) {{
+  const current = readFields(fields, read);
   if (!configReadable && !Object.keys(current || {{}}).length) return unreadable(boxId);
   const box = $(boxId);
   box.textContent = "";
@@ -6787,15 +6814,16 @@ function tableFilter(tbody, noun, total) {{
   return el("div", {{ class: "tblfilter" }}, [input, tally]);
 }}
 
-function renderObjects(o) {{
+function renderObjects(list) {{
+  const o = {{ ...list, rows: list.rows.map((row) => readFields(list.fields, row)) }};
   if (!configReadable && !o.rows.length) {{
     unavailableCreation(o, "Read the configuration successfully before creating an object.");
     return unreadable(o.listId);
   }}
-  const list = $(o.listId);
-  list.textContent = "";
+  const host = $(o.listId);
+  host.textContent = "";
   if (!o.rows.length) {{
-    list.append(emptyState({{
+    host.append(emptyState({{
       text: o.empty || ("No " + o.noun.toLowerCase() + " configured."),
       hint: o.emptyHint,
       // Only where creation is on offer: a list whose parent is missing
@@ -6817,7 +6845,7 @@ function renderObjects(o) {{
     head.append(el("th", {{}}));
     const tbody = el("tbody", {{}});
     for (const row of o.rows) for (const tr of objectCard(o, row, cols, span)) tbody.append(tr);
-    list.append(el("div", {{ class: "tblwrap" }}, [
+    host.append(el("div", {{ class: "tblwrap" }}, [
       el("table", {{ class: "otbl" }}, [el("thead", {{}}, [head]), tbody]),
     ]));
   }}

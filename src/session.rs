@@ -7606,6 +7606,9 @@ impl Session {
                 }
             }
             ["system", "commit-revisions"] => self.draft.commit_revisions = None,
+            ["system", "metrics"] | ["system", "metrics", "enable"] => {
+                self.draft.metrics = crate::config::Metrics::default();
+            }
             ["system", "console"] => self.draft.console = crate::config::Console::default(),
             ["system", "console", field] => {
                 let c = &mut self.draft.console;
@@ -18012,6 +18015,17 @@ action = "accept"
         run(&mut s, "delete protocols vrf blue interface").unwrap();
         run(&mut s, "delete protocols import static").unwrap();
         assert!(!s.show().contains("import static from-peer"));
+    }
+
+    #[test]
+    fn the_metrics_history_can_be_switched_off_again() {
+        for delete in ["delete system metrics enable", "delete system metrics"] {
+            let mut s = Session::empty();
+            run(&mut s, "set system metrics enable true").unwrap();
+            assert!(s.show().contains("metrics {"));
+            run(&mut s, delete).unwrap();
+            assert!(!s.show().contains("metrics {"), "{delete}");
+        }
     }
 
     #[test]
