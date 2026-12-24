@@ -982,8 +982,10 @@ trait ServiceControl: Clone + 'static {
         Ok(())
     }
     fn reload(&self, unit: &str, previous: Option<&[u8]>, next: &[u8]) -> Result<()>;
-    fn restore(&self, unit: &str, installed: &[u8], previous: &[u8]) -> Result<()> {
-        self.reload(unit, Some(installed), previous)
+    /// Bring `unit` back to `previous`. `installed` is what it may run now; `None` if it
+    /// has to start anew whatever that is.
+    fn restore(&self, unit: &str, installed: Option<&[u8]>, previous: &[u8]) -> Result<()> {
+        self.reload(unit, installed, previous)
     }
     fn ready(&self, unit: &str) -> Result<()>;
     fn wait_ready(&self, unit: &str) -> Result<()> {
@@ -1048,7 +1050,7 @@ impl ServiceControl for DataplaneServiceControl {
         }
     }
 
-    fn restore(&self, unit: &str, installed: &[u8], previous: &[u8]) -> Result<()> {
+    fn restore(&self, unit: &str, installed: Option<&[u8]>, previous: &[u8]) -> Result<()> {
         if self.launch_changed() && system::compiled_dataplane_enabled(previous)? {
             system::service_restart(unit)
         } else {
@@ -1070,7 +1072,7 @@ impl ServiceControl for SystemServiceControl {
         system::reload_compiled(unit, previous, next)
     }
 
-    fn restore(&self, unit: &str, installed: &[u8], previous: &[u8]) -> Result<()> {
+    fn restore(&self, unit: &str, installed: Option<&[u8]>, previous: &[u8]) -> Result<()> {
         restore_compiled_service(
             unit,
             installed,
@@ -1140,9 +1142,32 @@ fn wait_until_ready(
     }
 }
 
+/// Wren for a configuration the box ran before. Nothing comes after a restore that fails:
+/// the operator may have no other way in. So a reload that fails is followed by a restart.
+#[derive(Clone, Copy)]
+struct RestoringRouting;
+
+impl ServiceControl for RestoringRouting {
+    fn reload(&self, unit: &str, previous: Option<&[u8]>, next: &[u8]) -> Result<()> {
+        SystemServiceControl.restore(unit, previous, next)
+    }
+
+    fn ready(&self, unit: &str) -> Result<()> {
+        SystemServiceControl.ready(unit)
+    }
+
+    fn wait_ready(&self, unit: &str) -> Result<()> {
+        SystemServiceControl.wait_ready(unit)
+    }
+
+    fn is_running(&self, unit: &str) -> bool {
+        SystemServiceControl.is_running(unit)
+    }
+}
+
 fn restore_compiled_service(
     unit: &str,
-    installed: &[u8],
+    installed: Option<&[u8]>,
     previous: &[u8],
     reload: impl FnOnce(&str, Option<&[u8]>, &[u8]) -> Result<()>,
     restart: impl FnOnce(&str) -> Result<()>,
@@ -1150,13 +1175,16 @@ fn restore_compiled_service(
     match ReadinessService::from_unit(unit)? {
         // The unit's reload ends once the daemon runs the restored file, so only a
         // reload that fails needs the restart, which drops every session.
-        ReadinessService::Routing
-            if system::static_routes_only_changed(Some(installed), previous) =>
-        {
-            reload(unit, Some(installed), previous).or_else(|_| restart(unit))
+        ReadinessService::Routing if system::static_routes_only_changed(installed, previous) => {
+            reload(unit, installed, previous).or_else(|error| {
+                let line = format!("reloading {unit} failed, restarting it: {error:#}");
+                eprintln!("{} {line}", ui::yellow("warning:"));
+                crate::journal::note(crate::journal::Severity::Warning, "sentinel-commit", &line);
+                restart(unit)
+            })
         }
         ReadinessService::Routing => restart(unit),
-        ReadinessService::Dataplane => reload(unit, Some(installed), previous),
+        ReadinessService::Dataplane => reload(unit, installed, previous),
     }
 }
 
@@ -1581,7 +1609,7 @@ fn routing_ready_reply(reply: &str) -> bool {
 fn restore_service<C: ServiceControl>(
     out: &Path,
     unit: &str,
-    installed: &[u8],
+    installed: Option<&[u8]>,
     previous: Option<&[u8]>,
     control: &C,
 ) -> Result<()> {
@@ -1606,9 +1634,11 @@ fn restore_service<C: ServiceControl>(
 }
 
 /// Leave the routing daemon on its previous configuration, once the network and the
-/// firewall are back on theirs. `is_restored` says that it already was before that: then a
-/// daemon that still answers is left alone, as a restart drops every session. It follows
-/// the addresses and links that returned.
+/// firewall are back on theirs. `is_restored` says that it already was before that. A
+/// restart drops every session, so a daemon that still answers is then left alone, but only
+/// if the network is the same all along: protocols read their interfaces when they start,
+/// and one whose interface was missing or replaced meanwhile stays down while the daemon
+/// answers.
 fn recover_routing<C: ServiceControl>(
     out: &Path,
     unit: &str,
@@ -1616,13 +1646,16 @@ fn recover_routing<C: ServiceControl>(
     previous: Option<&[u8]>,
     control: &C,
     is_restored: bool,
+    is_same_network: bool,
 ) -> Result<()> {
     if is_restored
+        && is_same_network
         && read_previous_file(out)?.as_deref() == previous
         && control.wait_ready(unit).is_ok()
     {
         return Ok(());
     }
+    let installed = is_same_network.then_some(installed);
     restore_service(out, unit, installed, previous, control).map_err(|error| {
         if control.is_running(unit) {
             error
@@ -1634,6 +1667,26 @@ fn recover_routing<C: ServiceControl>(
     })
 }
 
+/// Whether applying `candidate` and going back to `previous` leaves every link, address and
+/// VRF as it was. `true` only if they differ in routing or firewall rules and nothing else:
+/// links come from many places of a configuration.
+fn is_same_network(
+    candidate: &crate::config::Appliance,
+    previous: &crate::config::Appliance,
+) -> bool {
+    let network = |appliance| {
+        let mut all = serde_json::to_value(appliance).ok()?;
+        let sections = all.as_object_mut()?;
+        sections.remove("policy");
+        sections.remove("rule");
+        let protocols = sections.remove("protocols").unwrap_or_default();
+        let part = |name: &str| protocols.get(name).cloned();
+        Some((part("vrf"), part("vrrp"), all))
+    };
+    let previous = network(previous);
+    previous.is_some() && network(candidate) == previous
+}
+
 /// A failed candidate always remains an error, even when recovery succeeds.
 /// A successful undo requires both the prior file and a verified daemon reload;
 /// neither restoring bytes alone nor systemd's active state proves recovery.
@@ -1642,8 +1695,14 @@ fn apply_service(
     unit: &str,
     new: &[u8],
     prev: Option<&[u8]>,
+    verify: crate::net::Verify,
 ) -> Result<Box<dyn FnOnce() -> Result<()>>> {
-    apply_service_with(out, unit, new, prev, SystemServiceControl)
+    match verify {
+        crate::net::Verify::Forward => {
+            apply_service_with(out, unit, new, prev, SystemServiceControl)
+        }
+        crate::net::Verify::Restore => apply_service_with(out, unit, new, prev, RestoringRouting),
+    }
 }
 
 fn apply_service_with<C: ServiceControl>(
@@ -1697,7 +1756,7 @@ fn apply_service_with<C: ServiceControl>(
         .reload(unit, prev, new)
         .and_then(|()| control.wait_ready(unit));
     if let Err(cause) = applied {
-        let recovery = match restore_service(out, unit, new, prev, &control) {
+        let recovery = match restore_service(out, unit, Some(new), prev, &control) {
             Ok(()) => ServiceRecovery::Restored,
             Err(error) => ServiceRecovery::Incomplete(error),
         };
@@ -1712,7 +1771,7 @@ fn apply_service_with<C: ServiceControl>(
     let prev = prev.map(<[u8]>::to_vec);
     let installed = new.to_vec();
     Ok(Box::new(move || {
-        restore_service(&out, &unit, &installed, prev.as_deref(), &control)
+        restore_service(&out, &unit, Some(&installed), prev.as_deref(), &control)
     }))
 }
 
@@ -2083,6 +2142,7 @@ fn apply_live_as(
     // and downloads ran before the lock (`refresh_groups`), and one missing
     // here is fetched after it (`schedule_group_refresh`).
     schedule_group_refresh(appliance, act);
+    let is_same_network = rollback_to.is_some_and(|previous| is_same_network(appliance, previous));
     let appliance = &crate::identity::with_resolved(&crate::feed::with_fetched(
         &crate::domain::with_resolved(appliance),
     ));
@@ -2202,6 +2262,7 @@ fn apply_live_as(
         &act.wren_unit,
         wren_rendered.as_bytes(),
         wren_prev.as_deref(),
+        verify,
     ) {
         // The immediate service-local recovery ran on the new network. Make sure
         // of Wren again AFTER last-good network reconciliation AND firewall
@@ -2225,6 +2286,7 @@ fn apply_live_as(
                         wren_prev.as_deref(),
                         &SystemServiceControl,
                         is_restored,
+                        is_same_network,
                     )
                 }),
             ),
@@ -7589,7 +7651,7 @@ mod tests {
     fn service_recovery_restarts_wren_for_more_than_static_routes() {
         restore_compiled_service(
             "wren.service",
-            b"router-id = \"192.0.2.1\"",
+            Some(b"router-id = \"192.0.2.1\""),
             b"router-id = \"192.0.2.2\"",
             |_, _, _| panic!("a reload does not take every setting"),
             |unit| {
@@ -7600,7 +7662,7 @@ mod tests {
         .unwrap();
         let error = restore_compiled_service(
             "wren.service",
-            b"new",
+            Some(b"new"),
             b"old",
             |_, _, _| panic!("a failed recovery restart must not fall back to reload"),
             |_| Err(anyhow!("recovery restart failed")),
@@ -7609,7 +7671,7 @@ mod tests {
         assert_eq!(error.to_string(), "recovery restart failed");
         restore_compiled_service(
             "velstra.service",
-            b"new",
+            Some(b"new"),
             b"old",
             |unit, installed, previous| {
                 assert_eq!(unit, "velstra.service");
@@ -7630,7 +7692,7 @@ mod tests {
             restarts.set(0);
             restore_compiled_service(
                 "wren.service",
-                new,
+                Some(new),
                 b"",
                 |unit, installed, previous| {
                     assert_eq!(unit, "wren.service");
@@ -7653,12 +7715,14 @@ mod tests {
     fn service_recovery_leaves_a_restored_wren_alone() {
         let dir = ServiceTestDir::new();
         let path = dir.config();
-        let recover = |is_restored, is_ready: bool| {
+        let recover = |is_restored, is_same_network, is_ready: bool| {
             std::fs::write(&path, b"old").unwrap();
             let restores = std::rc::Rc::new(std::cell::Cell::new(0));
             let counted = restores.clone();
             let control = TestServiceControl::new(
-                move |_, _, _| {
+                move |_, installed, _| {
+                    // Only a daemon that starts anew looks for its interfaces again.
+                    assert_eq!(installed.is_none(), !is_same_network);
                     counted.set(counted.get() + 1);
                     Ok(())
                 },
@@ -7674,12 +7738,15 @@ mod tests {
                 Some(b"old"),
                 &control,
                 is_restored,
+                is_same_network,
             );
             (restores.get(), result)
         };
-        assert!(matches!(recover(true, true), (0, Ok(()))));
-        assert!(matches!(recover(false, true), (1, Ok(()))));
-        let (restores, result) = recover(true, false);
+        assert!(matches!(recover(true, true, true), (0, Ok(()))));
+        assert!(matches!(recover(false, true, true), (1, Ok(()))));
+        // An interface that OSPF needs was missing in between.
+        assert!(matches!(recover(true, false, true), (1, Ok(()))));
+        let (restores, result) = recover(true, true, false);
         assert_eq!(restores, 1);
         // This is what a rollback report shows of it.
         assert!(
@@ -7688,6 +7755,60 @@ mod tests {
                 .to_string()
                 .starts_with("wren.service is not running")
         );
+    }
+
+    #[test]
+    fn service_recovery_restarts_wren_on_another_network() {
+        let new = b"[[static]]\nprefix = \"10.1.0.0/16\"\nvia = \"192.0.2.1\"\n";
+        for (installed, expected) in [(Some(new.as_slice()), "reload"), (None, "restart")] {
+            let done = std::cell::RefCell::new(Vec::new());
+            let note = |what| {
+                done.borrow_mut().push(what);
+                Ok(())
+            };
+            restore_compiled_service(
+                "wren.service",
+                installed,
+                b"",
+                |_, _, _| note("reload"),
+                |_| note("restart"),
+            )
+            .unwrap();
+            assert_eq!(*done.borrow(), [expected]);
+        }
+    }
+
+    #[test]
+    fn only_routing_and_rules_leave_the_network_as_it_is() {
+        const BASE: &str = r#"
+[system]
+hostname = "edge"
+[[interface]]
+name = "lan0"
+zone = "lan"
+address = "192.0.2.1/24"
+"#;
+        let parse = |text: &str| crate::config::Appliance::from_toml(text).unwrap();
+        let base = parse(BASE);
+        let route = "[[protocols.static]]\nprefix = \"10.1.0.0/16\"\nvia = \"192.0.2.9\"\n";
+        let ospf = "[protocols.ospf]\ninterfaces = [\"lan0\"]\n";
+        let rule = "[[rule]]\nname = \"web\"\nfrom = \"lan\"\naction = \"accept\"\n";
+        for same in [route, ospf, rule] {
+            let candidate = parse(&format!("{BASE}{same}"));
+            assert!(is_same_network(&candidate, &base), "{same}");
+            assert!(is_same_network(&base, &candidate), "{same}");
+        }
+        let vlan =
+            "[[interface]]\nname = \"lan0.20\"\nparent = \"lan0\"\nvlan = 20\n";
+        let vrf = "[[protocols.vrf]]\nname = \"blue\"\ntable = 100\n";
+        for other in [
+            format!("{BASE}{vlan}"),
+            format!("{BASE}{vrf}"),
+            format!("{BASE}{route}{vrf}"),
+            BASE.replace("192.0.2.1/24", "192.0.2.2/24"),
+        ] {
+            assert!(!is_same_network(&parse(&other), &base), "{other}");
+        }
     }
 
     #[test]

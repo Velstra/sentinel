@@ -109,10 +109,11 @@
   is added as soon as its next hop can be reached. A mistyped next hop gives the
   same warning. While a static route is missing it is not redistributed, and a
   learned route for the same destination is used.
-- **A rolled-back commit keeps routing sessions where it can.** If only static
-  routes differ, the rollback reloads the routing daemon; otherwise it restarts it
-  once. It restarted it twice before, so BGP sessions dropped twice. If the
-  routing daemon is not running after a rollback, the error message says so.
+- **A rolled-back commit keeps routing sessions where it can.** If nothing but static
+  routes differs, the rollback reloads the routing daemon. If other routing settings
+  or interfaces differ, it restarts it. If the reload fails, it restarts it once and
+  says so; the same holds when `commit-confirm` reverts. If the routing daemon is not
+  running after a rollback, the error message says so.
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.

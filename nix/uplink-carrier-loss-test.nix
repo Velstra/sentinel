@@ -216,6 +216,22 @@ pkgs.testers.runNixOSTest {
         assert before == main_pid()
         fw.fail("grep -F 203.0.119.0/24 /run/sentinel/wren.toml")
         reaches("203.0.113.1", "203.0.114.1")
+
+    with subtest("a rollback that also puts an interface back restarts the daemon once"):
+        # Protocols read their interfaces when they start.
+        starts = "journalctl --no-pager -o cat -u wren.service | grep -c '^Started '"
+        count = int(fw.succeed(starts))
+        before = main_pid()
+        status, output = try_configure(
+            "set interface eth2 mtu 1400",
+            "set protocols static 203.0.119.0/24 via 192.0.2.1",
+        )
+        assert status != 0 and "ROLLED BACK" in output, output
+        assert "ROLLBACK INCOMPLETE" not in output, output
+        assert before != main_pid()
+        assert int(fw.succeed(starts)) == count + 1
+        fw.fail("ip link show eth2 | grep -F 'mtu 1400'")
+        reaches("203.0.113.1", "203.0.114.1")
         fw.succeed("rm /run/systemd/system/wren.service.d/refuse.conf", "systemctl daemon-reload")
 
     with subtest("static IPv6 routes"):
