@@ -2908,8 +2908,11 @@ pub(crate) fn push_config_peer_with_secret(
             bases.join(",")
         ));
     }
-    system::curl_put_config(&url, secret, &staged.path, Some(&pin))?;
+    let answer = system::curl_put_config(&url, secret, &staged.path, Some(&pin))?;
     eprintln!("config-sync → {peer}");
+    for warning in crate::configsync::unused_routes(&answer) {
+        eprintln!("config-sync: {peer}: {warning}");
+    }
     Ok(())
 }
 

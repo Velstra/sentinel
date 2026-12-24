@@ -108,7 +108,9 @@
   route and the reason, and the console shows it next to "Keep change". The route
   is added as soon as its next hop can be reached. A mistyped next hop gives the
   same warning. While a static route is missing it is not redistributed, and a
-  learned route for the same destination is used.
+  learned route for the same destination is used. The warning is also in the
+  journal, and a peer that receives the configuration by config-sync reports its own
+  missing routes to the sender's journal.
 - **A rolled-back commit keeps routing sessions where it can.** If nothing but static
   routes differs, the rollback reloads the routing daemon. If other routing settings
   or interfaces differ, it restarts it. If the reload fails, it restarts it once and

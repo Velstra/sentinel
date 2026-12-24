@@ -734,7 +734,7 @@ fn commit_admitted(
 
 /// Name the static routes of an applied configuration that are not in use.
 pub(crate) fn warn_of_pending_routes(appliance: &crate::config::Appliance) {
-    for warning in crate::pending_routes::warnings(appliance) {
+    for warning in crate::pending_routes::report(appliance) {
         eprintln!("{} {warning}", ui::yellow("warning:"));
     }
 }

@@ -2588,9 +2588,17 @@ fn replace_config(state: &ApiState, appliance: Appliance) -> Result<Json<Value>,
     if let Err(e) = sync_user_tokens(state) {
         eprintln!("warning: could not reconcile API sessions: {e:#}");
     }
+    let unused_routes = if state.apply.enabled {
+        crate::pending_routes::report(&appliance)
+    } else {
+        Vec::new()
+    };
     Ok(Json(with_configuration_advisories(
         json!({
             "applied": state.apply.enabled,
+            // Apart from the advisories: the member that sent this configuration has
+            // those of its own, but cannot know which routes work here.
+            (crate::configsync::UNUSED_ROUTES): unused_routes,
             "saved": true,
             // Retained for older clients; admission never implicitly confirms a
             // separate CLI trial.

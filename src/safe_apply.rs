@@ -449,7 +449,7 @@ fn complete_with(
                 Path::new(session::Session::RUNNING),
                 &candidate.to_toml()?,
             )?;
-            pending.warnings = crate::pending_routes::warnings(candidate);
+            pending.warnings = crate::pending_routes::report(candidate);
         }
         pending.deadline_ms = now_ms() + u64::from(pending.timeout_seconds) * 1000;
         pending.ready = true;

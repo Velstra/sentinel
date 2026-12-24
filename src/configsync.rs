@@ -51,6 +51,24 @@ struct Pending {
 /// The query parameter a push carries its base revisions in, comma-separated.
 pub const BASE_PARAMETER: &str = "base";
 
+/// The member of a receiver's answer that names the static routes it cannot use.
+pub const UNUSED_ROUTES: &str = "unused_routes";
+
+/// What a receiver's `answer` says about static routes it cannot use, one line each. A
+/// receiver of an older version says nothing.
+pub fn unused_routes(answer: &str) -> Vec<String> {
+    let answer: serde_json::Value = serde_json::from_str(answer).unwrap_or_default();
+    let lines = answer[UNUSED_ROUTES]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    lines
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(|line| line.escape_debug().to_string())
+        .collect()
+}
+
 /// How many base revisions a push carries at most: the oldest (what the peer
 /// had before this member's undelivered commits began) and the most recent
 /// ones, each in both of its forms ([`base_revisions`]), so 32 revisions. A
@@ -541,6 +559,17 @@ fn flush_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_receiver_names_the_routes_it_cannot_use() {
+        let answer = r#"{"applied":true,"unused_routes":["static route a is not in use"]}"#;
+        assert_eq!(unused_routes(answer), ["static route a is not in use"]);
+        let forged = r#"{"unused_routes":["one\nforged: line", 7]}"#;
+        assert_eq!(unused_routes(forged), ["one\\nforged: line"]);
+        for silent in [r#"{"applied":true}"#, "", "<html>"] {
+            assert!(unused_routes(silent).is_empty());
+        }
+    }
 
     /// The worker lives exactly as long as the outbox: a peer that is away is
     /// retried every second without a unit start per try, and the worker

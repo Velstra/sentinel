@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::config::Appliance;
-use crate::system;
+use crate::{journal, system};
 
 /// How long routes may take to follow the addresses a commit has just configured.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -19,8 +19,17 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// The most routes named one by one.
 const MOST_NAMED: usize = 8;
 
-/// What to tell the operator who applied `appliance`.
-pub(crate) fn warnings(appliance: &Appliance) -> Vec<String> {
+/// What to tell whoever applied `appliance`. The journal gets it too: some of those who
+/// apply a configuration show no answer.
+pub(crate) fn report(appliance: &Appliance) -> Vec<String> {
+    let warnings = warnings(appliance);
+    for warning in &warnings {
+        journal::note(journal::Severity::Warning, "sentinel-commit", warning);
+    }
+    warnings
+}
+
+fn warnings(appliance: &Appliance) -> Vec<String> {
     if !crate::wren::has_static_routes(appliance) {
         return Vec::new();
     }
