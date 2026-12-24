@@ -112,11 +112,10 @@ pub(crate) fn report(appliance: &Appliance) {
         match strips(trunk.card) {
             Ok(false) => {}
             Ok(true) => eprintln!(
-                "warning: {}: `rxvlan` cannot be switched off: {}. Take the zone off {}, then \
-                 the zones of the VLANs apply",
+                "warning: {}: `rxvlan` cannot be switched off: {}. Give them the same zone, or \
+                 use another card for them",
                 trunk.card,
-                trunk.consequence(),
-                trunk.parent
+                trunk.consequence()
             ),
             Err(error) => eprintln!(
                 "warning: {}: cannot tell whether the card takes the VLAN tags off ({error:#}). \

@@ -116,7 +116,7 @@
   vlan+srcmac`, the zone of the bond judges the traffic of a VLAN first.
   **Upgrading:** a saved configuration with different zones there still boots,
   with a message in the journal, in `show system` and in `configure`. The next
-  commit asks for another bond mode, the same zone, or no zone on the bond.
+  commit asks for another bond mode or the same zone.
 
 ### Changed
 

@@ -47,11 +47,10 @@ pub(crate) fn refusals(appliance: &Appliance) -> Vec<String> {
             format!(
                 "interface {}: its zone {own} cannot be enforced on {} (zone {zone}). On a bond of \
                  mode {} the zone of the bond judges the traffic of a VLAN first. Use another \
-                 bond mode, give both the same zone, or take the zone off {}",
+                 bond mode, or give both the same zone",
                 vlan.name,
                 bond.name,
-                kind(bond),
-                bond.name
+                kind(bond)
             )
         })
         .collect()
