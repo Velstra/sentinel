@@ -93,6 +93,9 @@ pub(crate) fn warnings(appliance: &Appliance) -> Vec<String> {
 /// Nothing is reported here: a card may appear only later. [`report`] looks at
 /// what came of it.
 pub(crate) fn keep(appliance: &Appliance) {
+    if let Err(error) = write_rules(appliance) {
+        eprintln!("warning: a card that is plugged in again may take VLAN tags off: {error:#}");
+    }
     for trunk in trunks(appliance).iter().filter(|t| !t.wanted_on) {
         if present(trunk.card) && matches!(strips(trunk.card), Ok(true)) {
             // The result is not trusted either way, `report` reads it back.
@@ -126,6 +129,31 @@ pub(crate) fn report(appliance: &Appliance) {
             ),
         }
     }
+}
+
+/// What udev does when a card comes back, with its default settings: after a new
+/// plug or a new start of its driver.
+const RULES: &str = "/run/udev/rules.d/90-sentinel-vlan-tags.rules";
+
+/// `NAME` is the name udev gives a card, and unset where the kernel's stays.
+fn rules(appliance: &Appliance, ethtool: &str) -> String {
+    let mut rules = String::from("# Written by sentinel: cards that keep the VLAN tags.\n");
+    for trunk in trunks(appliance).iter().filter(|t| !t.wanted_on) {
+        for name in ["NAME", "KERNEL"] {
+            rules.push_str(&format!(
+                "ACTION==\"add\", SUBSYSTEM==\"net\", {name}==\"{card}\", \
+                 RUN+=\"{ethtool} -K {card} rxvlan off\"\n",
+                card = trunk.card
+            ));
+        }
+    }
+    rules
+}
+
+fn write_rules(appliance: &Appliance) -> Result<()> {
+    let path = std::path::Path::new(RULES);
+    crate::system::ensure_dir(path.parent().context("no directory")?)?;
+    crate::system::install_file(path, &rules(appliance, &crate::system::bin("ethtool")))
 }
 
 fn present(card: &str) -> bool {
@@ -223,6 +251,24 @@ zone = "guests"
         for word in ["eth3", "bond0", "trunk", "bond0.20"] {
             assert!(said[0].contains(word), "{word}: {}", said[0]);
         }
+    }
+
+    #[test]
+    fn a_card_that_comes_back_keeps_the_tags() {
+        let port = "[[interface]]\nname = \"eth1\"\nzone = \"trunk\"\n";
+        let lines = |text: &str| rules(&appliance(text), "/bin/ethtool").lines().count() - 1;
+        let found = rules(&appliance(&format!("{port}{VLAN}")), "/bin/ethtool");
+        assert!(
+            found.contains(
+                "ACTION==\"add\", SUBSYSTEM==\"net\", KERNEL==\"eth1\", \
+                 RUN+=\"/bin/ethtool -K eth1 rxvlan off\"\n"
+            ),
+            "{found}"
+        );
+        assert_eq!(lines(&format!("{port}{VLAN}")), 2);
+        assert_eq!(lines(port), 0);
+        let wanted = format!("{port}[interface.offload]\nrxvlan = true\n{VLAN}");
+        assert_eq!(lines(&wanted), 0);
     }
 
     #[test]

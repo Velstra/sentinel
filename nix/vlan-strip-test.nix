@@ -179,6 +179,16 @@ pkgs.testers.runNixOSTest {
         after = fw.succeed("cat /sys/class/net/eth2/carrier_down_count").strip()
         print(f"RESULT carrier losses of the trunk at the switch: {int(after) - int(before)}")
 
+    if not BOND:
+        with subtest("the card goes and comes back"):
+            fw.succeed(
+                "device=$(basename $(readlink -f /sys/class/net/eth2/device)); "
+                "driver=$(readlink -f /sys/class/net/eth2/device/driver); "
+                "echo $device > $driver/unbind; sleep 1; echo $device > $driver/bind"
+            )
+            fw.wait_until_succeeds("test -e /sys/class/net/eth2.20", timeout=60)
+            check("came back")
+
     if BOND:
         with subtest("a member that joins later"):
             fw.succeed(

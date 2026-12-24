@@ -91,9 +91,10 @@
   or modem connection went on running.
 - **The zone of a VLAN judges its traffic on cards that take the tags off.** On
   such a card the zone of the parent did. Sentinel now switches `rxvlan` off on a
-  card that has a zone and carries VLANs, and on the members of such a bond. If
-  a card cannot switch it off, the commit and the boot say so and name the
-  VLANs. `offload rxvlan true` keeps it on, with a warning.
+  card that has a zone and carries VLANs, and on the members of such a bond, also
+  when a card was unplugged and returns. If a card cannot switch it off, the
+  commit and the boot say so and name the VLANs. `offload rxvlan true` keeps it
+  on, with a warning.
 - **A commit checks that the firewall is active on every link with a zone.** The
   firewall could not follow some changes on a link that was up, for example a
   zone for a trunk whose VLAN already had one, and the commit still reported
