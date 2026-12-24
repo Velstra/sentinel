@@ -210,6 +210,29 @@ fn in_prefix(address: IpAddr, cidr: &str) -> bool {
     }
 }
 
+/// The links that are in a bond now and will not stay in it: taken out of it, or
+/// their bond is about to be deleted (and perhaps made again).
+///
+/// The kernel takes the bond's packet program off such a link before the link is
+/// out, so a link that is up can let a packet in that nothing judges.
+pub(crate) fn leaving_a_bond(
+    observed: &BTreeMap<String, KernelLink>,
+    master: impl Fn(&str) -> Option<String>,
+    retire: &BTreeSet<String>,
+) -> Vec<String> {
+    let is_bond = |name: &str| {
+        let kind = observed.get(name).and_then(|link| link.linkinfo.as_ref());
+        kind.and_then(|info| info.info_kind.as_deref()) == Some("bond")
+    };
+    observed
+        .iter()
+        .filter_map(|(name, link)| Some((name, link.master.as_deref()?)))
+        .filter(|(_, bond)| is_bond(bond))
+        .filter(|(name, bond)| retire.contains(*bond) || master(name).as_deref() != Some(bond))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// Physical links whose unit this configuration no longer renders.
 ///
 /// networkd stops managing a link when its `.network` goes away, and stopping
@@ -1134,6 +1157,44 @@ mod foreign_address_tests {
         ifaces[0].disabled = true;
         assert!(foreign_addresses(&ifaces[0], &static_extra, &[]).is_empty());
         assert!(foreign_addresses(&ifaces[1], &static_extra, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_link_that_leaves_its_bond_is_named_and_a_bridge_port_is_not() {
+        let link = |name: &str, more: serde_json::Value| {
+            let mut link = serde_json::json!({
+                "ifname": name, "ifindex": 2, "mtu": 1500, "flags": ["UP"], "addr_info": []
+            });
+            let more = more.as_object().unwrap().clone();
+            link.as_object_mut().unwrap().extend(more);
+            link
+        };
+        let observed = parse_inventory(
+            &serde_json::to_vec(&serde_json::json!([
+                link(
+                    "bond0",
+                    serde_json::json!({"linkinfo": {"info_kind": "bond"}})
+                ),
+                link(
+                    "br0",
+                    serde_json::json!({"linkinfo": {"info_kind": "bridge"}})
+                ),
+                link("eth1", serde_json::json!({"master": "br0"})),
+                link("eth2", serde_json::json!({"master": "bond0"})),
+                link("eth3", serde_json::json!({"master": "bond0"})),
+                link("eth4", serde_json::json!({})),
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let none = BTreeSet::new();
+        let stays = |name: &str| (name == "eth2").then(|| "bond0".to_owned());
+        assert_eq!(leaving_a_bond(&observed, stays, &none), ["eth3"]);
+        let moves = |_: &str| Some("bond1".to_owned());
+        assert_eq!(leaving_a_bond(&observed, moves, &none), ["eth2", "eth3"]);
+        // A bond that is made again lets go of its members in between.
+        let retire = BTreeSet::from(["bond0".to_owned()]);
+        assert_eq!(leaving_a_bond(&observed, stays, &retire), ["eth2", "eth3"]);
     }
 
     /// A NIC taken out of the configuration loses its unit, and networkd then

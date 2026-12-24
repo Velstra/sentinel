@@ -4593,6 +4593,16 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
         // daemon is still running. start is idempotent and preserves leases.
         system::service_start("systemd-networkd.service")
             .context("ensuring network supervision is running")?;
+        // networkd raises a member again that goes on by itself or into a bond;
+        // with a zone, the data plane does.
+        for name in crate::network_reconcile::leaving_a_bond(
+            &observed,
+            |name| master_of.get(name).map(|(master, _)| (*master).to_owned()),
+            &retire,
+        ) {
+            system::ip_link(&["set", "dev", &name, "down"])
+                .with_context(|| format!("setting {name} down before it leaves its bond"))?;
+        }
         if !retire.is_empty() {
             // Forget removed definitions before deleting their devices, so
             // networkd cannot recreate a removed link using an old definition.
