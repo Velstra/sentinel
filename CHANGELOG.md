@@ -118,6 +118,9 @@
   when a card was unplugged and returns. If a card cannot switch it off, the
   commit and the boot say so and name the VLANs. `offload rxvlan true` keeps it
   on, with a warning.
+  **Upgrading:** rules, blocks and masquerading of the zone of the card or bond
+  no longer apply to a VLAN in another zone. Copy what should hold for the VLAN
+  to its zone before the update. Global blocks still hold.
 - **A commit checks that the firewall is active on every link with a zone.** The
   firewall could not follow some changes on a link that was up, for example a
   zone for a trunk whose VLAN already had one, and the commit still reported
