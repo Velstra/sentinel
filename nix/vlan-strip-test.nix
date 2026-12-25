@@ -251,6 +251,8 @@ pkgs.testers.runNixOSTest {
         out = configure("set interface eth2 offload rxvlan true")
         assert "rxvlan true" in out and f"{PARENT}.20" in out, out
         assert strips(), "the setting was not followed"
+        # The zone of the parent now judges the answers, so it has to know the connection.
+        lan.wait_until_succeeds("${python} ${caller}", timeout=60)
         configure("delete interface eth2 offload rxvlan")
         check("setting removed")
 
