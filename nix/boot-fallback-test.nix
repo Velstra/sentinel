@@ -88,6 +88,17 @@ in pkgs.testers.runNixOSTest {
         return {kind: machine.succeed(f"ssh-keygen -lf /var/lib/sentinel/ssh/ssh_host_{kind}_key.pub").split()[1]
                 for kind in ("ed25519", "rsa")}
 
+    update = ("sentinel update --commit --allow-downgrade --pubkey file:/etc/qa-release-proof/release-pub.pem "
+              "--signature /etc/qa-release-proof/candidate.raw.sha256.sig /dev/sda 2>&1")
+
+    def insert_update_stick(name):
+        """Attach the signed candidate as a USB disk, /dev/sda."""
+        added = machine.send_monitor_command(f"drive_add 0 if=none,id={name},format=qcow2,file={donor}")
+        assert "Error" not in added, added
+        added = machine.send_monitor_command(f"device_add usb-storage,bus=update-usb.0,drive={name},id=qa-stick-{name}")
+        assert "Error" not in added, added
+        machine.wait_until_succeeds("test -b /dev/sda3", timeout=30)
+
     with subtest("healthy real XDP boot is assessed before its trial is made permanent"):
         machine.succeed("systemctl is-active velstra.service velstra-boot-verify.service")
         machine.succeed("test -e /boot/EFI/Linux/sentinel-a.efi")
@@ -107,13 +118,8 @@ in pkgs.testers.runNixOSTest {
         original_a = machine.succeed(f"sha256sum {disk}3").split()[0]
         assert machine.succeed("findmnt -no SOURCE /var/lib/sentinel").strip() == disk + "6"
         machine.fail("test -b /dev/sda")
-        added = machine.send_monitor_command(f"drive_add 0 if=none,id=candidate,format=qcow2,file={donor}")
-        assert "Error" not in added, added
-        added = machine.send_monitor_command("device_add usb-storage,bus=update-usb.0,drive=candidate,id=qa-update-stick")
-        assert "Error" not in added, added
-        machine.wait_until_succeeds("test -b /dev/sda3", timeout=30)
-        output = machine.succeed("sentinel update --commit --allow-downgrade --pubkey file:/etc/qa-release-proof/release-pub.pem "
-                                 "--signature /etc/qa-release-proof/candidate.raw.sha256.sig /dev/sda 2>&1")
+        insert_update_stick("candidate")
+        output = machine.succeed(update)
         assert "signature verified" in output and "image SHA-256 verified" in output, output
         assert machine.succeed(f"sha256sum {disk}3").split()[0] == original_a
         machine.succeed("test -e /boot/EFI/Linux/sentinel-b+3.efi && test -e /boot/EFI/Linux/sentinel-a.efi")
@@ -184,5 +190,15 @@ in pkgs.testers.runNixOSTest {
         assert public_keys() == keys
         assert machine.succeed("sha256sum /var/lib/sentinel/appliance.toml").split()[0] == config_hash
         assert machine.succeed("cat /var/lib/sentinel/qa-boot-proof") == "persistent-boot-proof"
+
+    with subtest("the box takes the next update after the one that was undone"):
+        # loader.conf still prefers B, which the loader passes over by now.
+        machine.succeed("grep -Fx 'preferred sentinel-b*' /boot/loader/loader.conf")
+        insert_update_stick("again")
+        machine.succeed(update)
+        machine.succeed("test -e /boot/EFI/Linux/sentinel-b+3.efi && test ! -e /boot/EFI/Linux/sentinel-b+0-3.efi")
+        assert machine.succeed(f"sha256sum {disk}3").split()[0] == original_a
+        # B waits for its first boot: until then nothing else is written.
+        assert "sentinel-b+3.efi" in machine.fail(update)
   '';
 }

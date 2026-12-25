@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **An update that was undone no longer blocks the next one.** After the new
+  image had used up its boot tries and the box was back on the previous one,
+  every further update was refused, on the command line and in the console,
+  because the failed image was still taken for the next to boot.
 - **A tick list in the console keeps every entry.** Staging a form dropped the
   entries its lists did not offer, even if nothing else was changed: interfaces
   that are not declared under `interface` in routing protocols, VRFs, VRRP
