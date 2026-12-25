@@ -144,6 +144,11 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import json
 
+    # Questions that both members may answer while the address goes back. With plain VRRP the
+    # member with the lower priority gives the address up when it hears the first advert of the
+    # other, which has the address by then. A lease has one holder at any time.
+    overlap = ${if witness then "0" else "1"}
+
     def cable(node, plugged):
         node.send_monitor_command("set_link virtio-net-pci.4 " + ("on" if plugged else "off"))
 
@@ -213,7 +218,7 @@ pkgs.testers.runNixOSTest {
     with subtest("the port of the active member comes up"):
         seen = watch_address("active", 90, lambda: cable(master, True))
         dump()
-        assert starts(master) == 2 and starts(backup) == 2 and seen["twice"] == 0
+        assert starts(master) == 2 and starts(backup) == 2 and seen["twice"] <= overlap
         # There and back, because the first member has the higher priority and preempts. With a
         # witness the lease goes to whoever asks first after its end, and that can be the first
         # member again: its routing daemon is back before the lease of a second is over.
@@ -234,7 +239,7 @@ pkgs.testers.runNixOSTest {
         dump()
         # With plain VRRP both may restart in the same second. Then nobody has the address
         # until the first member has listened for three adverts.
-        assert starts(master) == 2 and starts(backup) == 2 and seen["twice"] == 0
+        assert starts(master) == 2 and starts(backup) == 2 and seen["twice"] <= overlap
         assert seen["owners"][-1][0] == "master" and seen["gap"] < 8
         master.wait_until_succeeds("wren show ospf neighbors | grep -q Full", timeout=120)
   '';
