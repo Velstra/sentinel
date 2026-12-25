@@ -2160,7 +2160,15 @@
       # network). Edits the hostname and asserts it changed via hostnamectl while
       # the data plane stays up.
       #   nix build .#checks.x86_64-linux.commit -L
-      checks.${system} = {
+      #
+      # A check that needs no VM belongs in the list below rather than in the
+      # catalog: a release has one job per exported check and at most 256 jobs.
+      checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } [
+        "apps-evaluate" "boothealth-unit" "console-harness-unit" "contract"
+        "fabric-napt-unit" "ha-bound-unit" "legacy-filter-unit" "management-tls"
+        "react-ui" "source-cohort" "source-patches-unit" "state-growth-unit"
+        "test-registry" "uplink-ready-unit"
+      ] {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };
@@ -2763,7 +2771,7 @@
         # deployed, not with whatever is on a developer's disk.
         #
         # No VM: `validate` parses and resolves without touching the kernel.
-        #   nix build .#checks.x86_64-linux.contract -L
+        #   nix build .#checks.x86_64-linux.host-checks.contract -L
         contract = pkgs.runCommand "sentinel-contract"
           {
             nativeBuildInputs = [ sentinel velstra pkgs.bash ];

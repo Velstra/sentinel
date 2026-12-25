@@ -6,6 +6,8 @@
 # from the repository root
 nix eval --json .#checks.x86_64-linux --apply builtins.attrNames   # list the current checks
 nix build .#checks.x86_64-linux.quickstart -L                      # run one VM check
+nix build .#checks.x86_64-linux.host-checks -L                     # run the small checks without a VM
+nix build .#checks.x86_64-linux.host-checks.contract -L            # run one of them
 ```
 
 ```mermaid
@@ -18,6 +20,8 @@ flowchart LR
 
 The flake, not a count copied here, defines the suite, including fixtures whose wiring and pins are still being integrated. A fixture file or standalone receipt does not mean the published package exposes it or uses the tested cohort; a configured check is not a passing test or release certificate.
 
+A release and a full regression run start one job per exported check, and GitHub allows 256 jobs in one matrix. `host-checks` therefore holds the small checks that need no VM (`nix/host-checks.nix`; the flake lists its members), and Public CI refuses a commit whose checks no longer fit. `nix eval --json .#checks.x86_64-linux.host-checks.members` prints the members.
+
 ## Merge gates
 
 What a pull request must show before it merges, and where the evidence is. Every gate reports on the pull request's head commit. A gate that did not run, a pending one or one that cannot find its evidence is not a pass.
@@ -25,7 +29,7 @@ What a pull request must show before it merges, and where the evidence is. Every
 | Required status | Workflow | Runs | Fails when |
 | --- | --- | --- | --- |
 | `rust` | Public CI | every pull request: `cargo fmt`, `check`, strict Clippy, workspace tests, host-side appliance fixture tests | any of them fails |
-| `repository-history`, `input-freshness-and-image-tools`, `release-signing-controls`, `source-sbom` | Public CI | every pull request: repository and release-tooling unit tests, input freshness, synthetic signing controls, source SBOM | any of them fails |
+| `repository-history`, `input-freshness-and-image-tools`, `release-signing-controls`, `source-sbom` | Public CI | every pull request: repository and release-tooling unit tests, input freshness, the plan of the release and regression checks, synthetic signing controls, source SBOM | any of them fails |
 | `Kernel verifier (6-12)`, `Kernel verifier (6-18)` | Public CI | every pull request: the exact eBPF object loads in each guest kernel (a VM on GitHub's runners) | the verifier rejects the object or the VM cannot run |
 | `console-ui` | Console UI | every pull request; the npm steps run when `ui/`, `src/management.js` or the gate's own files changed, otherwise the job passes with nothing to check | `npm ci`, `typecheck`, `format:check`, `test`, `check:assets` (the committed `ui/dist` bundle that Cargo embeds is what the sources build), `build`, or the build changed or added a file |
 | `appliance-evidence` | Appliance evidence | every pull request; no VM | the change touches anything outside `docs/`, `.github/`, the top-level documents (`README.md`, `CHANGELOG.md`, `LICENSE`, ...; `APPLIANCE_EXEMPT` in `scripts/merge_gates.py`) and host-only `tests/test_*.py`, and no successful `appliance/vm-regressions` status from an Appliance regressions run for exactly the head commit exists |
