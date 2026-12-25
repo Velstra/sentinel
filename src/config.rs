@@ -9498,17 +9498,23 @@ impl Appliance {
                 && rule.source_mac_group.is_none()
                 && matches!(rule.action, Action::Drop | Action::Reject)
             {
-                // The default of a zone judges what arrives through it only, so it is
-                // no way out for a rule about what leaves.
-                if matches!(rule.direction.as_deref(), Some("out" | "both")) {
+                // The default of a zone judges what arrives through it only. For what
+                // leaves, the zones that send are the ones to close.
+                let zone = &rule.from;
+                let own_default = match rule.direction.as_deref() {
+                    Some("out") => Some(String::new()),
+                    Some("both") => Some(format!(
+                        "`firewall zone {zone} default-action drop` for what arrives through it, and "
+                    )),
+                    _ => None,
+                };
+                if let Some(own_default) = own_default {
                     bail!(
-                        "rule {:?}: a drop or reject rule for what leaves through {} needs a \
-                         `proto`, and a port for tcp and udp. To close {} as a whole, set \
-                         `default-action drop` on the zones that send to {}",
-                        rule.name,
-                        rule.from,
-                        rule.from,
-                        rule.from
+                        "rule {:?}: a drop or reject rule for what leaves through {zone} needs a \
+                         `proto`, and a port for tcp and udp. To close {zone} as a whole, set \
+                         {own_default}`default-action drop` on the zones that send to {zone}, and \
+                         accept what they need",
+                        rule.name
                     );
                 }
                 bail!(
@@ -15052,13 +15058,20 @@ port = "8000-8100"
                 "{said}"
             );
         }
-        // The default of the rule's zone does not cover what leaves through it.
-        for outbound in ["direction = \"out\"\n", "direction = \"both\"\n"] {
-            let said = refusal(outbound);
-            assert!(!said.contains("zone dmz default-action"), "{said}");
+        let (out, both) = (
+            refusal("direction = \"out\"\n"),
+            refusal("direction = \"both\"\n"),
+        );
+        for said in [&out, &both] {
             assert!(said.contains("`proto`"), "{said}");
             assert!(said.contains("the zones that send to dmz"), "{said}");
         }
+        // The default of the rule's own zone covers what arrives through it only.
+        assert!(!out.contains("zone dmz default-action"), "{out}");
+        assert!(
+            both.contains("`firewall zone dmz default-action drop`"),
+            "{both}"
+        );
     }
 
     #[test]
