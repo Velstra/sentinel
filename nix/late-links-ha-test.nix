@@ -146,8 +146,10 @@ pkgs.testers.runNixOSTest {
 
     # Questions that both members may answer while the address goes back. With plain VRRP the
     # member with the lower priority gives the address up when it hears the first advert of the
-    # other, which has the address by then. A lease has one holder at any time.
-    overlap = ${if witness then "0" else "1"}
+    # other, which has the address by then. Ten questions are half a second, half the time between
+    # two adverts; two members that both keep the address would answer hundreds. A lease has one
+    # holder at any time.
+    overlap = ${if witness then "0" else "10"}
 
     def cable(node, plugged):
         node.send_monitor_command("set_link virtio-net-pci.4 " + ("on" if plugged else "off"))
