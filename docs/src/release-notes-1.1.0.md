@@ -74,7 +74,7 @@ says what an operator has to know **before** upgrading.
 
 ## Known limitations
 
-- **EVPN does not carry traffic between boxes yet.** See the
+- **EVPN does not carry traffic between boxes yet.** `commit` warns about it. See the
   [handbook](handbook/routing.md#evpn-one-tenant-network-across-several-boxes).
 
 <!-- Open: the other limits of 1.1.0. -->

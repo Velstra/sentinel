@@ -42,6 +42,7 @@ mod dhcp_leases;
 mod diff;
 mod domain;
 mod escalate;
+mod evpn;
 mod fabric;
 mod factory_seed;
 mod feed;

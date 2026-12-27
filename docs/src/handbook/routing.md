@@ -255,7 +255,7 @@ set protocols bgp rpki rtr 192.0.2.1:3323
 > **No traffic between the boxes yet.** Sentinel exchanges the EVPN routes with its BGP neighbours, but its
 > firewall, which has to send and receive the tunnel traffic, does not get them. A host behind one box does not
 > reach a host behind another one, although `wren show evpn` lists the routes. The same holds for the networks of
-> an `ip-vrf` and for SRv6. To connect the networks of two sites, use a [routed VPN](vpn.md), for example WireGuard.
+> an `ip-vrf` and for SRv6. `commit` warns about it. To connect the networks of two sites, use a [routed VPN](vpn.md), for example WireGuard.
 
 The settings below configure the exchange of the routes and the tunnel.
 
