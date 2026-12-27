@@ -44,6 +44,7 @@ in pkgs.testers.runNixOSTest {
       zone = "lan"
     '');
     services.velstra.interface = lib.mkForce "eth1";
+    networking.hosts."198.51.100.7" = [ "tracker.example.com" ];
     # Bound negative unit-graph tests without replacing the product checker.
     systemd.services.velstra-boot-verify.serviceConfig.TimeoutStartSec = lib.mkForce "5s";
   };
@@ -122,6 +123,71 @@ in pkgs.testers.runNixOSTest {
         error = machine.fail("sentinel config check --live /tmp/missing-nic.toml 2>&1")
         assert "missing0" in error, error
         machine.fail(verify + " --config /tmp/missing-nic.toml")
+
+    runtime = "/run/sentinel/velstra.toml"
+
+    def judged():
+        """The verdict, given time for what the box still does on its own."""
+        for _ in range(8):
+            status, said = machine.execute(verify + " 2>&1")
+            if status == 0:
+                return ""
+        return said.strip()
+
+    def commit(*lines):
+        script = " ".join(f"'{line}'" for line in (*lines, "commit", "save", "exit"))
+        machine.succeed(f"printf '%s\\n' {script} | sentinel configure")
+
+    def rule(name, group, end):
+        return [f"set firewall rule {name} {rest}" for rest in
+                ("from lan", "action drop", "proto tcp", "port 443", f"{end}-group {group}")]
+
+    with subtest("groups filled at run time do not make a healthy box fail"):
+        problems = {}
+        commit("set firewall group domain-group trackers domain tracker.example.com",
+               *rule("no-trackers", "trackers", "destination"))
+        machine.succeed(f"grep -F 198.51.100.7/32 {runtime}")
+        problems["DNS group"] = judged()
+        commit("delete firewall rule no-trackers", "delete firewall group domain-group trackers",
+               "set firewall group domain-group gone domain no-such-name.example.com",
+               *rule("no-gone", "gone", "destination"))
+        problems["name that does not resolve"] = judged()
+        # A copy that is fresh, so nothing is downloaded.
+        feed = "https://feeds.example.com/bad.txt"
+        machine.succeed(f"printf '[\"{feed}\"]\\nfetched = %s\\naddresses = [\"203.0.113.0/24\"]\\n' "
+                        "$(date +%s) > /var/lib/sentinel/feed-groups.toml")
+        commit("delete firewall rule no-gone", "delete firewall group domain-group gone",
+               f"set firewall group feed-group bad url {feed}", *rule("no-bad", "bad", "source"))
+        machine.succeed(f"grep -F 203.0.113.0/24 {runtime}")
+        problems["feed group"] = judged()
+        commit("delete firewall rule no-bad", "delete firewall group feed-group bad",
+               "set firewall group user-group staff user alice", *rule("no-staff", "staff", "source"))
+        # What ocserv runs when a client has connected.
+        machine.succeed("env REASON=connect USERNAME=alice IP_REMOTE=10.99.0.2 sentinel identity-event")
+        machine.succeed(f"grep -F 10.99.0.2/32 {runtime}")
+        problems["VPN user group"] = judged()
+        assert not any(problems.values()), problems
+
+    with subtest("the verdict after a boot, and when an answer changed since"):
+        commit("set firewall group domain-group trackers domain tracker.example.com",
+               "set firewall group domain-group gone domain no-such-name.example.com",
+               *rule("no-trackers", "trackers", "destination"), *rule("no-gone", "gone", "source"))
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("velstra.service")
+        machine.succeed(f"grep -F 198.51.100.7/32 {runtime}")
+        machine.wait_until_succeeds(verify, timeout=60)
+        machine.succeed("sed -i s/198.51.100.7/198.51.100.9/ /var/lib/sentinel/domain-groups.toml")
+        assert not judged(), judged()
+
+    with subtest("rules that differ still fail"):
+        machine.succeed("sed s/443/8443/ /var/lib/sentinel/appliance.toml > /tmp/other-port.toml")
+        said = machine.fail(verify + " --config /tmp/other-port.toml 2>&1")
+        assert "compiled runtime differs" in said, said
+        machine.succeed(f"sed '/^#/!s/198.51.100.7/198.51.100.8/' {runtime} > /tmp/other-address.toml")
+        machine.fail(f"cmp {runtime} /tmp/other-address.toml")
+        said = machine.fail(verify + " --runtime /tmp/other-address.toml 2>&1")
+        assert "compiled runtime differs" in said, said
 
     with subtest("a stopped selected dataplane blocks boot-complete instead of blessing"):
         machine.succeed("systemctl stop boot-complete.target velstra-boot-verify.service systemd-boot-check-no-failures.service")

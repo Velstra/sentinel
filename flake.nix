@@ -225,8 +225,9 @@
             sourceFilter path type
             && !(lib.hasSuffix ".nix" path)
             # Browser drivers are not Rust inputs. Keep the golden CLI field
-            # inventory: grammar_walk's unit test really reads that one file.
-            && !(lib.hasPrefix "tests/console/" rel && rel != "tests/console/cli-fields.txt")
+            # inventory and the list of secrets: unit tests really read them.
+            && !(lib.hasPrefix "tests/console/" rel
+              && !(builtins.elem rel [ "tests/console/cli-fields.txt" "tests/console/every-secret.txt" ]))
             && !(builtins.elem (baseNameOf path) [ "flake.lock" "nix" "docs" ".github" ".gitattributes" "README.md" "CHANGELOG.md" ]);
         };
         cargoLock.lockFile = ./Cargo.lock;
@@ -401,6 +402,11 @@
       velstraFeatures = lib.concatStringsSep " " (
         [ "firewall" ]
         ++ lib.optional (builtins.pathExists "${fabric}/velstra-config/src/spb.rs") "spb"
+      );
+      # Whether the pinned agent has the programs that judge IPv6 for frames
+      # delivered after decapsulation; the verifier checks ask for them then.
+      guestV6 = lib.hasInfix "fn velstra_guest_v6" (
+        builtins.readFile "${fabric}/velstra-ebpf/src/main.rs"
       );
       # Shortest path bridging end to end needs both halves in the image.
       spbPinned = lib.hasInfix "spb" wrenFeatures && lib.hasInfix "spb" velstraFeatures;
@@ -795,6 +801,20 @@
             SystemCallFilter = [ "@system-service" ];
             PrivateDevices = true;
           };
+          # `radio-session LINK PROGRAM ARGS...`: hostapd or wpa_supplicant, held
+          # until the firewall is active on the link when the rendered file says
+          # so. Without the zone's mark nothing filters the link, as configured.
+          radioSession = pkgs.writeShellScript "radio-session" ''
+            link=$1
+            shift
+            ${pkgs.gnugrep}/bin/grep -qx '# waits for the firewall' "/run/sentinel/wireless/$link.conf"
+            case $? in
+              0) exec ${sentinel}/bin/sentinel run-hooked "$link" -- "$@" ;;
+              1) exec "$@" ;;
+            esac
+            echo "<3>$link: cannot tell whether the link waits for the firewall, so the radio is not started" >&2
+            exit 1
+          '';
         in
         {
           # Retain the appliance's LTS kernel ABI across base upgrades. The
@@ -951,11 +971,48 @@
             ];
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.ppp}/bin/pppd file /run/sentinel/ppp/peers/%i nodetach";
+              # A session of a zoned link is dialled once the data plane runs,
+              # not to be ended again by the script below. The wait belongs to
+              # the main process: as an ExecStartPre it would hold up whoever
+              # starts the unit, a commit or the boot.
+              ExecStart = "${pkgs.writeShellScript "pppoe-session" ''
+                peer=/run/sentinel/ppp/peers/$1
+                if grep -q '^net-pre-up-script ' "$peer"; then
+                  # pppd goes on without a word when it cannot run a script.
+                  for script in $(sed -n 's/^net-[a-z-]*-script //p' "$peer"); do
+                    if ! [ -x "$script" ]; then
+                      echo "<3>$1: $script is missing; the line stays down" >&2
+                      exit 1
+                    fi
+                  done
+                  if ! ${sentinel}/bin/sentinel await-firewall --session "$1"; then
+                    echo "<3>$1: the wait for the firewall failed; the line stays down" >&2
+                    exit 1
+                  fi
+                fi
+                exec ${pkgs.ppp}/bin/pppd file "$peer" nodetach
+              ''} %i";
+              SyslogIdentifier = "pppd";
               Restart = "on-failure";
               RestartSec = "5s";
             };
           };
+          # Run by pppd for a session of a zoned link, before it logs in and again
+          # before it raises the link. pppd ignores the result, so whatever keeps
+          # the wait from succeeding ends the session here. TERM and not HUP: after
+          # a HUP pppd dials again at once, after a TERM it exits and the unit dials
+          # after a pause, which grows with every try. OBJECT_PID files the message
+          # under the unit of pppd for `journalctl -u`.
+          environment.etc."sentinel/pppoe-pre-up".source = pkgs.writeShellScript "pppoe-pre-up" ''
+            why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
+            kill -TERM "$PPPD_PID"
+            ${pkgs.util-linux}/bin/logger --journald <<EOF
+            MESSAGE=$1: ''${why#Error: }. Check: systemctl status velstra
+            PRIORITY=3
+            SYSLOG_IDENTIFIER=pppd
+            OBJECT_PID=$PPPD_PID
+            EOF
+          '';
           # PPPoE server (roadmap C17): the BNG role — this box terminating
           # subscriber sessions rather than dialling one. `pppoe-server` listens
           # on the subscriber-facing link and hands each session it accepts to
@@ -1315,6 +1372,29 @@
             "+${sentinel}/bin/sentinel hold-links-down --config /var/lib/sentinel/appliance.toml";
           systemd.services.velstra.serviceConfig.ExecStartPre =
             "-+${sentinel}/bin/sentinel hold-links-down --config /var/lib/sentinel/appliance.toml";
+
+          # OSPF and others leave out for good an interface that they cannot use when
+          # the routing daemon starts. `-`: a start must never fail on writing that down.
+          systemd.services.wren.serviceConfig.ExecStartPre = "-${sentinel}/bin/sentinel routing-start";
+          systemd.services.sentinel-routing-watch = {
+            description = "Restart routing once when a late interface is usable";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "sentinel-boot.service" ];
+            startLimitIntervalSec = 0;
+            # Reads the links, takes the configuration lock and asks systemd for the restart.
+            serviceConfig = sandboxStrict [ "CAP_CHOWN" ] // {
+              ExecStart = "${sentinel}/bin/sentinel routing-watch";
+              # `ip` asks bpf(2) for the name of an XDP program and goes on without it.
+              SystemCallErrorNumber = "EPERM";
+              # A commit of an operator leaves the configuration of wren and the lock to
+              # them and the group. Root without CAP_DAC_OVERRIDE reads them as the group.
+              SupplementaryGroups = [ "wheel" ];
+              ReadWritePaths = [ "/run/sentinel" ];
+              Restart = "always";
+              RestartSec = "5s";
+              UMask = "0022";
+            };
+          };
 
           systemd.services.sentinel-link-watch = {
             description = "Alert when zoned links stay held down for the data plane";
@@ -1878,6 +1958,9 @@
           # `Restart=on-failure` with no start-rate limit: a fresh commit can race
           # the driver bringing the interface up, and a radio that gave up after
           # five tries is a network that is missing for no reason anybody can see.
+          #
+          # Both programs raise their link, so `radio-session` has them wait for
+          # the firewall where the link has a zone; Sentinel marks the file.
           systemd.services."sentinel-hostapd@" = {
             description = "Wireless access point on %i (hostapd)";
             after = [
@@ -1888,7 +1971,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
+              ExecStart = "${radioSession} %i ${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1903,8 +1986,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart =
-                "${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
+              ExecStart = "${radioSession} %i ${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1926,7 +2008,7 @@
             ];
             wantedBy = [ ];
             unitConfig.StartLimitIntervalSec = 0;
-            path = [ pkgs.modemmanager ];
+            path = [ pkgs.modemmanager sentinel ];
             serviceConfig = {
               Type = "exec";
               ExecStart = "/bin/sh /run/sentinel/wwan/%i.sh";
@@ -2041,6 +2123,7 @@
             "d /run/sentinel/dnsmasq.d 0755 root root -"
             # The radio configs carry the pre-shared key, so the directory is
             # 0700 and each file inside it 0600.
+            "d /run/sentinel/waiting 0755 root root -"
             "d /run/sentinel/wireless 0755 root root -"
             "d /run/sentinel/wwan 0755 root root -"
             "d /run/wpa_supplicant 0750 root root -"
@@ -2143,7 +2226,15 @@
       # network). Edits the hostname and asserts it changed via hostnamectl while
       # the data plane stays up.
       #   nix build .#checks.x86_64-linux.commit -L
-      checks.${system} = {
+      #
+      # A check that needs no VM belongs in the list below rather than in the
+      # catalog: a release has one job per exported check and at most 256 jobs.
+      checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } [
+        "apps-evaluate" "boothealth-unit" "console-harness-unit" "contract"
+        "fabric-napt-unit" "ha-bound-unit" "legacy-filter-unit" "management-tls"
+        "react-ui" "source-cohort" "source-patches-unit" "state-growth-unit"
+        "test-registry" "uplink-ready-unit"
+      ] {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
         # while the pinned wren and agent both carry SPB; a null name leaves
@@ -2189,6 +2280,7 @@
           kernelPackages = pkgs.linuxPackages_6_12;
           label = "6-12";
           spb = lib.hasInfix "spb" velstraFeatures;
+          inherit guestV6;
         };
         # The image's own kernel, not a look-alike: the object must load on
         # exactly what ships.
@@ -2197,6 +2289,7 @@
           kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
           label = "6-18";
           spb = lib.hasInfix "spb" velstraFeatures;
+          inherit guestV6;
         };
         ota-stage = import ./nix/ota-stage-test.nix { inherit pkgs self; };
         ota-publication-failure = import ./nix/ota-stage-test.nix {
@@ -2211,6 +2304,31 @@
         ota-journal = import ./nix/ota-journal-test.nix { inherit pkgs self; };
         react-ui = sentinelFrontend;
         staticimport = import ./nix/static-import-test.nix { inherit pkgs self; };
+        # Multi-WAN sets the default route after a cold boot, whichever cable is in.
+        multiwan-boot = import ./nix/multiwan-boot-test.nix { inherit pkgs self; };
+        # A static default route beside multi-WAN is its fallback, not its rival.
+        multiwan-static = import ./nix/multiwan-static-test.nix { inherit pkgs self; };
+        # A PPPoE session comes up only once the data plane has hooked it.
+        #   nix build .#checks.x86_64-linux.pppoe-reconnect -L
+        pppoe-reconnect = import ./nix/pppoe-reconnect-test.nix { inherit pkgs self; };
+        # The same for a Wi-Fi link, as an access point and as a station.
+        radio-hold = import ./nix/radio-hold-test.nix { inherit pkgs self; };
+        # Links without a zone that only carry others.
+        carriers = import ./nix/carriers-test.nix { inherit pkgs self; };
+        # A trunk on a card that takes VLAN tags off in hardware.
+        vlan-strip = import ./nix/vlan-strip-test.nix { inherit pkgs self; };
+        vlan-strip-bond = import ./nix/vlan-strip-test.nix { inherit pkgs self; bond = true; };
+        # No commit succeeds with a zoned link that is up and not filtered.
+        agent-restart = import ./nix/agent-restart-test.nix { inherit pkgs self; };
+        commit-hooks = import ./nix/commit-hooks-test.nix { inherit pkgs self; };
+        # A bond that does not configure carrier checks still loses a dead member.
+        bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
+        # One uplink without carrier must not take routing down on the other.
+        ospf-device-replaced = import ./nix/ospf-device-replaced-test.nix { inherit pkgs self; };
+        late-links = import ./nix/late-links-test.nix { inherit pkgs self; };
+        late-links-ha = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = true; };
+        late-links-vrrp = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = false; };
+        uplink-carrier-loss = import ./nix/uplink-carrier-loss-test.nix { inherit pkgs self; };
         ssh-persistence = import ./nix/ssh-persistence-test.nix { inherit pkgs self; };
         ssh-policy = import ./nix/ssh-policy-test.nix { inherit pkgs self; };
         archive-privacy = import ./nix/archive-privacy-test.nix { inherit pkgs self; };
@@ -2729,7 +2847,7 @@
         # deployed, not with whatever is on a developer's disk.
         #
         # No VM: `validate` parses and resolves without touching the kernel.
-        #   nix build .#checks.x86_64-linux.contract -L
+        #   nix build .#checks.x86_64-linux.host-checks.contract -L
         contract = pkgs.runCommand "sentinel-contract"
           {
             nativeBuildInputs = [ sentinel velstra pkgs.bash ];
@@ -4430,6 +4548,7 @@
             # The stand-in wins over the real ModemManager on the unit's PATH.
             systemd.services."sentinel-wwan@".path = lib.mkForce [
               fakeMmcli
+              self.packages.x86_64-linux.sentinel
               pkgs.gnused
               pkgs.gnugrep
               pkgs.coreutils
@@ -4442,7 +4561,7 @@
           fw.wait_for_unit("sentinel-boot.service")
 
           # The net device a modem would have provided.
-          fw.succeed("ip link add wwan0 type dummy && ip link set wwan0 up")
+          fw.succeed("ip link add wwan0 type dummy")
 
           fw.succeed(
               "su admin -c \"printf '%s\\n' "
@@ -4486,6 +4605,33 @@
               f"test $(grep -c -- '--simple-connect' /tmp/mmcli.log) -gt {before}",
               timeout=90,
           )
+
+          # (3b) Not while the firewall is away and the modem is a new device:
+          # the link stays down and is not dialled, until both are back.
+          fw.succeed(
+              "systemctl stop velstra.service && ip link delete wwan0 && ip link add wwan0 type dummy"
+          )
+          fw.sleep(12)
+          fw.succeed("echo registered > /tmp/mm.state")
+          fw.sleep(15)
+          fw.succeed("rm -f /tmp/mmcli.log")
+          fw.sleep(25)
+          fw.fail("grep -q -- '--simple-connect' /tmp/mmcli.log")
+          fw.fail("ip -br link show wwan0 | grep -q UP,")
+          shown = fw.succeed("sentinel show interfaces")
+          assert "wwan0: held: waiting for datapath" in shown, shown
+          fw.succeed("systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
+
+          # (3c) The packet filter goes while the bearer is up: the link goes down
+          # and says why, and is dialled again once the filter is back.
+          fw.succeed("systemctl stop velstra.service && rm /sys/fs/bpf/velstra/links/*wwan0")
+          fw.wait_until_fails("ip -br link show wwan0 | grep -q UP,", timeout=30)
+          fw.wait_until_succeeds("sentinel show interfaces | grep -q 'wwan0: held: waiting'", timeout=30)
+          fw.succeed("rm -f /tmp/mmcli.log && systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
 
           # (4) With no PIN configured, none is sent — an attempt is spent off a
           # counter of three.

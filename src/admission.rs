@@ -92,6 +92,11 @@ pub(crate) fn check(previous: Option<&Appliance>, candidate: &Appliance) -> Resu
             names
         );
     }
+    // Not grandfathered either: the box boots with it and says so.
+    let bonds = crate::bond_zones::refusals(&candidate);
+    if !bonds.is_empty() {
+        bail!("{}", bonds.join("; "));
+    }
     // CTRL-01: a weak config-sync secret is an offline-guessable credential.
     // Refused for every admitted change, not grandfathered: the box still
     // boots and pairs with it (boot does not use this gate), but no change is

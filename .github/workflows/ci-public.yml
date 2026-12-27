@@ -227,6 +227,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      # What the release and the VM regressions do first, on this commit's own
+      # checks: a matrix has at most 256 jobs, one per exported check.
+      - name: The release and the VM regressions can plan this commit's checks
+        run: |
+          python3 -B scripts/community_release.py checks > "$RUNNER_TEMP/catalog.json"
+          catalog=$(cat "$RUNNER_TEMP/catalog.json")
+          python3 -B scripts/community_release.py runner --runner github --catalog "$catalog"
+          python3 -B scripts/merge_gates.py plan --scope merge --runner github --catalog "$catalog"
+          python3 -B scripts/merge_gates.py plan --scope full --runner github --catalog "$catalog"
       - name: Real synthetic signing controls (no production keys or boot claim)
         run: bash scripts/release-tools.sh python3 -B tests/release_signing_smoke.py
 

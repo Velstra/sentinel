@@ -338,6 +338,14 @@ pub fn page() -> String {
     // a hand-kept list beside the forms is a list that drifts from them.
     let settings_index = settings_catalogue();
     let field_help = script_literal(&field_help());
+    // One list with the redaction, plus what only the console hides: the peer's
+    // identity document.
+    let secrets: Vec<&str> = [crate::redact::SECRET_FIELDS, crate::redact::SECRET_LISTS]
+        .concat()
+        .into_iter()
+        .chain(["peer-identity"])
+        .collect();
+    let secrets = script_literal(&secrets);
     // Subscriptions exist only in the Enterprise edition. The Community console
     // carries none of their surfaces — not the card, the explanation, the
     // channel field, nor the word in a hint or a placeholder — instead of
@@ -4009,8 +4017,10 @@ function reviewLine(cmd) {{
   const masked = reviewMasks.get(cmd);
   if (masked) return masked;
   const words = String(cmd).split(" ");
-  if (words[0] !== "set" || words.length < 3) return cmd;
-  const at = words.findIndex((w, i) => i > 0 && i < words.length - 1 && SECRETS.includes(w));
+  // A list is shortened by naming the entry to delete, so that shows it too.
+  if (!["set", "delete"].includes(words[0]) || words.length < 3) return cmd;
+  const at = words.findIndex((w, i) => i > 0 && i < words.length - 1
+    && isSecretSetting(words.slice(1, i).join(" "), w));
   return at < 0 ? cmd : words.slice(0, at + 1).join(" ") + " ••••••";
 }}
 
@@ -4737,6 +4747,8 @@ const PATH_VOCAB = {{
   // A service rides on an SPBM B-VID and an SPBV address on an SPBV VID.
   "protocols spb service": {{ bvid: () => spbVids("spbm") }},
   "protocols spb spbv-mac": {{ vid: () => spbVids("spbv") }},
+  // The members of a witness are the pair's addresses, not links of this box.
+  "system ha-witness": {{ member: null }},
   // And the other way about: a word too general to answer anywhere becomes an
   // answerable one here. A user group holds the remote-access accounts this
   // box has; `user` elsewhere is a login on somebody else's SMTP relay.
@@ -4776,11 +4788,17 @@ function localAddresses() {{
 /// A box of choices with a value, so the rest of the form can treat it as an
 /// ordinary widget: `.value` is the comma-separated selection, which is exactly
 /// what a repeatable setting is written from.
-function multiPick(options, current) {{
+/// `unknown` is what is written behind an entry the options do not have.
+function multiPick(options, current, unknown = "") {{
   const box = el("div", {{ class: "pick" }});
   const chosen = new Set((current || "").split(/[,\s]+/).filter(Boolean));
   const boxes = [];
-  for (const option of options) {{
+  // An entry this list does not know is offered as well, each one by itself:
+  // a box that is missing here would be a value lost with the next change.
+  const known = new Set(options.map(optValue));
+  const all = [...[...chosen].filter((one) => !known.has(one))
+    .map((value) => ({{ value, label: value + unknown }})), ...options];
+  for (const option of all) {{
     // A tick box may be labelled with something other than what it writes: the
     // days a rule is open are `mon`…`sun` to the appliance and Mon…Sun to
     // anybody reading them.
@@ -4791,11 +4809,19 @@ function multiPick(options, current) {{
     boxes.push(tick);
     box.append(el("label", {{ class: "pickone" }}, [tick, el("span", {{ text: optLabel(option) }})]));
   }}
-  if (!options.length) {{
+  if (!all.length) {{
     box.append(el("span", {{ class: "sub", text: "nothing to choose from yet" }}));
   }}
   Object.defineProperty(box, "value", {{
-    get: () => boxes.filter((b) => b.checked).map((b) => b.value).join(","),
+    // With the same boxes ticked as at the start this is what was read, letter
+    // for letter. What stays ticked keeps its order and what is new comes last:
+    // the uplinks of a multi-WAN policy are listed best first.
+    get: () => {{
+      const now = boxes.filter((b) => b.checked).map((b) => b.value);
+      const kept = [...chosen].filter((one) => now.includes(one));
+      if (kept.length === chosen.size && now.length === kept.length) return current || "";
+      return [...kept, ...now.filter((one) => !chosen.has(one))].join(",");
+    }},
     set: (v) => {{
       const want = new Set(String(v || "").split(/[,\s]+/).filter(Boolean));
       for (const b of boxes) b.checked = want.has(b.value);
@@ -5796,11 +5822,12 @@ function fieldWidget(field, value) {{
     // a picker that quietly drops a value it cannot account for turns "I edited
     // the description" into "I deleted the time zone", and the operator finds
     // out from the diff.
-    if (value && !vocabulary.includes(value)) vocabulary = [value, ...vocabulary];
+    //
     // A repeatable setting is ticked, a single one is chosen. Which it is comes
     // from the field itself — OSPF speaks on several interfaces, a VRRP group
     // holds its address on exactly one.
-    if (field[3]) return multiPick(vocabulary, value);
+    if (field[3]) return multiPick(vocabulary, value, " (not declared)");
+    if (value && !vocabulary.includes(value)) vocabulary = [value, ...vocabulary];
     const sel = el("select", {{}});
     for (const option of ["", ...vocabulary]) {{
       const o = el("option", {{ value: option, text: option === "" ? "(none)" : option }});
@@ -6288,7 +6315,7 @@ function fieldLines(fields, widgets, path, before) {{
     if (!widgets[i]) return;   // a heading writes nothing
     const raw = widgets[i].value || "";
     const updateKey = isUpdateSigningKey(f[0], path);
-    const v = updateKey ? updateSigningKeyValue(raw) : isSecretField(f) ? raw : raw.trim();
+    const v = updateKey ? updateSigningKeyValue(raw) : isSecretField(f, path) ? raw : raw.trim();
     const had = (before && before[f[0]]) || "";
     if (!v) {{
       if (had) push(`delete ${{path}} ${{CLEARS[f[0]] || f[0]}}`);
@@ -6327,8 +6354,8 @@ function fieldLines(fields, widgets, path, before) {{
       // Keep PEM in one CLI token/line, never turn a literal newline into a
       // command boundary. The field-specific setter restores canonical PEM.
       const argument = isUpdateSigningKey(f[0], path) ? JSON.stringify(v.replace(/[\r\n]+/g, " "))
-        : f[0] === "peer-identity" || isSecretField(f) || spacedPorts ? JSON.stringify(v) : v;
-      if (isSecretField(f) && !updateKey) {{
+        : f[0] === "peer-identity" || isSecretField(f, path) || spacedPorts ? JSON.stringify(v) : v;
+      if (isSecretField(f, path) && !updateKey) {{
         reviewMasks.set(`set ${{path}} ${{f[0]}} ${{argument}}`, `set ${{path}} ${{f[0]}} ••••••`);
       }}
       push(`set ${{path}} ${{f[0]}} ${{argument}}`);
@@ -6486,20 +6513,26 @@ function firstGroup(fields) {{
 // a screenshot, in a support ticket — a pre-shared key or a private key printed
 // across a row is a secret nobody meant to hand out. The value is still there
 // to be edited; it is simply not on the board.
-const SECRETS = [
-  "psk", "password", "hashed-password", "private-key", "preshared-key",
-  "auth-key", "secret", "passphrase", "macsec-key", "subscription-key", "enrollment-token",
-  "ao-key", "bfd-auth-key", "totp", "peer-identity",
-];
+//
+// The names are the ones the redaction uses (`redact.rs`). The last word of a
+// setting decides: `wwan password` is a password.
+const SECRETS = {secrets};
+// Names that stand for a secret in one place only: elsewhere a `key` is the
+// number of a GRE tunnel and a `community` a BGP route tag.
+const SECRET_ONLY_UNDER = {{ key: "system ha-witness", community: "services snmp" }};
+function isSecretSetting(path, key) {{
+  const name = String(key).split(" ").pop(), only = SECRET_ONLY_UNDER[name];
+  return SECRETS.includes(name) && (!only || (path + " ").startsWith(only + " "));
+}}
 
 // One classification owns both readback redaction and editing. Otherwise adding
 // a credential to an ordinary settings mask silently creates a plaintext input.
-function isSecretField(field) {{
-  return field[4] === "secret" || SECRETS.includes(field[0]);
+function isSecretField(field, path = fieldPath) {{
+  return field[4] === "secret" || isSecretSetting(path, field[0]);
 }}
 
-function shown(key, value) {{
-  if (!SECRETS.includes(key)) return value;
+function shown(field, value, path = fieldPath) {{
+  if (!isSecretField(field, path)) return value;
   return value ? "set" : "";
 }}
 
@@ -6544,7 +6577,7 @@ function objectCard(o, row, cols, span) {{
     [el("span", {{ class: "val", text: row.name }})]));
   if (o.live) tr.append(el("td", {{}}, [o.live.cell(row)]));
   for (const f of cols) {{
-    const v = shown(f[0], row[f[0]]);
+    const v = shown(f, row[f[0]], path);
     tr.append(el("td", {{}}, [el("span", {{ class: "val dim", text: v || "—" }})]));
   }}
 
@@ -12404,7 +12437,7 @@ mod tests {
         let html = page();
         assert!(html.contains("function reviewLine(cmd) {"));
         assert!(
-            html.contains("if (isSecretField(f) && !updateKey) {"),
+            html.contains("if (isSecretField(f, path) && !updateKey) {"),
             "fieldLines no longer records the protected lines it writes"
         );
         assert!(
@@ -12501,7 +12534,7 @@ mod tests {
         let html = page();
         // The one mention both editions keep: the key is a secret, so a key
         // typed into the command box is masked in the change dock.
-        let secret = r#""macsec-key", "subscription-key", "enrollment-token","#;
+        let secret = r#""macsec-key","subscription-key","enrollment-token","#;
         assert_eq!(
             html.matches(secret).count(),
             1,
@@ -12542,6 +12575,33 @@ mod tests {
             ));
             assert!(html.contains(r#"id="sys-update""#) && html.contains(r#"id="upchanlist""#));
         }
+    }
+
+    /// `key` and `community` are secrets in one place each, which the page has
+    /// to name. A second such setting needs a decision here, in
+    /// `SECRET_ONLY_UNDER` and in the redaction.
+    #[test]
+    fn a_key_or_a_community_is_a_secret_only_where_the_page_says_so() {
+        let settings: Vec<[String; 3]> = serde_json::from_str(&catalogue_for(false)).unwrap();
+        let mut named: Vec<&str> = settings
+            .iter()
+            .map(|[_, _, path]| path.as_str())
+            .filter(|path| path.ends_with(" key") || path.ends_with(" community"))
+            .collect();
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            [
+                "interface <name> key", // the number of a GRE tunnel
+                "policy route-map to-transit rule <name> set community", // a route tag
+                "protocols bgp community", // a route tag
+                "services snmp community",
+                "system ha-witness key",
+            ]
+        );
+        assert!(page().contains(
+            r#"const SECRET_ONLY_UNDER = { key: "system ha-witness", community: "services snmp" };"#
+        ));
     }
 
     /// The catalogue file is the Community console's. The Enterprise one adds

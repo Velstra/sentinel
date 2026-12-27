@@ -1,6 +1,8 @@
 # `spb`: the pinned agent carries the 802.1aq datapath, whose five TC programs
-# must verify too (the flake decides it from the agent's source).
-{ pkgs, self, kernelPackages, label, spb ? false }:
+# must verify too. `guestV6`: it has the two XDP programs that judge IPv6 for
+# frames delivered after decapsulation. The flake decides both from the agent's
+# source.
+{ pkgs, self, kernelPackages, label, spb ? false, guestV6 ? false }:
 let
   packages = self.packages.x86_64-linux;
   programs = [
@@ -13,6 +15,8 @@ let
     "velstra_related" "velstra_related_egress" "velstra_related_egress_apply"
   ] ++ pkgs.lib.optionals spb [
     "velstra_spb" "velstra_spbm_uni" "velstra_spbm_nni" "velstra_spbv_uni" "velstra_spbv_nni"
+  ] ++ pkgs.lib.optionals guestV6 [
+    "velstra_guest_v6" "velstra_guest_v6_state"
   ];
 in pkgs.testers.runNixOSTest {
   name = "sentinel-ebpf-verifier-${label}";

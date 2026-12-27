@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::config::Appliance;
 
@@ -52,18 +52,44 @@ pub fn held(appliance: &Appliance) -> BTreeSet<String> {
         .collect()
 }
 
-/// The held links that are down right now, by `down`.
-pub fn dark(appliance: &Appliance, down: impl Fn(&str) -> bool) -> Vec<String> {
-    held(appliance).into_iter().filter(|n| down(n)).collect()
+/// The held links that wait for the data plane right now: those that are down,
+/// by `down`. A radio or a modem's link can also be down because its program
+/// does not run or somebody switched it off, so there the program has to say
+/// that it waits, by `waiting`.
+pub fn dark(
+    appliance: &Appliance,
+    down: impl Fn(&str) -> bool,
+    waiting: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    appliance
+        .interfaces
+        .iter()
+        .filter(|i| crate::net::held_until_attached(i))
+        .filter(|i| down(&i.name) && (!crate::hook_wait::has_own_program(i) || waiting(&i.name)))
+        .map(|i| i.name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// The configuration the box is running: the last commit's snapshot, else the
 /// saved document a boot applied. `None` when neither can be read, which a
 /// caller showing state treats as "nothing to add", never as an error.
 pub fn running_appliance() -> Option<Appliance> {
-    crate::session::Session::running_snapshot()
-        .and_then(|text| Appliance::from_toml(&text).ok())
-        .or_else(|| Appliance::load(Path::new(crate::session::DEFAULT_CONFIG)).ok())
+    let saved = Path::new(crate::session::DEFAULT_CONFIG);
+    load_applied(Path::new(crate::session::Session::RUNNING), saved).ok()
+}
+
+/// Reads as tolerantly as the boot does: a box that came up on a document this
+/// version would refuse in a commit has the same links to hold.
+fn load_applied(running: &Path, saved: &Path) -> Result<Appliance> {
+    if running.exists() {
+        match Appliance::load_lenient(running) {
+            Ok(appliance) => return Ok(appliance),
+            Err(error) => eprintln!("warning: the running configuration: {error:#}"),
+        }
+    }
+    Appliance::load_lenient(saved).context("cannot tell which links have a zone")
 }
 
 /// The lines `show interfaces` adds under the kernel's own listing: one per
@@ -152,14 +178,25 @@ impl DarkLinkWatch {
 /// `OnFailure=`; a running agent that cannot hook one NIC fails nothing, and a
 /// crash-looping one is easy to miss among its own restarts.
 pub fn watch(config: &Path) -> Result<()> {
+    let running = Path::new(crate::session::Session::RUNNING);
     let mut watch = DarkLinkWatch::default();
+    let mut read = None;
+    let mut appliance = None;
     loop {
-        if let Some(appliance) = running_appliance() {
-            let dark = dark(&appliance, link_down);
+        // Parsed again only after a change: reading may leave warnings behind.
+        let texts = [running, config].map(|path| std::fs::read(path).ok());
+        if read.as_ref() != Some(&texts) {
+            appliance = load_applied(running, config)
+                .inspect_err(|error| eprintln!("link watch: {error:#}"))
+                .ok();
+            read = Some(texts);
+        }
+        if let Some(appliance) = &appliance {
+            let dark = dark(appliance, link_down, crate::hook_wait::waiting);
             let running = crate::system::unit_active("velstra.service");
             if let Some(alert) = watch.observe(&dark, running, Instant::now()) {
                 eprintln!("{}: {}", alert.subject, alert.detail);
-                match Appliance::load(config) {
+                match Appliance::load_lenient(config) {
                     Ok(a) => {
                         crate::alert::deliver(&a.services.alerts, &alert);
                     }
@@ -203,42 +240,63 @@ fn link_up(name: &str) -> bool {
 /// Where a persisting agent pins its interface hooks (fabric `persist.rs`).
 const PINNED_LINKS: &str = "/sys/fs/bpf/velstra/links";
 
-/// Whether `link` is still filtered by hooks a persisting agent pinned: an XDP
-/// pin for it exists and is attached to the link's *current* incarnation, and
-/// so is its egress pin if it has one. A pin whose interface was recreated
-/// reports another (or no) ifindex, so that link is held as before.
-fn pinned_hooks_enforce(
+/// The hooks pinned for a link that are attached to the link as it exists now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PinnedHooks {
+    ingress: bool,
+    egress: bool,
+    /// A pin is left from an earlier device of this name, or cannot be read.
+    stale: bool,
+}
+
+/// The hooks a persisting agent has on `link`.
+fn pinned_hooks(link: &str) -> PinnedHooks {
+    read_pinned_hooks(link, PINNED_LINKS, link_index, pinned_link_ifindex)
+}
+
+fn read_pinned_hooks(
     link: &str,
     dir: &str,
     index: impl Fn(&str) -> Option<u32>,
     pinned: impl Fn(&Path) -> Option<u32>,
-) -> bool {
+) -> PinnedHooks {
+    let mut hooks = PinnedHooks::default();
+    // The kernel takes no name with a dot there, and no link name has a colon.
+    let pin = link.replace('.', ":");
     let Some(current) = index(link) else {
-        return false;
+        return hooks;
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+        return hooks;
     };
-    let mut xdp = false;
     for entry in entries.flatten() {
         let file = entry.file_name();
         let file = file.to_string_lossy();
         let is_xdp = ["xdp-drv-", "xdp-skb-", "xdp-hw-"]
             .iter()
-            .any(|prefix| file.strip_prefix(prefix) == Some(link));
-        let is_egress = file.strip_prefix("egress-") == Some(link);
+            .any(|prefix| file.strip_prefix(prefix) == Some(&*pin));
+        let is_egress = file.strip_prefix("egress-") == Some(&*pin);
         if !is_xdp && !is_egress {
             continue;
         }
         if pinned(&entry.path()) != Some(current) {
-            return false;
+            hooks.stale = true;
+            continue;
         }
-        xdp |= is_xdp;
+        hooks.ingress |= is_xdp;
+        hooks.egress |= is_egress;
     }
-    xdp
+    hooks
 }
 
-fn link_index(name: &str) -> Option<u32> {
+/// Whether the hooks an agent left behind still filter their link: ingress is
+/// attached, and no pin belongs to an earlier device of that name. A link with
+/// a stale pin is held as before.
+fn still_enforced(hooks: PinnedHooks) -> bool {
+    hooks.ingress && !hooks.stale
+}
+
+pub(crate) fn link_index(name: &str) -> Option<u32> {
     std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))
         .ok()?
         .trim()
@@ -302,9 +360,8 @@ fn pinned_link_ifindex(path: &Path) -> Option<u32> {
 /// every zoned link back into the hold. Each link is tried even if one fails,
 /// and a failure fails the command, so the unit's `OnFailure=` alert names it.
 pub fn hold_down(config: &Path) -> Result<()> {
-    let appliance = running_appliance()
-        .map(Ok)
-        .unwrap_or_else(|| Appliance::load(config))?;
+    let appliance = load_applied(Path::new(crate::session::Session::RUNNING), config)
+        .context("no link is held")?;
     let mut failed = Vec::new();
     for link in to_hold_down(&appliance, link_up) {
         // A persisting agent (`[state] persist`) leaves its pinned hooks
@@ -312,7 +369,7 @@ pub fn hold_down(config: &Path) -> Result<()> {
         // agent swaps its programs into them atomically. Downing such a link
         // would only add an outage — and flush its addresses — across a
         // restart that keeps every connection (DP-12/DP-27).
-        if pinned_hooks_enforce(&link, PINNED_LINKS, link_index, pinned_link_ifindex) {
+        if still_enforced(pinned_hooks(&link)) {
             eprintln!(
                 "hold-links-down: {link} kept up: its pinned datapath hooks are still attached"
             );
@@ -342,18 +399,35 @@ mod tests {
     fn a_link_whose_pinned_hooks_are_attached_is_not_held_down() {
         let dir = std::env::temp_dir().join(format!("sentinel-pins-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for file in ["xdp-skb-wan0", "egress-wan0", "xdp-drv-lan0"] {
+        for file in [
+            "xdp-skb-wan0",
+            "egress-wan0",
+            "xdp-drv-lan0",
+            "xdp-skb-lan0:20",
+        ] {
             std::fs::write(dir.join(file), b"").unwrap();
         }
         let dir_text = dir.to_str().unwrap();
+        fn pinned_hooks_enforce(
+            link: &str,
+            dir: &str,
+            index: impl Fn(&str) -> Option<u32>,
+            pinned: impl Fn(&Path) -> Option<u32>,
+        ) -> bool {
+            still_enforced(read_pinned_hooks(link, dir, index, pinned))
+        }
         let index = |name: &str| match name {
             "wan0" => Some(7),
             "lan0" => Some(8),
             "dmz0" => Some(9),
+            "lan0.20" => Some(10),
             _ => None,
         };
         // Both of wan0's pins on its current ifindex: still enforcing.
         assert!(pinned_hooks_enforce("wan0", dir_text, index, |_| Some(7)));
+        assert!(pinned_hooks_enforce("lan0.20", dir_text, index, |_| Some(
+            10
+        )));
         // lan0's pin belongs to an earlier incarnation: hold it.
         assert!(!pinned_hooks_enforce("lan0", dir_text, index, |_| Some(3)));
         // An egress pin that is detached spoils an attached XDP pin.
@@ -364,6 +438,15 @@ mod tests {
             index,
             detached_egress
         ));
+        assert_eq!(
+            read_pinned_hooks("wan0", dir_text, index, detached_egress),
+            PinnedHooks {
+                ingress: true,
+                egress: false,
+                stale: true
+            }
+        );
+        assert!(!read_pinned_hooks("lan0", dir_text, index, |_| Some(8)).egress);
         // No pin, an unreadable pin, a missing link or a missing directory: hold.
         assert!(!pinned_hooks_enforce("dmz0", dir_text, index, |_| Some(9)));
         assert!(!pinned_hooks_enforce("wan0", dir_text, index, |_| None));
@@ -401,8 +484,8 @@ disabled = true
         )
         .unwrap();
         assert_eq!(held(&appliance), BTreeSet::from(["lan0".to_string()]));
-        assert_eq!(dark(&appliance, |_| true), names(&["lan0"]));
-        assert!(dark(&appliance, |_| false).is_empty());
+        assert_eq!(dark(&appliance, |_| true, |_| false), names(&["lan0"]));
+        assert!(dark(&appliance, |_| false, |_| true).is_empty());
     }
 
     #[test]
@@ -508,6 +591,38 @@ name = "eth2"
         // eth0 is already down; eth2 is unzoned and never held.
         let up = |n: &str| n != "eth0";
         assert_eq!(to_hold_down(&appliance, up), vec!["eth1".to_string()]);
+    }
+
+    #[test]
+    fn a_document_that_only_the_boot_accepts_still_names_the_links_to_hold() {
+        let dir = std::env::temp_dir().join(format!("sentinel-applied-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (running, saved) = (dir.join("running.toml"), dir.join("appliance.toml"));
+        let document = |link: &str, more: &str| {
+            format!(
+                "{more}\n[system]\nhostname = \"fw\"\n[zone.lan]\n[zone.wan]\n\
+                 [[interface]]\nname = \"{link}\"\nzone = \"lan\"\n"
+            )
+        };
+        let old_rule =
+            "[[rule]]\nname = \"old\"\nfrom = \"lan\"\nto = \"wan\"\naction = \"accept\"";
+        let held = || load_applied(&running, &saved).map(|a| to_hold_down(&a, |_| true));
+
+        for more in ["from-a-newer-version = true", old_rule] {
+            std::fs::write(&saved, document("eth1", more)).unwrap();
+            assert!(Appliance::load(&saved).is_err(), "a commit accepts {more}");
+            assert_eq!(held().unwrap(), ["eth1"], "{more}");
+        }
+        // What a commit left behind comes first, unless it cannot be read.
+        std::fs::write(&running, document("eth2", "")).unwrap();
+        assert_eq!(held().unwrap(), ["eth2"]);
+        std::fs::write(&running, "[system").unwrap();
+        assert_eq!(held().unwrap(), ["eth1"]);
+        std::fs::write(&saved, "[system").unwrap();
+        assert!(held().is_err());
+        std::fs::remove_file(&running).unwrap();
+        std::fs::remove_file(&saved).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
