@@ -351,6 +351,12 @@ comes from their source.
   output pane and the document editor still show what the signed-in account may read. *Check:* change both if
   somebody else could have seen the screen.
 
+**Components of the image**
+
+- Linux 6.18.71, curl 8.24.0 and HAProxy 3.5.1 bring their security fixes. sudo and SQLite get fixes that are
+  not in a release of theirs yet. curl still accepts a server certificate that names its host only in the
+  Common Name.
+
 ## Fixed
 
 - With more than about 120,000 routes in the kernel, of any program, wren no longer changed the
