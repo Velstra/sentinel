@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.0.9] - 2026-12-28
+## [1.0.9]
 
 See the [1.0.9 release notes](docs/src/release-notes-1.0.9.md) for what to do first and before upgrading.
 
