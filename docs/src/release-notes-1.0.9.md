@@ -15,7 +15,8 @@ The configuration language does not change. Everything that changed is listed in
 
 - It dials in with PPPoE, or uses Wi-Fi or a cellular modem, and that link has a zone. The side towards the
   provider was not filtered at times (Wi-Fi and cellular: by the source).
-- A VLAN and the port or bond it runs on both have a zone, or a bond has a zone. A zone could have no effect.
+- A VLAN and the port, bridge or bond it runs on both have a zone, or a bond has a zone. A zone could have no
+  effect.
 - A port, a bridge or the port below a PPPoE line has no zone and no address and carries VLANs or the line. The
   untagged network on it could reach the appliance over IPv6 (by the source). In some cases it still can after
   the update, see IPv6 without a VLAN tag in the next section.
@@ -192,10 +193,11 @@ comes from their source.
   new interface number. From number 256 on this lasted until the next reboot. If the
   firewall service was then started anew, everything could be open. *Check:* before the update,
   `ip link` shows the number in front of the name of the PPPoE link; from 256 on, look at the same logs.
-- **A port could stay without a filter although the commit reported success.** This happened when the port
-  was up and got its zone after a VLAN on it had one. A commit now checks that the firewall is
+- **A port or a bridge could stay without a filter although the commit reported success.** This happened when
+  it was up and got its zone after a VLAN on it had one. A commit now checks that the firewall is
   active on every link with a zone, and fails if it is not. *Check:* which networks could reach each
-  other, and what the zone of the port should have refused.
+  other, and what the zone of the port or bridge should have refused. After the update that zone applies, on a
+  bridge to its VLANs as well: make sure beforehand that it accepts what they need.
 - **The zone of the port judged the traffic of a VLAN, not the VLAN's own zone,** on network cards that take
   the VLAN tags off. Now the zone of the VLAN alone decides, except on a bridge, with `offload rxvlan true`
   or on a card that cannot keep the tags. *Check:* what the zone of the VLAN should have refused. Read the
