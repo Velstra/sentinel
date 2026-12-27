@@ -236,11 +236,13 @@ let
   # gate found in it, and is what nixpkgs' staging-26.11 already carries: its
   # recipe with only the version and the source changed. Same length, so the
   # store name keeps its length. curl.se's sha256 is fc218681...ebe4b174, and
-  # the signature is Daniel Stenberg's release key. Behaviour: with OpenSSL,
-  # 8.24.0 no longer accepts a server certificate that names its host in the
-  # Common Name only (no subjectAltName).
+  # the signature is Daniel Stenberg's release key. With OpenSSL, 8.24.0 no
+  # longer accepts a server certificate that names its host in the Common Name
+  # only (no subjectAltName). The 1.0 line keeps accepting it: the patch takes
+  # that one upstream commit back, which is not part of any of the fixes.
   curl = assert pkgs.curl.version == "8.23.0";
-    pkgs.curl.overrideAttrs (_: {
+    pkgs.curl.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./security-patches/curl-8.24.0-common-name.patch ];
       version = "8.24.0";
       src = pkgs.fetchurl {
         urls = [
