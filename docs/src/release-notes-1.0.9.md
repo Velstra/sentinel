@@ -159,6 +159,10 @@ the box with the saved configuration; what is not saved is lost.
   Slow TCP under Known limitations can apply to these cards too. The command in the first entry under Security
   names the driver of each card. For virtio, switch the mergeable receive buffers on at the host (QEMU:
   `mrg_rxbuf=on`); the firewall then runs in the driver.
+  - *A bond with such a card, and a VLAN on it in another zone:* after the update the zone of the bond judges
+    the traffic of the VLAN first. What it refuses is dropped, even if the zone of the VLAN accepts it. A
+    commit warns about it, but goes through. Before the update, give both the same zone, or switch the
+    buffers on at the host.
 - **IPv6 without a VLAN tag on a port that carries VLANs.** If such a port has no zone and no
   address, and no routing protocol, service or other setting names it, 1.0.9 switches IPv6 off on it. The same
   goes for a bridge and for the port below a PPPoE line. The VLANs keep their IPv6.
@@ -235,10 +239,13 @@ comes from their source.
   TCP can get very slow over the bridge; see Slow TCP under Known limitations. Have another way in, the console
   of the virtual machine for example.
 
-  From 1.0.9 on the firewall runs in generic mode on such cards and sees every packet. By the source, traffic
-  on Hyper-V and Azure cards (`hv_netvsc`) could pass the firewall as well if the host passes a virtual function
-  through; they are treated the same way now. So are VMware cards (`vmxnet3`): there, by the source, large
-  packets could crash the kernel.
+  From 1.0.9 on the firewall runs in generic mode on such cards and sees every packet. One rest remains: if you
+  add such a card to a bond that had only other cards until then, its traffic can pass unfiltered for up to two
+  seconds, until the firewall has changed the mode of the bond.
+
+  By the source, traffic on Hyper-V and Azure cards (`hv_netvsc`) could pass the firewall as well if the host
+  passes a virtual function through; they are treated the same way now. So are VMware cards (`vmxnet3`): there,
+  by the source, large packets could crash the kernel.
 - **A PPPoE line with a zone was open for up to two seconds after each dial-in.** Until the firewall was active
   on the new link, everything could pass, to the appliance and to the networks behind it. By the source,
   the same held for Wi-Fi and cellular links with a zone. Such links now carry traffic only once the
