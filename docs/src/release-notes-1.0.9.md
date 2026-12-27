@@ -129,6 +129,10 @@ the box with the saved configuration; what is not saved is lost.
 
   On a bridge, and on a card with `offload rxvlan true`, both zones still apply, as in 1.0.8. The same
   goes for a card that cannot keep the tags; a commit warns about it and names the VLANs.
+- **A port or a bridge that got its zone while it was up, after a VLAN on it had one.** In 1.0.8 that zone may
+  have had no effect although the commit reported success, see Security. After the update it applies, on a
+  bridge to its VLANs as well. Before the update, make sure that the zone accepts what these networks and your
+  own access to the box need, or they are cut off.
 - **A VLAN in another zone than its bond, on some bonds.** This concerns the modes `balance-tlb`,
   `balance-alb` and `broadcast`, and the hash policy `vlan+srcmac`. The zone of the bond judges the traffic
   of the VLAN first there. The saved configuration still boots, but the next commit is refused until the
