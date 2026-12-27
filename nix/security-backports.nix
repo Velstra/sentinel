@@ -222,6 +222,25 @@ let
       ];
     });
 
+  # curl: the pin has 8.23.0. 8.24.0 fixes the fifteen High CVEs the image
+  # gate found in it, and is what nixpkgs' staging-26.11 already carries: its
+  # recipe with only the version and the source changed. Same length, so the
+  # store name keeps its length. curl.se's sha256 is fc218681...ebe4b174, and
+  # the signature is Daniel Stenberg's release key. Behaviour: with OpenSSL,
+  # 8.24.0 no longer accepts a server certificate that names its host in the
+  # Common Name only (no subjectAltName).
+  curl = assert pkgs.curl.version == "8.23.0";
+    pkgs.curl.overrideAttrs (_: {
+      version = "8.24.0";
+      src = pkgs.fetchurl {
+        urls = [
+          "https://curl.se/download/curl-8.24.0.tar.xz"
+          "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz"
+        ];
+        hash = "sha256-/CGGgXo5ZsyZVn2l1yhLzV7QU41lSmNPZm6+7uvksXQ=";
+      };
+    });
+
   # CPython 3.14.10 alone fetched FIPS-restricted digests for
   # usedforsecurity=True (CVE-2026-119170, gh-160923); the 3.14 branch commit
   # 7d9da9208f is the whole of 3.14.11's fix.
@@ -257,7 +276,7 @@ in
     description = ''
       Rewrite the system closure to the backported Net-SNMP, libcap, lego,
       dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc,
-      nsncd, OpenSSL, Unbound and CPython builds.
+      nsncd, OpenSSL, Unbound, CPython and curl builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -279,10 +298,11 @@ in
       ++ replace pkgs.nsncd nsncd
       ++ replace pkgs.openssl openssl
       ++ replace pkgs.unbound unbound
-      ++ replace pkgs.python3 python3;
+      ++ replace pkgs.python3 python3
+      ++ replace pkgs.curl curl;
     system.build.securityBackports = {
       inherit net-snmp libxcrypt libcap lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
-        glibcLocales nsncd openssl unbound python3;
+        glibcLocales nsncd openssl unbound python3 curl;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;
