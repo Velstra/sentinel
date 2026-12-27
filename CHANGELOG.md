@@ -147,6 +147,10 @@
   first in the [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
 - **The handbook says that EVPN carries no traffic between boxes yet**, and when
   a connection of a newly blocked address can go on.
+- **With `ebgp-require-policy true`, an eBGP neighbour needs an `import` and an
+  `export` policy for EVPN, FlowSpec, SR Policy and BGP-LS as well.** Without
+  one, no route of these families passes in that direction. `commit` names the
+  neighbours. See the [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.

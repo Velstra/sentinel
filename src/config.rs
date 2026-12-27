@@ -12746,6 +12746,7 @@ impl Appliance {
         out.extend(crate::wren::multiwan_default_warning(self));
         out.extend(crate::wren::replaced_static_warnings(self));
         out.extend(crate::bfd::warnings(self));
+        out.extend(crate::bgp_policy::warnings(self));
         out.extend(crate::openconnect::client_warning(self));
         out.extend(crate::net::pppoe_server_warning(self));
         out.extend(self.compile_contract_warnings());

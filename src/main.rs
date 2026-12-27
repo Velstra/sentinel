@@ -21,6 +21,7 @@ mod api_throttle;
 mod archive;
 mod attached_hooks;
 mod bfd;
+mod bgp_policy;
 mod bond_zones;
 mod boot_entry;
 mod boot_fallback;

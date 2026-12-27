@@ -63,6 +63,22 @@ configuration must carry another protocol, such as the default `boot`.
 
 Match AS numbers with the peer; exchange only explicitly selected prefixes and policies (example at the top).
 
+### A policy for every eBGP neighbour {#bgp-policy}
+
+With `set protocols bgp ebgp-require-policy true` (off by default), an eBGP neighbour exchanges routes only in a direction that has a policy: `import` for what this box takes, `export` for what it sends. This counts for every address family of the session, so also for EVPN, FlowSpec, SR Policy and BGP-LS. iBGP neighbours and members of the same confederation need none.
+
+One policy per direction is enough for all families, and it matches unicast routes only. A route-map without a rule that denies by default therefore keeps unicast routes out and lets the other families pass:
+
+```text
+set policy route-map no-unicast default deny
+set protocols bgp neighbor 192.0.2.2 import no-unicast
+set protocols bgp neighbor 192.0.2.2 export no-unicast
+```
+
+A route-map that names a few unicast prefixes lets every route of the other families pass, too. To keep a family from a neighbour, do not switch it on there.
+
+`commit` warns about a neighbour that carries such a family and lacks a policy. `show ip bgp neighbors` counts the routes not taken for that reason as `policy-denied`.
+
 ### When the link to a neighbour goes down {#fast-external-failover}
 
 The session with a directly connected eBGP neighbour ends at once, and its routes go. If there is no other path anyway, the session can wait for the link instead:

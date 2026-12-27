@@ -28,13 +28,40 @@ says what an operator has to know **before** upgrading.
   set pki certificate vpn-2027 usage server
   ```
 
-- **BGP with `ebgp-require-policy true`: an eBGP neighbour needs an `import` and an
-  `export` filter for every address family.** Without them, EVPN, FlowSpec, SR Policy
-  and BGP-LS routes are neither taken nor sent, as unicast routes already were. One
-  filter per direction counts for all families. Filters judge unicast routes only: one
-  that rejects everything keeps unicast out and lets the other families pass, and one
-  that names only unicast prefixes lets all other negotiated families pass unfiltered.
-  Without `ebgp-require-policy`, nothing changes.
+- **BGP with `ebgp-require-policy true`: every eBGP neighbour needs a policy in both
+  directions, for all its address families.** So far this held for unicast routes. It now
+  holds for EVPN, FlowSpec, SR Policy and BGP-LS as well. Nothing changes without
+  `ebgp-require-policy`, which is off by default, and for iBGP neighbours.
+
+  What a neighbour without a policy loses, while its session stays up:
+  - without `import`, the box takes none of its routes. With `flowspec-enforce`, the
+    drop rules it announces no longer filter anything here.
+  - without `export`, it gets none from this box: no EVPN routes, no FlowSpec rules, no SR
+    policies and no topology (BGP-LS).
+
+  To see before the upgrade whether this concerns you:
+
+  ```sh
+  sentinel show configuration commands \
+    | grep -E 'ebgp-require-policy|bgp neighbor .* (remote-as|evpn|flowspec|srpolicy|link-state|import|export) '
+  ```
+
+  It does if `ebgp-require-policy true` is there, and a neighbour with another `remote-as`
+  has `evpn`, `flowspec`, `srpolicy` or `link-state` but not both `import` and `export`.
+  Give it the missing ones before the upgrade. If it is to exchange no unicast routes:
+
+  ```text
+  set policy route-map no-unicast default deny
+  set protocols bgp neighbor 192.0.2.2 import no-unicast
+  set protocols bgp neighbor 192.0.2.2 export no-unicast
+  commit
+  save
+  ```
+
+  One policy per direction is enough for all families, and it matches unicast routes only.
+  A route-map for a few unicast prefixes therefore lets all routes of the other families
+  pass. After the upgrade, `commit` names the neighbours that lack a policy, and
+  `sentinel show ip bgp neighbors` counts the routes not taken as `policy-denied`.
 
 - **Routers that need to be upgraded together:** both ends of a BGP session with an
   `ao-key`, of an iBGP session between loopback addresses with BFD, of an OSPF link
