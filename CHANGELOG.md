@@ -1,6 +1,17 @@
 # Changelog
 
-## [1.0.9]
+## [1.0.9] - 2026-12-28
+
+See the [1.0.9 release notes](docs/src/release-notes-1.0.9.md) for what to do first and before upgrading.
+
+### Security
+
+This release closes security faults of 1.0.0 to 1.0.8: links, VLANs and bonds
+with a zone that were not filtered at times, untagged IPv6 on trunk ports,
+connections of listed addresses that went on, TCP-AO keys whose last four
+characters did not count, and updates that were refused after one was undone. The
+release notes say for each what was possible, who is affected and what to check.
+They also list what is still open. The entries below say what changed.
 
 ### Fixed
 
@@ -8,13 +19,10 @@
   image had used up its boot tries and the box was back on the previous one,
   every further update was refused, on the command line and in the console,
   because the failed image was still taken for the next to boot.
-- **A tick list in the console keeps every entry.** Staging a form dropped the
-  entries its lists did not offer, even if nothing else was changed: interfaces
-  that are not declared under `interface` in routing protocols, VRFs, VRRP
-  tracking, intrusion detection and interface groups, user groups with accounts
-  that do not exist, redistribution from `ripng` or `ospf3`, and both member
-  addresses of an HA witness. The uplinks of a multi-WAN policy, best first,
-  were put into another order. Such an entry is now listed and ticked, an
+- **A tick list in the console keeps every entry.** Staging a form could drop
+  entries its lists did not offer, even if nothing else was changed, and could
+  change the order of the uplinks in a multi-WAN policy. The release notes name
+  the lists and what to check. Such an entry is now listed and ticked, an
   interface or account that does not exist is marked as not declared, an
   unchanged list stays as it is, and the witness members are typed as addresses.
 - **Console: `Apply` could stop working until the page was reloaded** when two
@@ -154,9 +162,10 @@
   with a message in the journal, in `show system` and in `configure`. The next
   commit asks for another bond mode or the same zone.
 - **Routing and data plane fixes.** Wren moves to 810c47d and Fabric to 6a3989e,
-  both on their release/0.5 branches; their versions stay 0.5.0. Fabric also
-  gets a fix for its connection table. The 1.0.9 release notes say what changes
-  for you.
+  both on their release/0.5 branches; their versions stay 0.5.0. Among them: an
+  address on the blocklist can no longer go on with a connection it had opened
+  before, with one exception, and the whole TCP-AO key counts. The 1.0.9 release
+  notes say what changes for you.
 
 ### Changed
 
@@ -171,11 +180,15 @@
 
 ### Known limitations
 
+The release notes list all of them, the open security-relevant points first.
+
 - The zone of `vpn openconnect` and the default action of the firewall do not
   apply to what the VPN clients send. The same goes for the subscribers of
   `services pppoe-server`. A commit says so. Rules with `direction out` on the
   zone they go to do apply: they close the ports they name on the hosts behind
   the appliance, not the services of the appliance itself.
+- EVPN exchanges routes, but does not carry traffic between boxes yet
+  (1.0.0 to 1.0.9).
 
 ## [1.0.8]
 
