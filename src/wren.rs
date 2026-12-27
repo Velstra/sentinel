@@ -7,8 +7,10 @@
 //! `[protocols] router-id`. Serialized field order keeps the top-level scalar
 //! (`router-id`) before the `[[static]]` / `[bgp]` tables, as TOML requires.
 
-use crate::config::Appliance;
+use crate::config::{Appliance, StaticRoute};
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 
 /// The Wren daemon's top-level config, serialized to `/run/sentinel/wren.toml`.
 #[derive(Debug, Serialize)]
@@ -642,6 +644,99 @@ impl WrenConfig {
     }
 }
 
+/// Metric of a static IPv4 default route beside multi-WAN. The multi-WAN daemon
+/// owns the default route without a metric in the main table. Wren would write a
+/// static one to that same place, and put it back every time multi-WAN replaced
+/// it. With a metric it stays behind multi-WAN's route, also behind those of
+/// DHCP leases, and is used while no uplink has a link.
+const MULTIWAN_STATIC_DEFAULT_METRIC: u32 = 4000;
+
+/// Whether `route` is an IPv4 default route in the main table.
+fn is_main_v4_default(route: &StaticRoute) -> bool {
+    let is_v4_default = route
+        .prefix
+        .split_once('/')
+        .is_some_and(|(addr, len)| addr.parse::<Ipv4Addr>().is_ok() && len.parse() == Ok(0u8));
+    is_v4_default && route.vrf.is_none()
+}
+
+/// Whether `route` would take the place of multi-WAN's default route: an IPv4
+/// default in the main table without a metric of its own.
+fn collides_with_multiwan(appliance: &Appliance, route: &StaticRoute) -> bool {
+    !appliance.multiwan.uplinks.is_empty()
+        && is_main_v4_default(route)
+        && route.metric.unwrap_or(0) == 0
+}
+
+/// The metric wren gets for a static route: the configured one, except beside
+/// multi-WAN ([`collides_with_multiwan`]).
+fn static_metric(appliance: &Appliance, route: &StaticRoute) -> Option<u32> {
+    if collides_with_multiwan(appliance, route) {
+        Some(MULTIWAN_STATIC_DEFAULT_METRIC)
+    } else {
+        route.metric
+    }
+}
+
+/// Says at commit which static routes have no effect. Wren holds one static route per
+/// prefix and routing table, and each replaces the one before it, whatever their
+/// metrics and distances. A saved configuration has to keep loading, so this is not
+/// refused.
+pub(crate) fn replaced_static_warnings(appliance: &Appliance) -> Vec<String> {
+    let mut routes: BTreeMap<_, Vec<&StaticRoute>> = BTreeMap::new();
+    for route in &appliance.protocols.statics {
+        let network = crate::compile::network_of(&route.prefix);
+        let network = network.unwrap_or_else(|| route.prefix.clone());
+        routes.entry((&route.vrf, network)).or_default().push(route);
+    }
+    let mut warnings = Vec::new();
+    for ((vrf, network), routes) in routes {
+        let [_, .., last] = routes.as_slice() else {
+            continue;
+        };
+        // [`multiwan_default_warning`] says what happens to this one.
+        if collides_with_multiwan(appliance, last) {
+            continue;
+        }
+        let in_vrf = vrf.as_ref().map(|v| format!(" in vrf {v}"));
+        let target = match (&last.via, &last.dev) {
+            (Some(via), _) => format!("via {via}"),
+            (None, Some(dev)) => format!("dev {dev}"),
+            (None, None) => "blackhole".to_owned(),
+        };
+        warnings.push(format!(
+            "protocols static {network}{}: of the {} routes to this prefix only the last one \
+             ({target}) is used. Metric and distance do not make the others a fallback, so \
+             nothing takes over when it fails. Delete the prefix and set the route you want \
+             once; for a failover between uplinks use multi-WAN",
+            in_vrf.unwrap_or_default(),
+            routes.len(),
+        ));
+    }
+    warnings
+}
+
+/// Says at commit what multi-WAN does to a static default route.
+pub(crate) fn multiwan_default_warning(appliance: &Appliance) -> Option<String> {
+    // Of several, the last one is used.
+    let mut defaults = appliance.protocols.statics.iter().rev();
+    let route = defaults
+        .find(|r| is_main_v4_default(r))
+        .filter(|r| collides_with_multiwan(appliance, r))?;
+    let effect = if route.blackhole {
+        "discards"
+    } else {
+        "carries"
+    };
+    Some(format!(
+        "protocols static {}: multi-WAN sets the IPv4 default route, so this one is installed \
+         with metric {MULTIWAN_STATIC_DEFAULT_METRIC} and {effect} traffic only while no uplink \
+         has a link. A metric of your own orders it among the fallbacks, always behind \
+         multi-WAN; the check targets and priorities of the uplinks decide where traffic goes",
+        route.prefix
+    ))
+}
+
 /// Compile the appliance's routing config into a Wren config. The BGP router-id
 /// falls back to the global `[protocols] router-id` when unset.
 pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
@@ -654,7 +749,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
             prefix: s.prefix.clone(),
             via: s.via.clone(),
             dev: s.dev.clone(),
-            metric: s.metric,
+            metric: static_metric(appliance, s),
             vrf: s.vrf.clone(),
             blackhole: s.blackhole,
             distance: s.distance,
@@ -1542,6 +1637,172 @@ via = "192.168.1.254"
         assert!(out.contains("[[static]]"), "{out}");
         assert!(out.contains("prefix = \"0.0.0.0/0\""), "{out}");
         assert!(out.contains("via = \"192.168.1.254\""), "{out}");
+    }
+
+    /// The compiled static routes and the multi-WAN warning of a box with
+    /// `uplinks` uplinks and one static `route`.
+    fn static_beside_multiwan(uplinks: usize, route: &str) -> (WrenStatic, Option<String>) {
+        let uplinks: String = (0..uplinks)
+            .map(|n| format!("[[multiwan.uplink]]\ninterface = \"eth{n}\"\n"))
+            .collect();
+        let toml = format!(
+            "[system]\nhostname = \"r1\"\n\
+             [[interface]]\nname = \"eth0\"\naddress = \"192.0.2.2/24\"\n\
+             [[interface]]\nname = \"eth1\"\naddress = \"198.51.100.2/24\"\n\
+             {uplinks}[[protocols.vrf]]\nname = \"blue\"\ntable = 100\n\
+             [[protocols.static]]\n{route}\n"
+        );
+        let appliance = Appliance::from_toml(&toml).unwrap();
+        let warning = multiwan_default_warning(&appliance);
+        assert_eq!(
+            appliance
+                .warnings()
+                .iter()
+                .any(|w| w.contains("metric 4000")),
+            warning.is_some()
+        );
+        (compile_wren(&appliance).statics.remove(0), warning)
+    }
+
+    #[test]
+    fn a_static_default_leaves_the_place_of_the_multiwan_route() {
+        // As the setup wizard writes it, and the other ways to say the same.
+        for route in [
+            "prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"",
+            "prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"\nmetric = 0",
+            "prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"\ndistance = 200",
+            "prefix = \"0.0.0.0/0\"\nblackhole = true",
+        ] {
+            let (compiled, warning) = static_beside_multiwan(2, route);
+            assert_eq!(compiled.metric, Some(4000), "{route}");
+            let warning = warning.unwrap();
+            assert!(warning.contains("static 0.0.0.0/0"), "{warning}");
+            assert_eq!(
+                warning.contains("discards traffic"),
+                compiled.blackhole,
+                "{warning}"
+            );
+            // Without an uplink nothing else sets the default route.
+            let (compiled, warning) = static_beside_multiwan(0, route);
+            assert_ne!(compiled.metric, Some(4000), "{route}");
+            assert_eq!(warning, None, "{route}");
+        }
+    }
+
+    #[test]
+    fn warns_that_only_the_last_static_route_for_a_prefix_counts() {
+        let warnings = |routes: &[&str]| {
+            let routes: String = routes
+                .iter()
+                .map(|r| format!("[[protocols.static]]\n{r}\n"))
+                .collect();
+            let appliance = Appliance::from_toml(&format!(
+                "[system]\nhostname = \"r1\"\n\
+                 [[interface]]\nname = \"eth0\"\naddress = \"192.0.2.2/24\"\n\
+                 [[protocols.vrf]]\nname = \"blue\"\ntable = 100\n{routes}"
+            ))
+            .unwrap();
+            let warnings = replaced_static_warnings(&appliance);
+            for warning in &warnings {
+                assert!(appliance.warnings().contains(warning), "{warning}");
+            }
+            warnings
+        };
+        let first = "prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"\nmetric = 10";
+        let last = "prefix = \"0.0.0.0/0\"\nvia = \"198.51.100.1\"\nmetric = 20";
+        let other = "prefix = \"10.0.0.0/8\"\ndev = \"eth0\"";
+
+        let found = warnings(&[first, other, last]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("static 0.0.0.0/0"), "{found:?}");
+        assert!(
+            found[0].contains("the last one (via 198.51.100.1)"),
+            "{found:?}"
+        );
+        assert!(found[0].contains("multi-WAN"), "{found:?}");
+        // Wren ignores the host bits, and equal routes are no different.
+        let found = warnings(&["prefix = \"10.1.2.3/8\"\nblackhole = true", other, other]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("3 routes"), "{found:?}");
+        assert!(found[0].contains("the last one (dev eth0)"), "{found:?}");
+        // The same prefix in another routing table is another route.
+        let blue = format!("{last}\nvrf = \"blue\"");
+        assert_eq!(warnings(&[first, &blue, other]), Vec::<String>::new());
+        let found = warnings(&[first, &blue, &blue]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("in vrf blue"), "{found:?}");
+    }
+
+    #[test]
+    fn multiwan_alone_warns_about_the_default_it_replaces() {
+        let replaced = |uplinks: &str, metric: &str| {
+            let route =
+                |via| format!("[[protocols.static]]\nprefix = \"0.0.0.0/0\"\nvia = \"{via}\"\n");
+            let appliance = Appliance::from_toml(&format!(
+                "[system]\nhostname = \"r1\"\n\
+                 [[interface]]\nname = \"eth0\"\naddress = \"192.0.2.2/24\"\n\
+                 {uplinks}{}{metric}{}{metric}",
+                route("192.0.2.1"),
+                route("192.0.2.254"),
+            ))
+            .unwrap();
+            let multiwan = multiwan_default_warning(&appliance).is_some();
+            (multiwan, replaced_static_warnings(&appliance).len())
+        };
+        let uplink = "[[multiwan.uplink]]\ninterface = \"eth0\"\n";
+        assert_eq!(replaced(uplink, ""), (true, 0));
+        // Multi-WAN says nothing about these.
+        assert_eq!(replaced(uplink, "metric = 50\n"), (false, 1));
+        assert_eq!(replaced("", ""), (false, 1));
+    }
+
+    #[test]
+    fn of_several_defaults_the_one_that_is_used_decides_the_warning() {
+        let warnings = |first: &str, last: &str| {
+            let route = "[[protocols.static]]\nprefix = \"0.0.0.0/0\"\n";
+            let appliance = Appliance::from_toml(&format!(
+                "[system]\nhostname = \"r1\"\n\
+                 [[interface]]\nname = \"eth0\"\naddress = \"192.0.2.2/24\"\n\
+                 [[multiwan.uplink]]\ninterface = \"eth0\"\n\
+                 {route}{first}\n{route}{last}\n",
+            ))
+            .unwrap();
+            let replaced = replaced_static_warnings(&appliance);
+            (multiwan_default_warning(&appliance), replaced)
+        };
+        let (via, own) = ("via = \"192.0.2.1\"", "via = \"192.0.2.9\"\nmetric = 50");
+        let (multiwan, replaced) = warnings("blackhole = true", via);
+        assert!(multiwan.unwrap().contains("carries traffic"));
+        assert!(replaced.is_empty(), "{replaced:?}");
+        let (multiwan, replaced) = warnings(via, "blackhole = true");
+        assert!(multiwan.unwrap().contains("discards traffic"));
+        assert!(replaced.is_empty(), "{replaced:?}");
+        // The metric of its own keeps this one out of multi-WAN's place.
+        let (multiwan, replaced) = warnings(via, own);
+        assert_eq!(multiwan, None);
+        assert_eq!(replaced.len(), 1, "{replaced:?}");
+        assert!(replaced[0].contains("via 192.0.2.9"), "{replaced:?}");
+        assert_eq!(warnings(own, via).1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn other_static_routes_keep_their_metric_beside_multiwan() {
+        for (route, metric) in [
+            (
+                "prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"\nmetric = 50",
+                Some(50),
+            ),
+            (
+                "prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"\nvrf = \"blue\"",
+                None,
+            ),
+            ("prefix = \"::/0\"\nvia = \"2001:db8::1\"", None),
+            ("prefix = \"0.0.0.0/1\"\nvia = \"192.0.2.1\"", None),
+        ] {
+            let (compiled, warning) = static_beside_multiwan(2, route);
+            assert_eq!(compiled.metric, metric, "{route}");
+            assert_eq!(warning, None, "{route}");
+        }
     }
 
     #[test]

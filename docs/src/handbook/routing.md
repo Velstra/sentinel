@@ -45,6 +45,13 @@ set protocols static 192.168.50.0/24 via 10.0.0.254
 set protocols static 2001:db8:50::/48 via 2001:db8:0:1::254
 ```
 
+There is one static route per prefix and VRF. If a configuration file or an API
+document holds several for the same prefix, the last one is used, whatever their
+metrics and distances, and a commit warns about it. A second one with a higher
+metric is not a backup: use [multi-WAN](multiwan.md) for a failover between
+uplinks. `distance` ranks a static route against routes to the same prefix from
+other protocols.
+
 Routes belong in the configuration. Wren owns every kernel route tagged with a
 protocol it uses (`static`, `bgp`, `ospf`, `rip`, `isis`, `babel`) and removes
 any it did not install at its next reconcile, so a route added by hand with
@@ -66,6 +73,22 @@ set protocols ospf redistribute static
 
 set protocols ospf3 interface eth1 area 0.0.0.0     # IPv6
 ```
+
+### A link that comes up late {#late-links}
+
+OSPF, RIP, Babel and IS-IS look for their interfaces when the routing daemon
+starts. If a link gets its carrier or address only later, does not exist yet, or
+is a PPPoE line that dials in anew, the appliance restarts the routing daemon
+once the link has been usable for a few seconds. All routing sessions of the box
+are gone for a moment then. The same link causes at most one restart in ten
+minutes, so OSPF may stay off that long on a line that reconnects all the time.
+`show system` names the link and the time of the last restart, and
+`journalctl -u sentinel-routing-watch` all of them.
+
+On the active member of an HA pair the restart hands the virtual addresses to the
+other member, and back if the member preempts. With a witness the restarted member
+can also be the first to get them again. Nobody answers for them until one of the
+two has them.
 
 ## RIP / RIPng / Babel / IS-IS
 
@@ -91,6 +114,22 @@ set protocols vrrp lan-vip prefix-length 24
 ## BFD
 
 Match the session on both ends; confirm its state before coupling it to route withdrawal.
+
+```text
+set protocols bgp neighbor 10.0.0.2 bfd true
+
+set firewall rule bfd-wan from wan
+set firewall rule bfd-wan proto udp
+set firewall rule bfd-wan port 3784
+set firewall rule bfd-wan source 10.0.0.2/32
+set firewall rule bfd-wan action accept
+```
+
+**BFD needs a firewall rule** in a zone that drops by default. The neighbour sends its BFD packets from a port of its own, so they are not the answer to ours, and connection tracking does not admit them. Without the rule the session stays Down while the routing protocol runs, and a failure is noticed only by that protocol's own timers. `commit` names the zone and prints the lines to set; it opens nothing by itself. It stays silent where it cannot tell, for example on a link with DHCP. With `echo true`, UDP 3785 needs a rule as well.
+
+The rule names the neighbour as its source: a BGP neighbour by its address, the neighbours of an IGP by the subnet of the link, or by `fe80::/10` for OSPFv3 and Babel. A rule names one address end, so it also lets that source through to port 3784 of a host behind this box. Everybody else stays out of both.
+
+BGP itself needs TCP 179 on the end that accepts the connection. The end that opens it gets the answers without a rule, so BGP can be up while BFD is not. With `passive true` an end opens no connection and always needs the rule.
 
 ## VRFs, multicast & policy
 
@@ -196,6 +235,10 @@ set evpn ip-vrf blue l3-vni 10999
 set evpn ip-vrf blue advertise-prefix 10.20.0.0/24
 set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 ```
+
+### Firewall rules for tunnel traffic
+
+Traffic that arrives through the tunnel enters by the underlay zone. A rule on the tenant zone reaches it only with `direction out` or `both`; without a direction it covers what the local tenant port sends. See [rule directions](firewall.md).
 
 ### What is refused, and why
 

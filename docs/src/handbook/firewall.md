@@ -102,6 +102,8 @@ set firewall rule mgmt-ssh action accept
 
 So `from wan proto tcp port 25 action drop` keeps SMTP out without stopping LAN hosts from sending mail.
 
+Traffic that arrives through an [EVPN tunnel](routing.md#evpn-one-tenant-network-across-several-boxes) enters by the underlay zone. A rule on the tenant zone reaches it only with `direction out` or `both`; without a direction it covers what the local tenant port sends.
+
 **A rule without `proto` is a zone default**, not a data-plane rule: `from lan action accept` sets zone `lan`'s default to accept. It cannot be narrowed (`to`, `source`, `destination`, groups, `family`, `direction` and `log` on it are refused), and it is refused itself when the zone sets `default-action` explicitly.
 
 **Overlapping rules** on the same zone, protocol, port and address hold one verdict: the stricter wins (`reject`, then `drop`, then `accept`), in either order, and `sentinel trace` reports that rule. Where the winner's `family` or `direction` does not cover the other's, `config check` says which part is not enforced; between two drop/reject rules the one entry covers both scopes instead, so what either denies stays denied.
@@ -222,7 +224,7 @@ Countries select prefixes from the GeoIP database in the image; review its cover
 - **Not stopped:** LAN hosts reaching listed addresses; the answers are let back in. There is no outbound blocklist in this release: use `direction out` rules for the protocols and ports concerned.
 - **Newly listed** addresses lose the connections they opened at once, but keep answering ones opened towards them. On a `stateful false` zone there is no connection to answer, so they cannot answer anything.
 
-The global blocklist (`set firewall blocklist`) works the same on every zone. Each zone's policy carries its own copy of the global blocklist and global GeoIP countries, so a global entry costs one data-plane entry per zone plus one; `config check` refuses a total over the [blocklist capacity](#inspect-state-map-occupancy).
+The global blocklist (`set firewall global block`) works the same on every zone. Each zone's policy carries its own copy of the global blocklist and global GeoIP countries, so a global entry costs one data-plane entry per zone plus one; `config check` refuses a total over the [blocklist capacity](#inspect-state-map-occupancy).
 
 ## Source validation (anti-spoofing)
 

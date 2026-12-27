@@ -205,6 +205,11 @@ fn millis(ms: u32) -> String {
     format!("{ms}ms")
 }
 
+/// Milliseconds between the carrier checks of a bond that configures none. The
+/// kernel's own default is not to check (except for LACP and the tlb/alb modes),
+/// and then a member that lost its cable stays in use.
+const BOND_MII_INTERVAL: u32 = 100;
+
 /// The interfaces whose device this box creates through the virtual-L2 netdev
 /// renderer: bridges, bonds, dummies and route-based IPsec links.
 ///
@@ -273,7 +278,12 @@ fn virtual_l2_netdev_body(iface: &Interface) -> String {
             if let Some(n) = b.min_links {
                 body.push_str(&format!("MinLinks={n}\n"));
             }
-            if let Some(ms) = b.mii_interval {
+            // Carrier checks unless ARP monitoring is configured: the kernel
+            // does one or the other, and refuses to create a bond asked for both.
+            let mii = b
+                .mii_interval
+                .or_else(|| b.arp_interval.is_none().then_some(BOND_MII_INTERVAL));
+            if let Some(ms) = mii {
                 body.push_str(&format!("MIIMonitorSec={}\n", millis(ms)));
             }
             // ARP monitoring notices the failure carrier detection misses: a link
@@ -968,19 +978,19 @@ fn ppp_secrets_safe(ifaces: &[Interface], bng: &PppoeServer) -> Result<()> {
 /// down neither receives nor transmits, so nothing crosses it before the
 /// firewall can see it, in either address family, however long the agent takes
 /// to notice. The agent is told which links these are (`activate` in its
-/// configuration) and raises each once hooked. Links networkd does not raise
-/// are not held, because it cannot hold them: pppd raises its own session,
-/// ModemManager the modem's link, hostapd the radio.
+/// configuration) and raises each once hooked.
+///
+/// A radio and a modem's link are held too: networkd raises whatever matches a
+/// `.network` file of its own, long before hostapd or ModemManager gets to it.
+/// Those programs can raise the link as well, so they wait for the hooks
+/// ([`crate::hook_wait`]). A PPPoE session has no `.network` file; there pppd
+/// alone waits.
 ///
 /// The cost is deliberate: with the agent not running, a held link stays down.
 /// An unzoned interface is never filtered and never held, which is what keeps
 /// out-of-band management reachable then.
 pub(crate) fn held_until_attached(iface: &Interface) -> bool {
-    !iface.disabled
-        && iface.zone.is_some()
-        && !iface.is_pppoe()
-        && iface.wwan.is_none()
-        && iface.wireless.is_none()
+    !iface.disabled && iface.zone.is_some() && !iface.is_pppoe()
 }
 
 /// The DHCP server as it is rendered: the configured one, with the segment's
@@ -3112,6 +3122,11 @@ fn is_active_pppoe(iface: &Interface) -> bool {
     iface.is_pppoe() && !iface.disabled
 }
 
+/// The script that holds a zoned session until its link is filtered, or ends it
+/// (`sentinel await-hooks`; installed by the image). The unit does not start a
+/// session whose script is missing: pppd would go on without a word.
+const PPPOE_PRE_UP: &str = "/etc/sentinel/pppoe-pre-up";
+
 fn pppoe_peer_body(iface: &Interface) -> String {
     let p = iface
         .pppoe
@@ -3139,6 +3154,15 @@ fn pppoe_peer_body(iface: &Interface) -> String {
     body.push_str(
         "noipdefault\ndefaultroute\npersist\nusepeerdns\nnoauth\nlcp-echo-interval 20\nlcp-echo-failure 3\n",
     );
+    // Every session is a new device, which the data plane has yet to hook. pppd
+    // waits for `net-init` before it negotiates anything, so a provider sees no
+    // login that could not lead to a line. It waits for `net-pre-up` before it
+    // negotiates any address, in case a hook is gone by then: IPv6CP raises the
+    // link while an `ip-pre-up` still runs.
+    if iface.zone.is_some() {
+        body.push_str(&format!("net-init-script {PPPOE_PRE_UP}\n"));
+        body.push_str(&format!("net-pre-up-script {PPPOE_PRE_UP}\n"));
+    }
     body
 }
 
@@ -3187,6 +3211,16 @@ fn ppp_secrets_body(ifaces: &[Interface], bng: &PppoeServer) -> Option<String> {
 /// see in a subscriber's log.
 fn server_name(bng: &PppoeServer) -> String {
     bng.ac_name.clone().unwrap_or_else(system::current_hostname)
+}
+
+/// What a commit says about the sessions of the subscribers.
+pub(crate) fn pppoe_server_warning(appliance: &Appliance) -> Option<String> {
+    appliance.services.pppoe_server.runnable().then(|| {
+        "services pppoe-server: zones and their default action do not apply to what the \
+         subscribers send. To close a port behind the appliance to them, use a drop rule with \
+         `direction out` on the zone they go to"
+            .into()
+    })
 }
 
 /// The pppd options every accepted session runs with.
@@ -3755,8 +3789,9 @@ fn multiwan_script_body(mw: &MultiWan) -> Option<String> {
 /// The Multi-WAN daemon's fixed logic, appended after the per-uplink arrays.
 /// `gw_of` resolves a runtime (DHCP) gateway from the link's learned default
 /// route; `setup` programs each uplink's table + a source `ip rule`; `apply`
-/// rebuilds the `main` default from the healthy uplinks; the loop probes and
-/// reprograms on any state change.
+/// brings the `main` default in line with the usable uplinks. The loop probes
+/// the uplinks that are due and then does all of it again, whether or not
+/// anything changed.
 const MULTIWAN_LOGIC: &str = r#"
 N=${#IF[@]}
 NP=${#PNM[@]}
@@ -3765,6 +3800,13 @@ NP=${#PNM[@]}
 # any reachability test and useless for a call, and steering exists to tell the
 # two apart.
 declare -a UP SLA FAILC RISEC NEXT RTT JTR LSS
+# What the link of uplink i offers right now (see `look`), whether it ever had a
+# carrier, whether it answered its last probe, and its line for `show multiwan`.
+declare -a HOP SRC CAR SEEN ANSWERED STAT
+declare -A SAID
+# The longest the loop sleeps: a missing route is put back within this time,
+# however slowly the uplinks are probed.
+MAXSLEEP=5
 now=$(date +%s)
 # NEXT[i] is the epoch second uplink i is next due to be probed; seeding it to
 # `now` makes every uplink due on the first pass, then each reschedules itself
@@ -3772,28 +3814,72 @@ now=$(date +%s)
 for ((i=0;i<N;i++)); do
   UP[i]=1; SLA[i]=1; FAILC[i]=0; RISEC[i]=0; NEXT[i]=$now
   RTT[i]=0; JTR[i]=0; LSS[i]=0
+  HOP[i]=""; SRC[i]=""; CAR[i]=0; SEEN[i]=0; ANSWERED[i]=0; STAT[i]=""
 done
+
+# Log message $2 about subject $1, once until it changes: every step here is
+# repeated each round, and so would its error be.
+say() {
+  [ "${SAID[$1]:-}" = "$2" ] && return
+  SAID[$1]=$2
+  [ -z "$2" ] || echo "$2" >&2
+}
+
+# Run a command for subject $1; log what it is for ($2) and its error if it fails.
+try() {
+  local key=$1 what=$2 err
+  shift 2
+  if err=$("$@" 2>&1); then say "$key" ""; return 0; fi
+  say "$key" "$what: ${err//$'\n'/; }"
+  return 1
+}
 
 gw_of() { # echo the gateway for uplink $1 (static, or learned from the link)
   local i=$1
   if [ -n "${GW[i]}" ]; then echo "${GW[i]}"; return; fi
-  ip -4 route show default dev "${IF[i]}" 2>/dev/null | awk '/via/{print $3; exit}'
+  # The lease's own route first; then another one, which may be ours, from the
+  # lease before; then the uplink's own table. Next hops of a multipath route
+  # are left out: it is listed for each of its links, with all of them.
+  { ip -4 route show default dev "${IF[i]}"; ip -4 route show default dev "${IF[i]}" table "${TB[i]}"; } 2>/dev/null \
+    | awk '/^default via/{ if (/proto dhcp/) { d = $3; exit } if (g == "") g = $3 } END { print (d != "" ? d : g) }'
 }
 
+# Read what the link of uplink $1 offers: carrier, own address and next hop. An
+# address and a DHCP gateway come and go while the daemon runs, and at boot they
+# usually come after it has started.
+look() {
+  local i=$1 gw c="" flags=0
+  { read -r c < "/sys/class/net/${IF[i]}/carrier"; } 2>/dev/null
+  { read -r flags < "/sys/class/net/${IF[i]}/flags"; } 2>/dev/null
+  if [ "$c" = 1 ]; then CAR[i]=1; SEEN[i]=1; else CAR[i]=0; fi
+  SRC[i]=$(ip -4 -o addr show dev "${IF[i]}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+  gw=$(gw_of "$i")
+  if [ -n "$gw" ]; then HOP[i]="via $gw dev ${IF[i]}"
+  elif (( flags & 0x10 )); then HOP[i]="dev ${IF[i]}"   # point-to-point (PPPoE): no gateway
+  else HOP[i]=""; fi
+}
+
+usable() { [ "${CAR[$1]}" = 1 ] && [ -n "${SRC[$1]}" ] && [ -n "${HOP[$1]}" ]; }
+
 setup() {
+  local i
   for ((i=0;i<N;i++)); do
-    local gw src
-    gw=$(gw_of "$i")
-    if [ -n "$gw" ]; then
-      ip route replace default via "$gw" dev "${IF[i]}" table "${TB[i]}" 2>/dev/null || true
+    look "$i"
+    if ! usable "$i"; then
+      if [ "${CAR[i]}" = 0 ]; then say "link$i" "uplink ${IF[i]}: no carrier"
+      elif [ -z "${SRC[i]}" ]; then say "link$i" "uplink ${IF[i]}: no IPv4 address yet"
+      else say "link$i" "uplink ${IF[i]}: no gateway learned yet"; fi
+      continue
     fi
+    say "link$i" "uplink ${IF[i]}: ready, ${HOP[i]}"
+    # shellcheck disable=SC2086
+    try "table$i" "uplink ${IF[i]}: cannot set the default route of table ${TB[i]}" \
+      ip route replace default ${HOP[i]} table "${TB[i]}"
     # Source-based PBR: traffic from this uplink's own address egresses via its
     # table, so a reply to an inbound connection returns out the same uplink.
-    src=$(ip -4 -o addr show dev "${IF[i]}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
-    if [ -n "$src" ]; then
-      ip rule del from "$src" lookup "${TB[i]}" 2>/dev/null || true
-      ip rule add from "$src" lookup "${TB[i]}" priority $((1000 + i)) 2>/dev/null || true
-    fi
+    ip rule del from "${SRC[i]}" lookup "${TB[i]}" 2>/dev/null || true
+    try "rule$i" "uplink ${IF[i]}: cannot add the rule for its own address" \
+      ip rule add from "${SRC[i]}" lookup "${TB[i]}" priority $((1000 + i))
   done
 }
 
@@ -3804,7 +3890,8 @@ setup() {
 check() {
   local i=$1 t out loss avg mdev
   SLA[i]=1
-  [ -z "${TGT[i]}" ] && return 0   # no targets ⇒ link-state only, assume up
+  if [ "${CAR[i]}" = 0 ]; then SLA[i]=0; return 1; fi
+  [ -z "${TGT[i]}" ] && return 0   # no targets ⇒ link state only
   for t in ${TGT[i]}; do
     out=$(ping -I "${IF[i]}" -c "${PRB[i]}" -W "${TMO[i]}" "$t" 2>/dev/null) || continue
     loss=$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9]\+\)% packet loss.*/\1/p' | head -n1)
@@ -3842,42 +3929,98 @@ steer() {
     ip rule del priority "$prio" 2>/dev/null || true
     if [ "$best" -ge 0 ]; then
       # shellcheck disable=SC2086
-      ip rule add ${PSEL[p]} lookup "${TB[best]}" priority "$prio" 2>/dev/null || true
+      try "policy$p" "policy ${PNM[p]}: cannot add its rule" \
+        ip rule add ${PSEL[p]} lookup "${TB[best]}" priority "$prio"
       echo "${PNM[p]} ${IF[best]}" >> /run/sentinel/multiwan/steering.new 2>/dev/null || true
     else
       # Strict, and nothing qualified: refuse to send it rather than send it
       # somewhere that does not meet what was asked for.
       # shellcheck disable=SC2086
-      ip rule add ${PSEL[p]} blackhole priority "$prio" 2>/dev/null || true
+      try "policy$p" "policy ${PNM[p]}: cannot add its rule" \
+        ip rule add ${PSEL[p]} blackhole priority "$prio"
       echo "${PNM[p]} (none — held)" >> /run/sentinel/multiwan/steering.new 2>/dev/null || true
     fi
   done
   mv -f /run/sentinel/multiwan/steering.new /run/sentinel/multiwan/steering 2>/dev/null || true
 }
 
-apply() {
-  if [ "$MODE" = "load-balance" ]; then
-    local args=() gw
-    for ((i=0;i<N;i++)); do
-      [ "${UP[i]}" = 1 ] || continue
-      gw=$(gw_of "$i"); [ -n "$gw" ] || continue
-      args+=(nexthop via "$gw" dev "${IF[i]}" weight "${WT[i]}")
-    done
-    if [ ${#args[@]} -gt 0 ]; then ip route replace default "${args[@]}" 2>/dev/null || true; fi
-  else
-    local best=-1 bestpr=2147483647 gw
-    for ((i=0;i<N;i++)); do
-      [ "${UP[i]}" = 1 ] || continue
-      if [ "${PR[i]}" -lt "$bestpr" ]; then best=$i; bestpr=${PR[i]}; fi
-    done
-    if [ "$best" -ge 0 ]; then
-      gw=$(gw_of "$best")
-      if [ -n "$gw" ]; then
-        ip route replace default via "$gw" dev "${IF[best]}" 2>/dev/null || true
-      fi
-      echo "$best" > /run/sentinel/multiwan/active 2>/dev/null || true
-    fi
+# The default route of the main table without a metric — the one this daemon owns
+# — as `gateway,device,weight` words. A lease's own default has a metric.
+installed() {
+  ip -4 route show default 2>/dev/null | awk '
+    /^default/ { own = !/ metric / }
+    own {
+      gw = ""; dev = ""; w = 1
+      for (f = 1; f < NF; f++) {
+        if ($f == "via") gw = $(f+1)
+        if ($f == "dev") dev = $(f+1)
+        if ($f == "weight") w = $(f+1)
+      }
+      if (dev != "") printf "%s,%s,%s ", gw, dev, w
+    }'
+}
+
+# Install the default route $1 (words as `installed` prints them) with the `ip
+# route` arguments that follow, unless it is there already.
+install() {
+  local want=$1
+  shift
+  if [ "$(installed)" != "$want" ]; then
+    try default "cannot set the default route $*" ip route replace default "$@" || return 1
+    SAID[route]=""   # it was missing or different: log that it is set
   fi
+  say route "default route: $*"
+}
+
+word() { # uplink $1 with weight $2 as `installed` prints it
+  local gw=""
+  case "${HOP[$1]}" in via*) gw=${HOP[$1]#via }; gw=${gw%% *};; esac
+  echo "$gw,${IF[$1]},$2"
+}
+
+# Uplinks to try for a single default route, best first. Those that are up, by
+# priority. Then, because a degraded path still beats no path: the one in use,
+# those that answered their last probe, and those that merely have a link.
+ACTIVE=-1
+candidates() {
+  local i order
+  order=$(for ((i=0;i<N;i++)); do usable "$i" && echo "${PR[i]} $i"; done | sort -n -k1,1 -k2,2 | awk '{print $2}')
+  for i in $order; do [ "${UP[i]}" = 1 ] && echo "$i"; done
+  for i in $order; do [ "${ANSWERED[i]}" = 1 ] && [ "$i" = "$ACTIVE" ] && echo "$i"; done
+  for i in $order; do [ "${ANSWERED[i]}" = 1 ] && echo "$i"; done
+  for i in $order; do [ "$i" = "$ACTIVE" ] && echo "$i"; done
+  for i in $order; do echo "$i"; done
+}
+
+# Bring the main table's default route in line with the uplinks. Runs every
+# round, not only when an uplink changed: the route can be refused (no address
+# yet) or removed (the address went away) without any uplink changing. Returns 1
+# while there is no route to install.
+apply() {
+  local i want="" args=() n=0
+  if [ "$MODE" = "load-balance" ]; then
+    for ((i=0;i<N;i++)); do
+      [ "${UP[i]}" = 1 ] && usable "$i" || continue
+      # shellcheck disable=SC2206
+      args+=(nexthop ${HOP[i]} weight "${WT[i]}")
+      want+=$(word "$i" "${WT[i]}")" "
+      n=$(( n + 1 ))
+    done
+    # One next hop is an ordinary route, below.
+    if [ "$n" -gt 1 ] && install "$want" "${args[@]}"; then return 0; fi
+  fi
+  for i in $(candidates); do
+    # shellcheck disable=SC2086
+    if install "$(word "$i" 1) " ${HOP[i]}; then
+      ACTIVE=$i
+      [ "$MODE" = "load-balance" ] || echo "$i" > /run/sentinel/multiwan/active 2>/dev/null || true
+      return 0
+    fi
+  done
+  say route "no uplink can carry a default route"
+  ACTIVE=-1
+  rm -f /run/sentinel/multiwan/active
+  return 1
 }
 
 setup
@@ -3889,30 +4032,40 @@ while true; do
   # appears after the daemon starts, without ever blipping a live table.
   setup
   now=$(date +%s)
-  changed=0
-  : > /run/sentinel/multiwan/sla.new 2>/dev/null || true
   for ((i=0;i<N;i++)); do
+    # A link that loses its carrier is down at once, there is nothing to probe.
+    # One that has had none since the start gets its `fail` checks: at boot the
+    # links come up after the daemon.
+    if [ "${UP[i]}" = 1 ] && [ "${CAR[i]}" = 0 ] && [ "${SEEN[i]}" = 1 ]; then
+      UP[i]=0; RISEC[i]=0; ANSWERED[i]=0
+      say "state$i" "uplink ${IF[i]}: down, lost its carrier"
+    fi
     # Skip uplinks not yet due; each one probes only every IV[i] seconds, so its
     # fail/rise counters advance at its own cadence.
     [ "$now" -lt "${NEXT[i]}" ] && continue
     NEXT[i]=$(( now + IV[i] ))
     if check "$i"; then
-      printf '%s up=%s sla=%s rtt=%sms jitter=%sms loss=%s%%\n' \
-        "${IF[i]}" "${UP[i]}" "${SLA[i]}" "${RTT[i]}" "${JTR[i]}" "${LSS[i]}" \
-        >> /run/sentinel/multiwan/sla.new 2>/dev/null || true
-      RISEC[i]=$(( RISEC[i] + 1 )); FAILC[i]=0
-      if [ "${UP[i]}" = 0 ] && [ "${RISEC[i]}" -ge "${RISEN[i]}" ]; then UP[i]=1; changed=1; fi
+      ANSWERED[i]=1; RISEC[i]=$(( RISEC[i] + 1 )); FAILC[i]=0
+      if [ "${UP[i]}" = 0 ] && [ "${RISEC[i]}" -ge "${RISEN[i]}" ]; then
+        UP[i]=1; say "state$i" "uplink ${IF[i]}: up"
+      fi
+      STAT[i]="sla=${SLA[i]} rtt=${RTT[i]}ms jitter=${JTR[i]}ms loss=${LSS[i]}%"
     else
-      printf '%s up=%s sla=0 rtt=-- jitter=-- loss=100%%\n' "${IF[i]}" "${UP[i]}" \
-        >> /run/sentinel/multiwan/sla.new 2>/dev/null || true
-      FAILC[i]=$(( FAILC[i] + 1 )); RISEC[i]=0
-      if [ "${UP[i]}" = 1 ] && [ "${FAILC[i]}" -ge "${FAILN[i]}" ]; then UP[i]=0; changed=1; fi
+      ANSWERED[i]=0; FAILC[i]=$(( FAILC[i] + 1 )); RISEC[i]=0
+      if [ "${UP[i]}" = 1 ] && [ "${FAILC[i]}" -ge "${FAILN[i]}" ]; then
+        UP[i]=0; say "state$i" "uplink ${IF[i]}: down, ${FAILC[i]} checks failed"
+      fi
+      STAT[i]="sla=0 rtt=-- jitter=-- loss=100%"
     fi
   done
-  # A path that fell out of SLA has not gone down, so `apply` would see no
-  # change — but every policy that prefers it has to move. Re-steering on the
-  # same tick as the measurement is what makes the difference visible.
-  if [ "$changed" = 1 ]; then apply; fi
+  : > /run/sentinel/multiwan/sla.new 2>/dev/null || true
+  for ((i=0;i<N;i++)); do
+    [ -z "${STAT[i]}" ] || echo "${IF[i]} up=${UP[i]} ${STAT[i]}" >> /run/sentinel/multiwan/sla.new 2>/dev/null || true
+  done
+  apply; routed=$?
+  # A path that fell out of SLA has not gone down, but every policy that prefers
+  # it has to move. Re-steering on the same tick as the measurement is what makes
+  # the difference visible.
   steer
   mv -f /run/sentinel/multiwan/sla.new /run/sentinel/multiwan/sla 2>/dev/null || true
   # Sleep only until the soonest uplink is next due — no fixed tick, so distinct
@@ -3920,6 +4073,9 @@ while true; do
   nxt=${NEXT[0]}
   for ((i=1;i<N;i++)); do [ "${NEXT[i]}" -lt "$nxt" ] && nxt=${NEXT[i]}; done
   s=$(( nxt - $(date +%s) ))
+  # Without a default route, look again every second.
+  [ "$routed" = 0 ] || s=1
+  [ "$s" -gt "$MAXSLEEP" ] && s=$MAXSLEEP
   [ "$s" -lt 1 ] && s=1
   sleep "$s"
 done
@@ -4151,6 +4307,10 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
         .map(|t| (t.name.as_str(), t))
         .collect();
 
+    // Before a link comes up, and before networkd gives one its addresses back.
+    crate::carriers::apply(appliance)?;
+    let without_ipv6 = crate::carriers::without_ipv6(appliance);
+
     system::ensure_dir(Path::new(NETWORKD_RUNTIME_DIR))?;
 
     let mut keep: HashSet<String> = HashSet::new();
@@ -4294,6 +4454,11 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                 .pd_from
                 .as_deref()
                 .map(|up| (up, i.pd_subnet.unwrap_or(0)));
+            // networkd would wait for an address the kernel does not make there.
+            let ipv6 = Ip6Options {
+                no_link_local: i.ipv6.no_link_local || without_ipv6.contains(&i.name),
+                ..i.ipv6.clone()
+            };
             let name = network_name(&i.name);
             let mut body = network_unit_body(
                 &i.name,
@@ -4316,7 +4481,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                     .map(|(_, uri)| uri.as_str()),
                 &LinkTunables {
                     ip: Some(&i.ip),
-                    ipv6: Some(&i.ipv6),
+                    ipv6: Some(&ipv6),
                     dhcp: Some(&i.dhcp),
                     dhcpv6: Some(&i.dhcpv6),
                     bridge_port: Some(&i.bridge_port),
@@ -4447,6 +4612,16 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
         // daemon is still running. start is idempotent and preserves leases.
         system::service_start("systemd-networkd.service")
             .context("ensuring network supervision is running")?;
+        // networkd raises a member again that goes on by itself or into a bond;
+        // with a zone, the data plane does.
+        for name in crate::network_reconcile::leaving_a_bond(
+            &observed,
+            |name| master_of.get(name).map(|(master, _)| (*master).to_owned()),
+            &retire,
+        ) {
+            system::ip_link(&["set", "dev", &name, "down"])
+                .with_context(|| format!("setting {name} down before it leaves its bond"))?;
+        }
         if !retire.is_empty() {
             // Forget removed definitions before deleting their devices, so
             // networkd cannot recreate a removed link using an old definition.
@@ -4698,9 +4873,11 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     // names one this card lacks must not take the firewall's policy down with
     // it.
     apply_offload(appliance)?;
+    crate::vlan_tags::report(appliance);
     // Kernel parameters (`[system.sysctl]`) — after the links exist, because a
     // per-interface parameter needs its interface.
     apply_sysctl(appliance)?;
+    crate::carriers::apply(appliance)?;
     // Multi-WAN failover daemon (roadmap C6) — rendered + (re)started last, after
     // the uplinks it steers are addressed/up.
     apply_multiwan(appliance)?;
@@ -4744,7 +4921,7 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
 }
 
 /// What an apply is for, which decides how it takes a held link the data plane
-/// could not raise (see [`judge_reconcile_reply`]).
+/// could not raise (see [`judge_links`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
     /// A commit moving the box to a new configuration.
@@ -4777,9 +4954,35 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
         system::service_start(AGENT_UNIT).context("starting the data plane")?;
         let reply = crate::velstra::query("reconcile-links")
             .context("verifying packet hooks after network reconciliation")?;
-        judge_reconcile_reply(&reply, verify)?;
+        let found = look_at_hooks(appliance);
+        judge_links(&reply, found, verify, |name| {
+            let link = appliance.interfaces.iter().find(|i| i.name == name);
+            link.is_some_and(crate::hook_wait::has_own_program)
+        })?;
     }
     Ok(())
+}
+
+/// Look at every zoned link, at the members of the bonds with a zone, and at the
+/// ports of the bridges that have no zone of their own.
+fn look_at_hooks(appliance: &Appliance) -> Result<crate::hook_wait::Findings> {
+    let zoned = || {
+        let enabled = appliance.interfaces.iter().filter(|i| !i.disabled);
+        enabled.filter(|i| i.zone.is_some())
+    };
+    let links: Vec<&str> = zoned().map(|i| i.name.as_str()).collect();
+    let ports = |upper: &Interface| -> Vec<String> {
+        let own_zone = |port: &str| upper.is_bridge() && links.contains(&port);
+        let ports = upper.members.iter().filter(|port| !own_zone(port));
+        ports.map(|port| format!("{port}={}", upper.name)).collect()
+    };
+    let bridges = appliance.interfaces.iter().filter(|i| i.is_bridge());
+    let members: Vec<String> = zoned()
+        .filter(|i| i.is_bond())
+        .chain(bridges.filter(|i| !i.disabled))
+        .flat_map(ports)
+        .collect();
+    crate::hook_wait::look(&links, &members)
 }
 
 /// How long a commit waits for a link something else creates asynchronously.
@@ -4803,7 +5006,48 @@ fn needs_data_plane_verify(appliance: &Appliance, exists: impl Fn(&str) -> bool)
         .any(|i| i.zone.is_some() && !i.disabled && exists(&i.name))
 }
 
-/// Judge the agent's `reconcile-links` answer.
+/// The part of [`judge_links`] for the links that are up.
+fn judge_open_links(found: Result<crate::hook_wait::Findings>, verify: Verify) -> Result<()> {
+    let found = match found.context("looking whether the firewall is active on the links") {
+        Ok(found) => found,
+        Err(error) if verify == Verify::Restore => {
+            eprintln!("warning: restored, but {error:#}");
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    for (link, warning) in &found.warnings {
+        eprintln!("warning: {link}: {warning}");
+    }
+    if let Some(why) = &found.not_ready {
+        if verify == Verify::Restore {
+            eprintln!("warning: restored, but the firewall does not say that it is ready ({why})");
+            return Ok(());
+        }
+        anyhow::bail!(
+            "the firewall does not say that it is ready ({why}), so nobody knows whether it is \
+             active on every link with a zone. Check: systemctl status velstra"
+        );
+    }
+    if found.open.is_empty() {
+        return Ok(());
+    }
+    let open: Vec<String> = (found.open.iter())
+        .map(|(link, why)| format!("{link}: {why}"))
+        .collect();
+    let open = open.join("; ");
+    if verify == Verify::Restore {
+        eprintln!("warning: restored, but the firewall is not active on a link that is up. {open}");
+        return Ok(());
+    }
+    anyhow::bail!(
+        "the firewall is not active on a link that is up. {open}. Fix the cause, or disable the \
+         link or remove its zone to commit without it"
+    )
+}
+
+/// Judge how the zoned links stand after an apply: the agent's `reconcile-links`
+/// answer for the links that are down, `found` for those that are up.
 ///
 /// A held link still down (`held-down: <link>…`) is dark, not open: it stays
 /// down rather than forward unfiltered, whatever is decided here. A commit
@@ -4820,15 +5064,38 @@ fn needs_data_plane_verify(appliance: &Appliance, exists: impl Fn(&str) -> bool)
 /// link watch keeps alerting on them) and succeeds. Anything else the agent
 /// says — a reconcile that itself failed, an agent that does not answer — is
 /// a failed apply either way.
-fn judge_reconcile_reply(reply: &str, verify: Verify) -> Result<()> {
+///
+/// A link that is `late` (a radio, a modem) may be down for reasons of its own:
+/// switched off by hand, no SIM, its program just starting. It is named, and
+/// fails nothing.
+///
+/// A link that is up without its hooks is open, whatever kind it is, and that
+/// fails a commit. A restore names it and goes on, for the reason above.
+fn judge_links(
+    reply: &str,
+    found: Result<crate::hook_wait::Findings>,
+    verify: Verify,
+    late: impl Fn(&str) -> bool,
+) -> Result<()> {
     let reply = reply.trim();
-    if reply == "ok" {
+    let links = match reply.strip_prefix("held-down:") {
+        Some(links) => links,
+        None if reply == "ok" => "",
+        None => anyhow::bail!("data-plane interface reconciliation: {reply}"),
+    };
+    judge_open_links(found, verify)?;
+    let (late, links): (Vec<_>, Vec<_>) = links.split_whitespace().partition(|name| late(name));
+    if !late.is_empty() {
+        eprintln!(
+            "warning: {} is down for now; it comes up once its radio or modem is ready and the \
+             firewall is active on it (`show interfaces`)",
+            late.join(", ")
+        );
+    }
+    if links.is_empty() {
         return Ok(());
     }
-    let Some(links) = reply.strip_prefix("held-down:") else {
-        anyhow::bail!("data-plane interface reconciliation: {reply}");
-    };
-    let links = links.split_whitespace().collect::<Vec<_>>().join(", ");
+    let links = links.join(", ");
     match verify {
         Verify::Forward => anyhow::bail!(
             "{links} held down: the data plane could not hook them, so they stay \
@@ -5379,27 +5646,72 @@ mod tests {
         ));
     }
 
+    /// A link that is up without its hooks is not the same as one that is down:
+    /// it is open, and no kind of link is excused for that.
+    #[test]
+    fn an_open_link_fails_a_commit_and_a_restore_names_it() {
+        let open = || {
+            Ok(crate::hook_wait::Findings {
+                open: vec![("wlan0".into(), "the firewall has not hooked it".into())],
+                ..Default::default()
+            })
+        };
+        let radio = |name: &str| name.starts_with("wlan");
+        for reply in ["ok\n", "held-down: wlan1\n"] {
+            let error = judge_links(reply, open(), Verify::Forward, radio).unwrap_err();
+            let error = error.to_string();
+            assert!(
+                error.contains("wlan0: the firewall has not hooked it"),
+                "{error}"
+            );
+        }
+        assert!(judge_links("ok\n", open(), Verify::Restore, radio).is_ok());
+        let silent = || {
+            Ok(crate::hook_wait::Findings {
+                not_ready: Some("Updating".into()),
+                ..Default::default()
+            })
+        };
+        let error = judge_links("ok\n", silent(), Verify::Forward, radio).unwrap_err();
+        assert!(error.to_string().contains("ready (Updating)"), "{error}");
+        assert!(judge_links("ok\n", silent(), Verify::Restore, radio).is_ok());
+        // Not being able to look is no proof that all is well.
+        let blind = || Err(anyhow::anyhow!("refused"));
+        assert!(judge_links("ok\n", blind(), Verify::Forward, radio).is_err());
+        assert!(judge_links("ok\n", blind(), Verify::Restore, radio).is_ok());
+    }
+
     /// A NIC that cannot take XDP is dark under the old configuration and the
     /// new one alike. A commit that leaves it dark fails and says how to get
     /// past it; a rollback to the previous configuration must not, or the
     /// recovery timer retries it to exhaustion and every write is refused.
     #[test]
     fn a_dark_held_link_fails_a_commit_but_not_a_restore() {
-        assert!(judge_reconcile_reply("ok\n", Verify::Forward).is_ok());
-        assert!(judge_reconcile_reply("ok\n", Verify::Restore).is_ok());
+        let never = |_: &str| false;
+        let judge = |reply: &str, verify, late: fn(&str) -> bool| {
+            judge_links(reply, Ok(Default::default()), verify, late)
+        };
+        assert!(judge("ok\n", Verify::Forward, never).is_ok());
+        assert!(judge("ok\n", Verify::Restore, never).is_ok());
         let dark = "held-down: lan0 eth2\n";
-        let error = judge_reconcile_reply(dark, Verify::Forward)
-            .unwrap_err()
-            .to_string();
+        let error = judge(dark, Verify::Forward, never).unwrap_err().to_string();
         assert!(error.starts_with("lan0, eth2 held down"), "{error}");
         assert!(error.contains("remove its zone"), "{error}");
-        assert!(judge_reconcile_reply(dark, Verify::Restore).is_ok());
+        assert!(judge(dark, Verify::Restore, never).is_ok());
         // A reconcile that failed outright fails a restore too: only a link
         // that is dark — the fail-closed state — is survivable.
         let failed = "error: reconciling packet hooks: Failed (traffic blocked)\n";
         for verify in [Verify::Forward, Verify::Restore] {
-            assert!(judge_reconcile_reply(failed, verify).is_err());
+            assert!(judge(failed, verify, never).is_err());
         }
+
+        // A radio that is off fails nothing, and does not hide a NIC that is dark.
+        let radio = |name: &str| name == "wlan0";
+        assert!(judge("held-down: wlan0\n", Verify::Forward, radio).is_ok());
+        let error = judge("held-down: wlan0 eth2\n", Verify::Forward, radio)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("eth2 held down"), "{error}");
     }
 
     /// A box with no domain group must not carry the refresh timer at all — an
@@ -6678,6 +6990,23 @@ end = "17:00"
         let mut b2 = bond.clone();
         b2.bond_mode = None;
         assert!(virtual_l2_netdev_body(&b2).contains("Mode=active-backup"));
+        // Carrier checks run without being asked for, in every mode; a value
+        // that was set stays, including the 0 that turns them off.
+        assert!(d.contains("MIIMonitorSec=100ms\n"), "got:\n{d}");
+        assert!(virtual_l2_netdev_body(&b2).contains("MIIMonitorSec=100ms\n"));
+        for ms in [0, 250] {
+            b2.bond.mii_interval = Some(ms);
+            let d = virtual_l2_netdev_body(&b2);
+            assert!(d.contains(&format!("MIIMonitorSec={ms}ms\n")), "got:\n{d}");
+            assert_eq!(d.matches("MIIMonitorSec").count(), 1, "got:\n{d}");
+        }
+        // ARP monitoring excludes them.
+        b2.bond.mii_interval = None;
+        b2.bond.arp_interval = Some(2000);
+        b2.bond.arp_target = vec!["10.0.0.1".into()];
+        let d = virtual_l2_netdev_body(&b2);
+        assert!(d.contains("ARPIntervalSec=2000ms\n"), "got:\n{d}");
+        assert!(!d.contains("MIIMonitorSec"), "got:\n{d}");
         let member = network_body(
             "lan2",
             None,
@@ -7009,6 +7338,16 @@ end = "17:00"
     }
 
     #[test]
+    fn only_a_zoned_pppoe_session_waits_for_the_data_plane() {
+        let mut iface = pppoe_iface("eth0", "user@isp.de", "s3cret");
+        iface.zone = Some("wan".into());
+        let waits = format!("\nnet-init-script {PPPOE_PRE_UP}\nnet-pre-up-script {PPPOE_PRE_UP}\n");
+        assert!(pppoe_peer_body(&iface).contains(&waits));
+        iface.zone = None;
+        assert!(!pppoe_peer_body(&iface).contains("-script"));
+    }
+
+    #[test]
     fn ppp_secrets_body_lists_credentials_only_for_pppoe() {
         let ifaces = vec![pppoe_iface("eth0", "user@isp.de", "s3cret")];
         let body = ppp_secrets_body(&ifaces, &PppoeServer::default())
@@ -7229,6 +7568,15 @@ end = "17:00"
         );
     }
 
+    #[test]
+    fn a_commit_names_the_rules_that_reach_the_subscribers() {
+        let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+        assert_eq!(pppoe_server_warning(&appliance), None);
+        appliance.services.pppoe_server = bng(&[]);
+        let warning = pppoe_server_warning(&appliance).expect("a warning");
+        assert!(warning.contains("`direction out`"), "{warning}");
+    }
+
     fn bng(users: &[(&str, &str, Option<&str>)]) -> PppoeServer {
         PppoeServer {
             interface: Some("eth1".into()),
@@ -7417,13 +7765,18 @@ end = "17:00"
         assert!(s.contains("NEXT[i]=$(( now + IV[i] ))"), "got:\n{s}");
         // The fixed logic sets up per-uplink tables + programs the main default.
         assert!(
-            s.contains("ip route replace default via \"$gw\" dev \"${IF[i]}\" table \"${TB[i]}\""),
+            s.contains("ip route replace default ${HOP[i]} table \"${TB[i]}\""),
             "got:\n{s}"
         );
         assert!(
-            s.contains("ip rule add from \"$src\" lookup \"${TB[i]}\""),
+            s.contains("ip rule add from \"${SRC[i]}\" lookup \"${TB[i]}\""),
             "got:\n{s}"
         );
+        // The default route is compared with the uplinks in every round, not
+        // only when one changed: at boot no uplink changes, it gets an address.
+        let rounds = s.split_once("while true; do").expect("a loop").1;
+        assert!(rounds.contains("\n  setup\n"), "got:\n{s}");
+        assert!(rounds.contains("\n  apply; routed=$?\n"), "got:\n{s}");
         // No uplink ⇒ no script.
         assert!(multiwan_script_body(&MultiWan::default()).is_none());
     }
@@ -7461,7 +7814,7 @@ end = "17:00"
         assert!(s.contains("TB=(210 211)"), "got:\n{s}");
         // The multipath default is built from healthy uplinks by weight.
         assert!(
-            s.contains("nexthop via \"$gw\" dev \"${IF[i]}\" weight \"${WT[i]}\""),
+            s.contains("nexthop ${HOP[i]} weight \"${WT[i]}\""),
             "got:\n{s}"
         );
     }

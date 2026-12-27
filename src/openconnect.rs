@@ -162,6 +162,17 @@ fn ocserv_conf_body(oc: &OpenConnectServer) -> String {
     s
 }
 
+/// What a commit says about the clients, with `zone` set or not.
+pub(crate) fn client_warning(appliance: &Appliance) -> Option<String> {
+    let server = appliance.vpn.openconnect.as_ref()?;
+    (!server.disabled).then(|| {
+        "vpn openconnect: `zone` and the default action of the firewall do not apply to what the \
+         clients send. To close a port behind the appliance to them, use a drop rule with \
+         `direction out` on the zone they go to"
+            .into()
+    })
+}
+
 /// The script ocserv runs for [`IDENTITY_HOOK`]: `sentinel identity-event`,
 /// through the package's wrapper so the pinned tool paths come with it.
 fn identity_hook_body(sentinel: &str) -> Result<String> {
@@ -337,6 +348,29 @@ mod tests {
                 password: "s3cr3t".into(),
             }],
         }
+    }
+
+    #[test]
+    fn a_commit_names_the_rules_that_reach_the_clients() {
+        let with = |zone: Option<&str>, disabled| {
+            let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
+            appliance.vpn.openconnect = Some(OpenConnectServer {
+                disabled,
+                zone: zone.map(Into::into),
+                ..server()
+            });
+            client_warning(&appliance)
+        };
+        // A zone changes nothing about it, so it does not silence the warning.
+        for zone in [None, Some("vpn")] {
+            let warning = with(zone, false).expect("a warning");
+            assert!(warning.contains("`direction out`"), "{warning}");
+        }
+        assert_eq!(with(Some("vpn"), true), None);
+        assert_eq!(
+            client_warning(&Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap()),
+            None
+        );
     }
 
     #[test]

@@ -19,10 +19,14 @@ mod api_listener;
 mod api_session;
 mod api_throttle;
 mod archive;
+mod attached_hooks;
+mod bfd;
+mod bond_zones;
 mod boot_entry;
 mod boot_fallback;
 mod build_info;
 mod capture;
+mod carriers;
 mod clock;
 mod cloud_seed;
 mod commit_guard;
@@ -38,11 +42,13 @@ mod escalate;
 mod factory_seed;
 mod feed;
 mod fieldcheck;
+mod filled_groups;
 mod fleet;
 mod grammar_walk;
 mod ha;
 mod health;
 mod held_links;
+mod hook_wait;
 mod identity;
 mod ids;
 mod image;
@@ -53,6 +59,7 @@ mod installer_tui;
 mod ipsec;
 mod ipsec_guards;
 mod journal;
+mod late_links;
 mod link_names;
 mod lockout;
 mod lookup;
@@ -78,6 +85,7 @@ mod reconcile;
 mod redact;
 mod relay;
 mod repl;
+mod replaced_links;
 mod safe_apply;
 mod secret_prompt;
 mod session;
@@ -95,6 +103,7 @@ mod update_observer;
 mod update_stage;
 mod velstra;
 mod verified_image;
+mod vlan_tags;
 mod webui;
 mod wgkey;
 mod wireless;
@@ -445,6 +454,10 @@ enum Command {
         /// printable without running that program.
         #[arg(long)]
         routing: bool,
+        /// Fill DNS, feed and VPN user groups with the addresses that this
+        /// runtime file was rendered with. For the boot verdict.
+        #[arg(long, hide = true, conflicts_with = "routing")]
+        filled_like: Option<PathBuf>,
     },
     /// Seed the running system from a config at boot: set the hostname and write
     /// the agent config (no reload — the agent starts after). Used by the
@@ -723,6 +736,47 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
     },
+    /// Wait until the data plane filters a link that is about to come up. Run
+    /// by pppd through `/etc/sentinel/pppoe-pre-up`, not by hand.
+    #[command(hide = true)]
+    AwaitHooks { link: String },
+    /// Wait until the data plane is ready for a zoned link that the program
+    /// after this one makes or raises. Run by that program's unit, not by hand.
+    #[command(hide = true)]
+    AwaitFirewall {
+        /// The link is a session whose device exists only once it is dialled.
+        #[arg(long)]
+        session: bool,
+        link: String,
+    },
+    /// Look whether the links that are up carry their packet hooks. Run as root by
+    /// a commit.
+    #[command(hide = true)]
+    CheckHooks {
+        #[arg(long = "member")]
+        members: Vec<String>,
+        links: Vec<String>,
+    },
+    /// Fail, and take a zoned link down, if the data plane no longer filters it.
+    /// Run by a modem's unit.
+    #[command(hide = true)]
+    StillHooked { link: String },
+    /// Run a program that raises a zoned link, once the data plane is active on
+    /// it and for as long as that device exists. Run by a radio's unit.
+    #[command(hide = true)]
+    RunHooked {
+        link: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Write down which interfaces the routing daemon cannot use yet. Run by
+    /// `wren.service` before each start, not by hand.
+    #[command(hide = true)]
+    RoutingStart,
+    /// Restart the routing daemon once when they have become usable. Run by
+    /// `sentinel-routing-watch.service`, not by hand.
+    #[command(hide = true)]
+    RoutingWatch,
     /// Alert when zoned links stay held down because the data plane has not
     /// hooked them. Run by `sentinel-link-watch.service`, not by hand.
     #[command(hide = true)]
@@ -973,9 +1027,17 @@ async fn main() -> Result<()> {
         }
         Command::Clear { args } => clear_op(&args),
         Command::Config { action } => config_cmd(action),
-        Command::Compile { file, routing } => {
+        Command::Compile {
+            file,
+            routing,
+            filled_like,
+        } => {
             let appliance = Appliance::load(&file)?;
-            if routing {
+            if let Some(runtime) = filled_like {
+                let runtime = std::fs::read_to_string(&runtime)
+                    .with_context(|| format!("reading {}", runtime.display()))?;
+                print!("{}", filled_groups::render_like(&appliance, &runtime)?);
+            } else if routing {
                 print!("{}", wren::compile_wren(&appliance).to_toml()?);
             } else {
                 print!("{}", compile::compile(&appliance).to_toml()?);
@@ -1118,8 +1180,18 @@ async fn main() -> Result<()> {
             system::ignore_sigpipe();
             ids::watch()
         }
+        Command::RoutingStart => late_links::remember(),
+        Command::RoutingWatch => late_links::watch(),
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
+        Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
+        Command::CheckHooks { members, links } => hook_wait::check_hooks(&links, &members),
+        Command::StillHooked { link } => hook_wait::still_hooked(&link),
+        Command::RunHooked { link, command } => hook_wait::run_hooked(&link, &command),
+        Command::AwaitFirewall { session, link } => {
+            hook_wait::await_firewall(&link, session);
+            Ok(())
+        }
         Command::BroadcastRelay => {
             system::ignore_sigpipe();
             relay::run()
@@ -1330,6 +1402,13 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
         && let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy())
     {
         eprintln!("{}", ui::red(&text));
+    }
+    if act.enabled
+        && let Some(running) = held_links::running_appliance()
+    {
+        for refusal in bond_zones::refusals(&running) {
+            eprintln!("{}", ui::red(&refusal));
+        }
     }
 
     if std::io::stdin().is_terminal() {
@@ -1565,7 +1644,7 @@ fn install_compiled(
     if let Some(w) = clock::schedule_warning(appliance) {
         eprintln!("warning: {w}");
     }
-    let rendered = compile::compile(appliance).to_toml()?;
+    let rendered = filled_groups::render(appliance)?;
     let previous = std::fs::read(out).ok();
     if skip_unchanged && previous.as_deref() == Some(rendered.as_bytes()) {
         return Ok(false);
@@ -1740,19 +1819,22 @@ fn apply_boot(
     if let Some(warning) = redact::stored_marker_warning(&selected) {
         eprintln!("warning: {warning}");
     }
+    for refusal in bond_zones::refusals(&selected) {
+        journal::note(journal::Severity::Error, "sentinel-boot", &refusal);
+    }
 
     // Compile BOTH configs before writing either, so a compile error can't leave
     // a half-seeded system (velstra written, wren missing). Rendering is pure and
     // has no side effects, so this is the cheap point to fail atomically.
-    let rendered = compile::compile(&appliance)
-        .to_toml()
-        .context("compiling firewall config")?;
+    let rendered = filled_groups::render(&appliance)?;
     let wren_rendered = wren::compile_wren(&appliance)
         .to_toml()
         .context("compiling routing config")?;
 
     net::preflight_login_accounts(&appliance)?;
     system::write_compiled(out, rendered.as_bytes())?;
+    // The data plane starts after this unit.
+    vlan_tags::keep(&appliance);
 
     // Routing: seed the Wren config too (the daemon starts after, so no reload).
     system::write_compiled(wren_out, wren_rendered.as_bytes())?;
@@ -2891,8 +2973,10 @@ fn show_multiwan() -> Result<()> {
 /// switched off. Silent when the running configuration cannot be read.
 fn show_held_links() {
     if let Some(appliance) = held_links::running_appliance() {
-        let dark = held_links::dark(&appliance, held_links::link_down);
+        // A radio or a modem is named below, with its reason.
+        let dark = held_links::dark(&appliance, held_links::link_down, |_| false);
         print!("{}", held_links::show_lines(&dark));
+        print!("{}", hook_wait::show_lines(&appliance));
     }
 }
 
@@ -2917,10 +3001,18 @@ fn show_op(args: &[String]) -> Result<()> {
             if let Some(text) = boot_fallback::describe_legacy(&boot_fallback::read_legacy()) {
                 println!("config:     {}", ui::red(&text));
             }
+            if let Some(running) = held_links::running_appliance() {
+                for refusal in bond_zones::refusals(&running) {
+                    println!("config:     {}", ui::red(&refusal));
+                }
+            }
             print!("firewall:   ");
             run_show(&system::bin("systemctl"), &["is-active", "velstra.service"])?;
             print!("routing:    ");
             run_show(&system::bin("systemctl"), &["is-active", "wren.service"])?;
+            if let Some(line) = late_links::show_line() {
+                println!("{line}");
+            }
             // Which XDP mode the hook is in. `xdpgeneric` is the software path
             // — correct, and an order of magnitude slower than a driver hook —
             // and nothing said so, which is a poor way to learn why a firewall

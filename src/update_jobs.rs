@@ -960,6 +960,27 @@ fn observed_boot_entry(
     Ok((name, entry))
 }
 
+/// The entry the boot loader takes next, given the one bootctl calls the
+/// default. `loader.conf` names the slot of the last update as `preferred`, and
+/// the loader passes over it once its tries are used up; bootctl does not. The
+/// other entry is next then, if there is exactly one that can still be booted.
+fn next_boot_row<'a>(
+    entries: &'a [serde_json::Value],
+    default: &'a serde_json::Value,
+) -> &'a serde_json::Value {
+    let is_exhausted = |row: &serde_json::Value| row["triesLeft"].as_u64() == Some(0);
+    if !is_exhausted(default) {
+        return default;
+    }
+    let mut bootable = entries
+        .iter()
+        .filter(|row| row["type"] == "type2" && !is_exhausted(row));
+    match (bootable.next(), bootable.next()) {
+        (Some(only), None) => only,
+        _ => default,
+    }
+}
+
 fn boot_entry_with_policy(
     bytes: &[u8],
     slot: &str,
@@ -978,7 +999,8 @@ fn boot_entry_with_policy(
     // inode. Authorization and permanent/trial assessment use that filename,
     // with strict ID/counter reconciliation on BOTH selected/default entries.
     let (name, entry) = observed_boot_entry(row, native)?;
-    let (next, _) = observed_boot_entry(defaults[0], native)?;
+    let default = next_boot_row(&entries, defaults[0]);
+    let (next, _) = observed_boot_entry(default, native)?;
     let cmdline = row["cmdline"].as_str().ok_or(Error(Code::UnstableBoot))?;
     let hashes: Vec<_> = cmdline
         .split_ascii_whitespace()
@@ -987,7 +1009,7 @@ fn boot_entry_with_policy(
     if !entry.matches_running(slot, version)
         || row["version"] != version
         || hashes != [verity]
-        || (row["id"] == defaults[0]["id"] && row != defaults[0])
+        || (row["id"] == default["id"] && row != default)
     {
         return Err(Error(Code::UnstableBoot));
     }
@@ -997,7 +1019,7 @@ fn boot_entry_with_policy(
 /// The stable-boot precondition shared by every Community slot writer
 /// (CTRL-11), judged from `bootctl list --json=short` output: the running
 /// image is permanently assessed (no boot counter left on its entry) and is
-/// also the next default. Writing the inactive slot during a counted trial
+/// also the one the boot loader takes next. Writing the inactive slot during a counted trial
 /// destroys the only known-good image, so a failing trial would brick the box
 /// instead of rolling back. The API job path enforces the same predicate
 /// through [`Snapshot::stable`].
@@ -2706,6 +2728,48 @@ mod tests {
         assert!(
             stable_boot_from(b"not json", "sentinel-b", "2.0.1", &sample().verity, false).is_err()
         );
+    }
+    /// `entries` after an update to `sentinel-a` that has `left` tries left, as
+    /// bootctl lists it: `loader.conf` prefers the updated slot.
+    fn entries_after_an_update(left: u64) -> Vec<serde_json::Value> {
+        let name = format!("sentinel-a+{left}-{}.efi", 3 - left);
+        let mut running = entries().remove(0);
+        running["isDefault"] = false.into();
+        let updated = serde_json::json!({"type":"type2","source":"esp","id":"sentinel-a.efi","root":"/boot",
+            "path":format!("/boot/EFI/Linux/{name}"),"linux":format!("/EFI/Linux/{name}"),"version":"2.0.2",
+            "cmdline":format!("init=/nix/store/public/init usrhash={}", "c".repeat(64)),
+            "triesLeft":left,"triesDone":3 - left,"isSelected":false,"isDefault":true});
+        vec![running, updated]
+    }
+    /// The boot loader passes over a preferred entry without tries; bootctl
+    /// still calls it the default. The box could never be updated again.
+    #[test]
+    fn an_update_that_was_undone_does_not_block_the_next_one() {
+        let judge = |rows: &[serde_json::Value]| {
+            let rows = serde_json::to_vec(rows).unwrap();
+            stable_boot_from(&rows, "sentinel-b", "2.0.1", &sample().verity, false)
+        };
+        let undone = entries_after_an_update(0);
+        judge(&undone).unwrap();
+        assert_eq!(
+            parse_entries(&undone).unwrap(),
+            ("sentinel-b.efi".into(), "sentinel-b.efi".into(), true)
+        );
+        // An update that waits for its first boot, or is still on trial.
+        for left in 1..=3 {
+            judge(&entries_after_an_update(left)).expect_err("still to be tried");
+        }
+        // More than one entry the loader could boot: not for us to guess.
+        let mut third = undone.clone();
+        third.push(entries_after_an_update(2).remove(1));
+        judge(&third).expect_err("ambiguous");
+        // An image on trial is not permanent because the other one failed.
+        let mut trial = undone;
+        trial[0]["path"] = "/boot/EFI/Linux/sentinel-b+2-1.efi".into();
+        trial[0]["linux"] = "/EFI/Linux/sentinel-b+2-1.efi".into();
+        trial[0]["triesLeft"] = 2.into();
+        trial[0]["triesDone"] = 1.into();
+        judge(&trial).expect_err("on trial");
     }
     #[test]
     fn update_jobs_bootctl_uses_actual_source_esp_path_schema() {

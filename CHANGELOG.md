@@ -1,5 +1,209 @@
 # Changelog
 
+## [1.0.9]
+
+See the [1.0.9 release notes](docs/src/release-notes-1.0.9.md) for what to do first and before upgrading.
+
+### Security
+
+This release closes security faults of 1.0.0 to 1.0.8: a zone without effect on
+some virtual network cards, links, VLANs and bonds with a zone that were not
+filtered at times, untagged IPv6 on ports that only carry VLANs and that nothing
+else in the configuration names, connections of listed addresses that went on,
+TCP-AO keys whose last four characters did not count, and updates that were
+refused after one was undone. The release notes say for each what was possible,
+who is affected and what to check. They also list what is still open. The entries
+below say what changed.
+
+### Fixed
+
+- **A zone holds on virtio cards without mergeable receive buffers.** On cards
+  whose host does not offer them, and on bonds with such a card, the firewall was
+  attached but saw no packets. It now runs in generic mode there, and on the cards
+  of Hyper-V (`hv_netvsc`) and VMware (`vmxnet3`). The release notes have a command
+  that shows whether a box was affected. **Upgrading:** on such a card the zone
+  applies for the first time. Make sure before the update that it accepts your own
+  access. A bond with such a card and the VLANs on it need the same zone.
+- **An update that was undone no longer blocks the next one.** After the new
+  image had used up its boot tries and the box was back on the previous one,
+  every further update was refused, on the command line and in the console,
+  because the failed image was still taken for the next to boot.
+- **A tick list in the console keeps every entry.** Staging a form could drop
+  entries its lists did not offer, even if nothing else was changed, and could
+  change the order of the uplinks in a multi-WAN policy. The release notes name
+  the lists and what to check. Such an entry is now listed and ticked, an
+  interface or account that does not exist is marked as not declared, an
+  unchanged list stays as it is, and the witness members are typed as addresses.
+- **Console: `Apply` could stop working until the page was reloaded** when two
+  applies overlapped, and on the dashboard it could be pressed again while one
+  was still running.
+- **An update stays on a box with a filled DNS, feed or VPN user group.** The
+  check that makes an updated image permanent compares the running firewall with
+  the saved configuration. It left out the addresses such a group is filled
+  with at run time, so a healthy box failed it: the new image was given up after
+  its boot tries, and the console refused to start an update. The runtime file
+  now says which addresses it was rendered with, and the check uses those.
+- **The console handles every secret setting alike.** Which settings are secrets
+  now comes from the same list that read-only accounts are served by. Lists say
+  "set", forms use a password field, and the review of a change shows dots. A
+  form saved without touching such a field leaves it as it is.
+- **Multi-WAN sets the default route after a boot.** The daemon starts
+  before the uplinks have an address. It tried to set the default route once
+  at that moment, discarded the error and did not try again until an uplink
+  changed its state, so a box with healthy uplinks came up without a default
+  route. The route is now set as soon as one uplink has a carrier, an address
+  and a gateway, compared with the uplinks at least every five seconds and put
+  back when it is missing. That also covers a boot with one cable out, a boot
+  with no cable at all, and both cables out with one coming back: with no
+  uplink up, one that has a link is used at once instead of after its `check
+  rise`. An uplink that loses its carrier is left at once instead of after
+  `check fail` checks, with or without health-check targets. The daemon logs
+  every change and every route or rule the kernel refuses, and `show multiwan`
+  lists every uplink, not only those probed in the last round.
+- **Multi-WAN holds a failover beside a static default route.** On a box with
+  multi-WAN and a static `0.0.0.0/0` without a metric (the setup wizard writes
+  one for a WAN with a static address), both claimed the same place in the
+  kernel, and the static route was written back every 15 seconds. A failover
+  did not last: the default route returned to the uplink that had failed its
+  check. Multi-WAN now decides, and the static route is a fallback, used only
+  while no uplink has a link. The same goes for a `blackhole` for `0.0.0.0/0`:
+  it discards traffic only while no uplink has a link. Such a route is
+  installed with metric 4000, and a commit says so. A metric above 0 that you
+  set stays and orders the route among the fallbacks; any metric stays behind
+  multi-WAN. IPv6 routes, routes in a VRF and `show configuration` do not
+  change. **Upgrading:** set check targets and priorities for the uplinks
+  before the update, because a static default route without a metric no longer
+  overrides them. Without check targets multi-WAN follows the priority, also
+  onto an uplink that has a link but no internet, where 1.0.8 in effect
+  followed the static route. Remote access to the box can be lost that way.
+- **`commit-confirm` also goes back when an uplink is down.** If the
+  configuration it returns to differs in static routes only and one of them
+  needs an uplink that is down, the routing daemon refuses the reload. The box
+  then stayed on the configuration that was not confirmed. The routing daemon
+  is now restarted once in that case and takes the rest of the configuration;
+  the route returns with the uplink. The journal says so. The same holds for a
+  change in the console that is not confirmed.
+- **OSPF finds its neighbours again after a link is replaced.** Some changes
+  delete a link and make it anew under the same name: the id or the parent of
+  a VLAN, the options of a bond or a bridge, the endpoints of a tunnel. The
+  routing daemon stayed on the deleted link, and OSPF on it did not come back
+  until the next restart. If a routing protocol names such a link, the commit
+  now waits up to ten seconds for its addresses, restarts the routing daemon
+  once and says so, also when the commit fails and the box goes back. All
+  neighbours and sessions are gone for a moment.
+- **OSPF, RIP, Babel and IS-IS come up on a link that is late.** They look for
+  their interfaces when the routing daemon starts. A link without a carrier or
+  address at that moment was left out until the next restart, and one that did
+  not exist yet, such as a PPPoE line, ended the protocol on every interface.
+  After a power cut a switch that boots slower than the box was enough. The
+  same happened to a PPPoE line that dialled in anew. The routing daemon is now
+  restarted when such a link has been usable for a few seconds; several at a
+  time share one restart. All neighbours and sessions are gone for a moment
+  then, so the same link causes at most one restart in ten minutes. It never
+  happens during a commit or while `commit-confirm` waits. The journal of
+  `sentinel-routing-watch` and `show system` name the link.
+- **A bond notices a dead member without `mii-interval`.** An active-backup
+  bond has no link monitoring in the kernel unless somebody asks for it, and
+  the appliance did not: with the cable of the active member out, the bond
+  kept sending into it. The links are now checked every 100 ms unless
+  `mii-interval` says otherwise; `0` switches the check off. LACP bonds
+  already had that interval from the kernel. A bond with `arp-interval` keeps
+  its ARP monitoring alone: the kernel accepts only one of the two, and the
+  handbook's example, which set both, gave no bond at all.
+- **A commit warns about static routes that have no effect.** Wren holds one
+  static route per prefix and VRF, and the last one in the configuration
+  replaces the others, whatever their metrics and distances. A second default
+  route with a higher metric looked like a backup and never took over. The
+  configuration still loads. For a failover between uplinks use multi-WAN.
+- **A PPPoE line with a zone waits for the firewall.** It is dialled once the
+  firewall runs, and logs in only when the firewall is active on it, as other
+  links with a zone do. If that takes longer than 20 seconds, the session is
+  ended without a login at the provider and dialled again after a pause, which
+  grows from 5 seconds to 5 minutes. The journal of
+  `sentinel-pppoe@<interface>` and `show interfaces` say what a line waits for.
+  **Upgrading:** such a line stays down while the firewall service
+  (`velstra.service`) does not run. Setting or removing the zone of a PPPoE
+  interface dials the line again once.
+- **Wi-Fi and cellular links with a zone wait for the firewall.** They stay down
+  until the firewall is active on them, as other links with a zone do, and so
+  do the access point, the station and the modem connection. A card or a modem
+  that is unplugged and returns waits again. `show interfaces` and the journal
+  of the link's unit say what it waits for.
+  **Upgrading:** Wi-Fi is off while the firewall service (`velstra.service`)
+  does not run. Setting or removing the zone restarts the radio once.
+- **A disabled Wi-Fi or cellular interface is off.** Its access point, station
+  or modem connection went on running.
+- **The zone of a VLAN judges its traffic on cards that take the tags off.** On
+  such a card the zone of the parent did. Sentinel now switches `rxvlan` off on a
+  card that has a zone and carries VLANs, and on the members of such a bond, also
+  when a card was unplugged and returns. If a card cannot switch it off, the
+  commit and the boot say so and name the VLANs. `offload rxvlan true` keeps it
+  on, with a warning.
+  **Upgrading:** rules, blocks and masquerading of the zone of the card or bond
+  no longer apply to a VLAN in another zone. Copy what should hold for the VLAN
+  to its zone before the update. Global blocks still hold.
+- **A commit checks that the firewall is active on every link with a zone.** The
+  firewall could not follow some changes on a link that was up, for example a
+  zone for a trunk whose VLAN already had one, and the commit still reported
+  success. That zone now takes effect. Where the firewall does not become active
+  on a link, the commit fails, names the link and the reason, and puts the
+  previous configuration back. A link that is absent or down fails nothing.
+  While the firewall is busy the commit waits up to a minute; if that was not
+  enough, it fails and says so.
+  It fails as well if a NIC joins a bridge and still has the packet filter of the
+  zone it had before.
+- **A line that is down does not send an update back.** The check after the first
+  boot of a new image accepts a PPPoE line without a session and a radio or modem
+  that is down. A link that is there without its packet filter still fails it.
+- **A box holds its links on every configuration that it boots.** When the
+  firewall stops, a link with a zone goes down also if the saved file has a
+  setting or a rule that only the boot accepts and nothing was committed since.
+- **A link that only carries others has no IPv6 of its own.** That is a trunk
+  port, a bridge or the port below a PPPoE line that has no zone and no address
+  and that no routing protocol or service uses. The VLANs on it keep their IPv6.
+  Where IPv6 has to stay on without a zone, the commit warns and says what to do.
+  `set system sysctl net.ipv6.conf.<interface>.disable_ipv6 value 0` keeps it on.
+- **A port that leaves a bond is set down first.** It comes up again on its own
+  settings, with a zone once the firewall is active on it.
+- **A VLAN whose zone cannot be enforced on its bond is refused.** On bonds of
+  mode `balance-tlb`, `balance-alb` and `broadcast`, and with `hash-policy
+  vlan+srcmac`, the zone of the bond judges the traffic of a VLAN first.
+  **Upgrading:** a saved configuration with different zones there still boots,
+  with a message in the journal, in `show system` and in `configure`. The next
+  commit asks for another bond mode or the same zone.
+- **Routing and data plane fixes.** Wren moves to 810c47d and Fabric to 597541f,
+  both on their release/0.5 branches; their versions stay 0.5.0. Among them: an
+  address on the blocklist can no longer go on with a connection it had opened
+  before, with one exception, and the whole TCP-AO key counts. The 1.0.9 release
+  notes say what changes for you.
+
+### Changed
+
+- **`commit` says which firewall rule BFD needs.** The neighbour sends its BFD
+  packets from a port of its own to UDP 3784, so in a zone that drops by default
+  BFD needs a rule, as every other service does. Without one the session stays
+  Down while the routing protocol runs, and a failure is noticed only by that
+  protocol's timers. `commit`, `config check` and the console now name the zone
+  and the neighbours and print the lines to set, with the neighbours as the only
+  source. The same goes for TCP 179 of a BGP neighbour with `passive true`.
+  Nothing is opened by itself, and nothing changes for a session that is up.
+- **Security updates.** Linux 6.18.71, curl 8.24.0 and HAProxy 3.5.1, and fixes
+  for sudo and SQLite that are in no release of theirs yet. curl 8.24.0 as
+  released refuses a server certificate that names its host only in the Common
+  Name; the 1.0 line still accepts one.
+
+### Known limitations
+
+The release notes list all of them, the open security-relevant points first.
+
+- The zone of `vpn openconnect` and the default action of the firewall do not
+  apply to what the VPN clients send. The same goes for the subscribers of
+  `services pppoe-server`. A commit says so. Rules with `direction out` on the
+  zone they go to do apply: they close the ports they name on the hosts behind
+  the appliance, not the services of the appliance itself.
+- EVPN exchanges routes, but does not carry traffic between boxes yet
+  (1.0.0 to 1.0.9).
+
 ## [1.0.8]
 
 See the [1.0.8 release notes](docs/src/release-notes-1.0.8.md) for what to do before upgrading.

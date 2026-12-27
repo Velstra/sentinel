@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/9f866a7b9a3e85afbf618a4e35511848ad6bacdf";
+      url = "github:Velstra/fabric/597541ff3400aacbb5c30cc9a2de2cc3c0c5bc35";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -40,7 +40,7 @@
     # The Wren routing daemon (BGP/OSPF/IS-IS/RIP/Babel/VRRP control plane).
     # Source only — stable Rust, built with nixpkgs' rustc (no flake of its own).
     wren = {
-      url = "github:Velstra/wren/957caf6f485e2fdddc2e48fa679cb6b7facdf3b8";
+      url = "github:Velstra/wren/810c47de0baa9c7f396e80372681d1730636c515";
       flake = false;
     };
   };
@@ -225,8 +225,9 @@
             sourceFilter path type
             && !(lib.hasSuffix ".nix" path)
             # Browser drivers are not Rust inputs. Keep the golden CLI field
-            # inventory: grammar_walk's unit test really reads that one file.
-            && !(lib.hasPrefix "tests/console/" rel && rel != "tests/console/cli-fields.txt")
+            # inventory and the list of secrets: unit tests really read them.
+            && !(lib.hasPrefix "tests/console/" rel
+              && !(builtins.elem rel [ "tests/console/cli-fields.txt" "tests/console/every-secret.txt" ]))
             && !(builtins.elem (baseNameOf path) [ "flake.lock" "nix" "docs" ".github" ".gitattributes" "README.md" "CHANGELOG.md" ]);
         };
         cargoLock.lockFile = ./Cargo.lock;
@@ -445,7 +446,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-Eu0wGX5mjpNzV5XZHKnqilpc8Yg5CGdbw4KSfEWJG9Q=";
+      ebpfHash = "sha256-iQ+slG5bfTgnoVyjZ8iVTRVYcg2ATmPik8ySBfUufSI=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
@@ -763,6 +764,20 @@
             SystemCallFilter = [ "@system-service" ];
             PrivateDevices = true;
           };
+          # `radio-session LINK PROGRAM ARGS...`: hostapd or wpa_supplicant, held
+          # until the firewall is active on the link when the rendered file says
+          # so. Without the zone's mark nothing filters the link, as configured.
+          radioSession = pkgs.writeShellScript "radio-session" ''
+            link=$1
+            shift
+            ${pkgs.gnugrep}/bin/grep -qx '# waits for the firewall' "/run/sentinel/wireless/$link.conf"
+            case $? in
+              0) exec ${sentinel}/bin/sentinel run-hooked "$link" -- "$@" ;;
+              1) exec "$@" ;;
+            esac
+            echo "<3>$link: cannot tell whether the link waits for the firewall, so the radio is not started" >&2
+            exit 1
+          '';
         in
         {
           # Retain the appliance's LTS kernel ABI across base upgrades. The
@@ -919,11 +934,48 @@
             ];
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.ppp}/bin/pppd file /run/sentinel/ppp/peers/%i nodetach";
+              # A session of a zoned link is dialled once the data plane runs,
+              # not to be ended again by the script below. The wait belongs to
+              # the main process: as an ExecStartPre it would hold up whoever
+              # starts the unit, a commit or the boot.
+              ExecStart = "${pkgs.writeShellScript "pppoe-session" ''
+                peer=/run/sentinel/ppp/peers/$1
+                if grep -q '^net-pre-up-script ' "$peer"; then
+                  # pppd goes on without a word when it cannot run a script.
+                  for script in $(sed -n 's/^net-[a-z-]*-script //p' "$peer"); do
+                    if ! [ -x "$script" ]; then
+                      echo "<3>$1: $script is missing; the line stays down" >&2
+                      exit 1
+                    fi
+                  done
+                  if ! ${sentinel}/bin/sentinel await-firewall --session "$1"; then
+                    echo "<3>$1: the wait for the firewall failed; the line stays down" >&2
+                    exit 1
+                  fi
+                fi
+                exec ${pkgs.ppp}/bin/pppd file "$peer" nodetach
+              ''} %i";
+              SyslogIdentifier = "pppd";
               Restart = "on-failure";
               RestartSec = "5s";
             };
           };
+          # Run by pppd for a session of a zoned link, before it logs in and again
+          # before it raises the link. pppd ignores the result, so whatever keeps
+          # the wait from succeeding ends the session here. TERM and not HUP: after
+          # a HUP pppd dials again at once, after a TERM it exits and the unit dials
+          # after a pause, which grows with every try. OBJECT_PID files the message
+          # under the unit of pppd for `journalctl -u`.
+          environment.etc."sentinel/pppoe-pre-up".source = pkgs.writeShellScript "pppoe-pre-up" ''
+            why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
+            kill -TERM "$PPPD_PID"
+            ${pkgs.util-linux}/bin/logger --journald <<EOF
+            MESSAGE=$1: ''${why#Error: }. Check: systemctl status velstra
+            PRIORITY=3
+            SYSLOG_IDENTIFIER=pppd
+            OBJECT_PID=$PPPD_PID
+            EOF
+          '';
           # PPPoE server (roadmap C17): the BNG role — this box terminating
           # subscriber sessions rather than dialling one. `pppoe-server` listens
           # on the subscriber-facing link and hands each session it accepts to
@@ -1254,6 +1306,29 @@
             "+${sentinel}/bin/sentinel hold-links-down --config /var/lib/sentinel/appliance.toml";
           systemd.services.velstra.serviceConfig.ExecStartPre =
             "-+${sentinel}/bin/sentinel hold-links-down --config /var/lib/sentinel/appliance.toml";
+
+          # OSPF and others leave out for good an interface that they cannot use when
+          # the routing daemon starts. `-`: a start must never fail on writing that down.
+          systemd.services.wren.serviceConfig.ExecStartPre = "-${sentinel}/bin/sentinel routing-start";
+          systemd.services.sentinel-routing-watch = {
+            description = "Restart routing once when a late interface is usable";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "sentinel-boot.service" ];
+            startLimitIntervalSec = 0;
+            # Reads the links, takes the configuration lock and asks systemd for the restart.
+            serviceConfig = sandboxStrict [ "CAP_CHOWN" ] // {
+              ExecStart = "${sentinel}/bin/sentinel routing-watch";
+              # `ip` asks bpf(2) for the name of an XDP program and goes on without it.
+              SystemCallErrorNumber = "EPERM";
+              # A commit of an operator leaves the configuration of wren and the lock to
+              # them and the group. Root without CAP_DAC_OVERRIDE reads them as the group.
+              SupplementaryGroups = [ "wheel" ];
+              ReadWritePaths = [ "/run/sentinel" ];
+              Restart = "always";
+              RestartSec = "5s";
+              UMask = "0022";
+            };
+          };
 
           systemd.services.sentinel-link-watch = {
             description = "Alert when zoned links stay held down for the data plane";
@@ -1817,6 +1892,9 @@
           # `Restart=on-failure` with no start-rate limit: a fresh commit can race
           # the driver bringing the interface up, and a radio that gave up after
           # five tries is a network that is missing for no reason anybody can see.
+          #
+          # Both programs raise their link, so `radio-session` has them wait for
+          # the firewall where the link has a zone; Sentinel marks the file.
           systemd.services."sentinel-hostapd@" = {
             description = "Wireless access point on %i (hostapd)";
             after = [
@@ -1827,7 +1905,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
+              ExecStart = "${radioSession} %i ${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1842,8 +1920,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart =
-                "${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
+              ExecStart = "${radioSession} %i ${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1865,7 +1942,7 @@
             ];
             wantedBy = [ ];
             unitConfig.StartLimitIntervalSec = 0;
-            path = [ pkgs.modemmanager ];
+            path = [ pkgs.modemmanager sentinel ];
             serviceConfig = {
               Type = "exec";
               ExecStart = "/bin/sh /run/sentinel/wwan/%i.sh";
@@ -1980,6 +2057,7 @@
             "d /run/sentinel/dnsmasq.d 0755 root root -"
             # The radio configs carry the pre-shared key, so the directory is
             # 0700 and each file inside it 0600.
+            "d /run/sentinel/waiting 0755 root root -"
             "d /run/sentinel/wireless 0755 root root -"
             "d /run/sentinel/wwan 0755 root root -"
             "d /run/wpa_supplicant 0750 root root -"
@@ -2082,7 +2160,15 @@
       # network). Edits the hostname and asserts it changed via hostnamectl while
       # the data plane stays up.
       #   nix build .#checks.x86_64-linux.commit -L
-      checks.${system} = {
+      #
+      # A check that needs no VM belongs in the list below rather than in the
+      # catalog: a release has one job per exported check and at most 256 jobs.
+      checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } [
+        "apps-evaluate" "boothealth-unit" "console-harness-unit" "contract"
+        "fabric-napt-unit" "ha-bound-unit" "legacy-filter-unit" "management-tls"
+        "react-ui" "source-cohort" "source-patches-unit" "state-growth-unit"
+        "test-registry" "uplink-ready-unit"
+      ] {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         service-privileges = import ./nix/service-privileges-test.nix { inherit pkgs self; };
         auth-bounds = import ./nix/auth-bounds-test.nix { inherit pkgs self; };
@@ -2144,6 +2230,33 @@
         ota-journal = import ./nix/ota-journal-test.nix { inherit pkgs self; };
         react-ui = sentinelFrontend;
         staticimport = import ./nix/static-import-test.nix { inherit pkgs self; };
+        # Multi-WAN sets the default route after a cold boot, whichever cable is in.
+        multiwan-boot = import ./nix/multiwan-boot-test.nix { inherit pkgs self; };
+        # A static default route beside multi-WAN is its fallback, not its rival.
+        multiwan-static = import ./nix/multiwan-static-test.nix { inherit pkgs self; };
+        # A PPPoE session comes up only once the data plane has hooked it.
+        #   nix build .#checks.x86_64-linux.pppoe-reconnect -L
+        pppoe-reconnect = import ./nix/pppoe-reconnect-test.nix { inherit pkgs self; };
+        # The same for a Wi-Fi link, as an access point and as a station.
+        radio-hold = import ./nix/radio-hold-test.nix { inherit pkgs self; };
+        # Links without a zone that only carry others.
+        carriers = import ./nix/carriers-test.nix { inherit pkgs self; };
+        # A trunk on a card that takes VLAN tags off in hardware.
+        vlan-strip = import ./nix/vlan-strip-test.nix { inherit pkgs self; };
+        vlan-strip-bond = import ./nix/vlan-strip-test.nix { inherit pkgs self; bond = true; };
+        # Virtio cards on which the driver does not run a native XDP program.
+        virtio-buffers = import ./nix/virtio-buffers-test.nix { inherit pkgs self; };
+        # No commit succeeds with a zoned link that is up and not filtered.
+        agent-restart = import ./nix/agent-restart-test.nix { inherit pkgs self; };
+        commit-hooks = import ./nix/commit-hooks-test.nix { inherit pkgs self; };
+        # A bond that does not configure carrier checks still loses a dead member.
+        bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
+        # One uplink without carrier must not take routing down on the other.
+        ospf-device-replaced = import ./nix/ospf-device-replaced-test.nix { inherit pkgs self; };
+        late-links = import ./nix/late-links-test.nix { inherit pkgs self; };
+        late-links-ha = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = true; };
+        late-links-vrrp = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = false; };
+        uplink-carrier-loss = import ./nix/uplink-carrier-loss-test.nix { inherit pkgs self; };
         ssh-persistence = import ./nix/ssh-persistence-test.nix { inherit pkgs self; };
         ssh-policy = import ./nix/ssh-policy-test.nix { inherit pkgs self; };
         archive-privacy = import ./nix/archive-privacy-test.nix { inherit pkgs self; };
@@ -2660,7 +2773,7 @@
         # deployed, not with whatever is on a developer's disk.
         #
         # No VM: `validate` parses and resolves without touching the kernel.
-        #   nix build .#checks.x86_64-linux.contract -L
+        #   nix build .#checks.x86_64-linux.host-checks.contract -L
         contract = pkgs.runCommand "sentinel-contract"
           {
             nativeBuildInputs = [ sentinel velstra pkgs.bash ];
@@ -4361,6 +4474,7 @@
             # The stand-in wins over the real ModemManager on the unit's PATH.
             systemd.services."sentinel-wwan@".path = lib.mkForce [
               fakeMmcli
+              self.packages.x86_64-linux.sentinel
               pkgs.gnused
               pkgs.gnugrep
               pkgs.coreutils
@@ -4373,7 +4487,7 @@
           fw.wait_for_unit("sentinel-boot.service")
 
           # The net device a modem would have provided.
-          fw.succeed("ip link add wwan0 type dummy && ip link set wwan0 up")
+          fw.succeed("ip link add wwan0 type dummy")
 
           fw.succeed(
               "su admin -c \"printf '%s\\n' "
@@ -4417,6 +4531,33 @@
               f"test $(grep -c -- '--simple-connect' /tmp/mmcli.log) -gt {before}",
               timeout=90,
           )
+
+          # (3b) Not while the firewall is away and the modem is a new device:
+          # the link stays down and is not dialled, until both are back.
+          fw.succeed(
+              "systemctl stop velstra.service && ip link delete wwan0 && ip link add wwan0 type dummy"
+          )
+          fw.sleep(12)
+          fw.succeed("echo registered > /tmp/mm.state")
+          fw.sleep(15)
+          fw.succeed("rm -f /tmp/mmcli.log")
+          fw.sleep(25)
+          fw.fail("grep -q -- '--simple-connect' /tmp/mmcli.log")
+          fw.fail("ip -br link show wwan0 | grep -q UP,")
+          shown = fw.succeed("sentinel show interfaces")
+          assert "wwan0: held: waiting for datapath" in shown, shown
+          fw.succeed("systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
+
+          # (3c) The packet filter goes while the bearer is up: the link goes down
+          # and says why, and is dialled again once the filter is back.
+          fw.succeed("systemctl stop velstra.service && rm /sys/fs/bpf/velstra/links/*wwan0")
+          fw.wait_until_fails("ip -br link show wwan0 | grep -q UP,", timeout=30)
+          fw.wait_until_succeeds("sentinel show interfaces | grep -q 'wwan0: held: waiting'", timeout=30)
+          fw.succeed("rm -f /tmp/mmcli.log && systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
 
           # (4) With no PIN configured, none is sent — an attempt is spent off a
           # counter of three.
@@ -16598,14 +16739,56 @@
 
         # BFD (RFC 5880, wren) fast failure detection under BGP: two Sentinels peer
         # over BGP with `bfd true` on the neighbour. The BFD control session (UDP
-        # 3784, passed by the WAN policy under default-action accept) comes up
-        # alongside the BGP session. A BGP hold-time of 180s means BGP's OWN failure
+        # 3784) needs a rule in a zone that drops by default: the check shows that it
+        # stays down without one, that the commit says so, and that it comes up with
+        # the lines the commit prints. A BGP hold-time of 180s means BGP's OWN failure
         # detection is minutes away, so when the peer's link drops, BFD — with its
         # sub-second detection — is what tears the session down and withdraws the
         # peer's route within seconds. That gap is the point of BFD.
         #   nix build .#checks.x86_64-linux.bfd -L
         bfd =
           let
+            # `send SOURCE ADDRESS...` reaches for UDP 3784 and TCP 179 of each
+            # address and says which TCP connections came up; `listen` answers on
+            # both ports and says who came, each of them once.
+            probe = pkgs.writeText "bfd-probe.py" ''
+              import socket, sys, threading
+
+              UDP, TCP = 3784, 179
+
+              def listen():
+                  seen = set()
+                  def came(*who):
+                      if who not in seen:
+                          seen.add(who)
+                          print(*who, flush=True)
+                  def tcp():
+                      s = socket.create_server(("", TCP))
+                      while True:
+                          conn, peer = s.accept()
+                          came("tcp", peer[0])
+                          conn.close()
+                  threading.Thread(target=tcp, daemon=True).start()
+                  s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                  s.bind(("", UDP))
+                  print("ready", flush=True)
+                  while True:
+                      came("udp", s.recvfrom(100)[1][0])
+
+              def send(source, *targets):
+                  for target in targets:
+                      s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                      s.bind((source, 0))
+                      for _ in range(50):
+                          s.sendto(b"x", (target, UDP))
+                      try:
+                          socket.create_connection((target, TCP), 3, (source, 0)).close()
+                          print("connected", target)
+                      except OSError as error:
+                          print("refused", target, error)
+
+              listen() if sys.argv[1] == "listen" else send(*sys.argv[2:])
+            '';
             node = hostname: addr: {
               lib,
               ...
@@ -16623,6 +16806,8 @@
               virtualisation.vlans = [ 1 ];
               virtualisation.memorySize = 2048;
               services.velstra.interface = lib.mkForce "eth1";
+              environment.systemPackages = [ pkgs.python3 ];
+              environment.etc."bfd-probe.py".source = probe;
             };
           in
           pkgs.testers.runNixOSTest {
@@ -16642,24 +16827,76 @@
 
               # BGP with a BFD-tracked neighbour and a long hold-time (so BGP's own
               # keepalive detection stays out of the way — BFD is the fast path).
-              def configure(m, myaddr, myas, mynet, peer, peeras):
-                  m.succeed(
-                      "su admin -c \"printf '%s\\n' "
-                      "'set firewall global default-action accept' "
-                      "'set interface eth1 zone wan' "
-                      f"'set protocols router-id {myaddr}' "
-                      f"'set protocols bgp local-as {myas}' "
-                      f"'set protocols bgp network {mynet}' "
-                      f"'set protocols bgp neighbor {peer} remote-as {peeras}' "
-                      f"'set protocols bgp neighbor {peer} hold-time 180' "
-                      f"'set protocols bgp neighbor {peer} bfd true' "
-                      "commit save exit "
-                      "| sentinel configure\""
+              def cli(m, *lines):
+                  """Commit and save `lines`; what the commit said."""
+                  words = " ".join(f"'{line}'" for line in lines)
+                  return m.succeed(
+                      f"su admin -c \"printf '%s\\n' {words} commit save exit "
+                      "| sentinel configure 2>&1\""
+                  )
+
+              def configure(m, myaddr, myas, mynet, peer, peeras, *more):
+                  said = cli(
+                      m,
+                      "set firewall zone wan default-action drop",
+                      "set interface eth1 zone wan",
+                      f"set interface eth1 address {myaddr}/24",
+                      f"set protocols router-id {myaddr}",
+                      f"set protocols bgp local-as {myas}",
+                      f"set protocols bgp network {mynet}",
+                      f"set protocols bgp neighbor {peer} remote-as {peeras}",
+                      f"set protocols bgp neighbor {peer} hold-time 180",
+                      f"set protocols bgp neighbor {peer} bfd true",
+                      *more,
                   )
                   m.wait_for_unit("wren.service")
+                  assert "drops BFD (udp/3784)" in said, said
+                  assert f"set firewall rule bfd-wan source {peer}/32" in said, said
+                  return said
 
-              configure(bfd1, "10.10.0.1", 65001, "10.11.0.0/24", "10.10.0.2", 65002)
-              configure(bfd2, "10.10.0.2", 65002, "10.12.0.0/24", "10.10.0.1", 65001)
+              def dropped(m):
+                  """Packets the default of a zone dropped."""
+                  for line in m.succeed("sentinel show firewall statistics").splitlines():
+                      if "dropped_default" in line:
+                          return int(next(w for w in line.split() if w.isdigit()))
+                  raise AssertionError("no counter for the default action")
+
+              def stays_down(m, watch, state):
+                  """For 10 s the zone of `m` drops packets and `state` is not reached."""
+                  before = dropped(m)
+                  m.succeed("sleep 10")
+                  assert dropped(m) > before, "nothing was dropped"
+                  m.succeed(f"wren show {watch}")
+                  m.fail(f"wren show {watch} | grep -qiwE '{state}'")
+
+              # Until the agent is live, a commit has nothing to reload.
+              for m in (bfd1, bfd2):
+                  m.wait_until_succeeds(
+                      "journalctl -u velstra.service -o cat | grep -qF 'Velstra is live.'",
+                      timeout=120,
+                  )
+
+              def printed(said, rule):
+                  """The lines a commit printed for `rule`, to be entered as they are."""
+                  lines = [line.strip() for line in said.splitlines()]
+                  lines = [x for x in lines if x.startswith(f"set firewall rule {rule} ")]
+                  assert len(lines) == 5, said
+                  return lines
+
+              # Neither end admits anything, and bfd1 does not open the connection
+              # either.
+              said1 = configure(
+                  bfd1, "10.10.0.1", 65001, "10.11.0.0/24", "10.10.0.2", 65002,
+                  "set protocols bgp neighbor 10.10.0.2 passive true",
+              )
+              assert "drops the connection (tcp/179)" in said1, said1
+              said2 = configure(
+                  bfd2, "10.10.0.2", 65002, "10.12.0.0/24", "10.10.0.1", 65001,
+              )
+              assert "tcp/179" not in said2, said2
+              stays_down(bfd1, "bgp neighbors", "established")
+              said = cli(bfd1, *printed(said1, "bgp-wan"))
+              assert "tcp/179" not in said, said
 
               # The neighbour's config carries the BFD flag.
               bfd1.succeed("grep -q 'bfd = true' /run/sentinel/wren.toml")
@@ -16672,6 +16909,14 @@
                   "ip -4 route show proto bgp | grep -q '10.11.0.0/24'", timeout=90
               )
 
+              # BGP is up and BFD is not: both zones drop what the other end sends.
+              for m in (bfd1, bfd2):
+                  stays_down(m, "bfd", "init|up")
+              # The lines the commit printed let it in.
+              for m, said in ((bfd1, said1), (bfd2, said2)):
+                  said = cli(m, *printed(said, "bfd-wan"))
+                  assert "udp/3784" not in said, said
+
               # Headline 1 — the BFD control session comes Up on both ends (proves
               # BFD runs end-to-end over the datapath, not just BGP).
               bfd1.wait_until_succeeds(
@@ -16680,6 +16925,40 @@
               bfd2.wait_until_succeeds(
                   "wren show bfd | grep 10.10.0.1 | grep -qw Up", timeout=40
               )
+
+              # They admit the neighbour and nobody else: another address on the link
+              # reaches neither bfd1 nor a host behind it.
+              bfd1.succeed(
+                  "ip netns add behind",
+                  "ip link add behind0 type veth peer name behind1 netns behind",
+                  "ip addr add 10.30.0.1/24 dev behind0",
+                  "ip link set behind0 up",
+                  "ip -n behind addr add 10.30.0.2/24 dev behind1",
+                  "ip -n behind link set behind1 up",
+                  "ip -n behind route add default via 10.30.0.1",
+                  "sysctl -w net.ipv4.ip_forward=1",
+                  "systemd-run --unit=behind -- ip netns exec behind "
+                  "$(command -v python3) /etc/bfd-probe.py listen",
+              )
+              bfd1.wait_until_succeeds("journalctl -u behind -o cat | grep -qx ready")
+              bfd2.succeed(
+                  "ip addr add 10.10.0.77/24 dev eth1",
+                  "ip route add 10.30.0.0/24 via 10.10.0.1",
+              )
+              before = dropped(bfd1)
+              said = bfd2.succeed("python3 /etc/bfd-probe.py send 10.10.0.77 10.10.0.1 10.30.0.2")
+              assert "connected" not in said, said
+              assert dropped(bfd1) >= before + 100, "the probes were not dropped"
+              # The neighbour's own address does get there: the probe works, and a
+              # rule that names a source cannot name a destination as well.
+              said = bfd2.succeed("python3 /etc/bfd-probe.py send 10.10.0.2 10.10.0.1 10.30.0.2")
+              assert said.count("connected") == 2, said
+              for proto in ("udp", "tcp"):
+                  bfd1.wait_until_succeeds(
+                      f"journalctl -u behind -o cat | grep -qx '{proto} 10.10.0.2'", timeout=30
+                  )
+              came = bfd1.succeed("journalctl -u behind -o cat")
+              assert "10.10.0.77" not in came, came
 
               # Headline 2 — fail bfd2's link. bfd1's own eth1 stays up, so BGP's own
               # keepalives would otherwise hold the peer for the full 180s hold-time.

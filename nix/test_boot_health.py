@@ -36,6 +36,28 @@ class BootHealthTests(unittest.TestCase):
             self.assertTrue(health.link_failures(self.desired, self.compiled, [broken]), field)
         self.assertTrue(health.link_failures(self.desired, self.compiled, []))
 
+    def test_a_pppoe_line_that_is_down_has_no_device(self):
+        self.desired["interface"].append({"name": "ppp0", "type": "pppoe", "zone": "wan"})
+        self.compiled["interface"].append({"name": "ppp0", "policy": 1})
+        self.assertEqual(health.link_failures(self.desired, self.compiled, [self.link]), [])
+        line = {"ifname": "ppp0", "flags": ["UP"]}
+        self.assertEqual(health.link_failures(self.desired, self.compiled, [self.link, line]),
+                         ["ppp0: XDP attachment is missing"])
+
+    def test_a_radio_or_modem_may_be_down_but_not_missing_or_unfiltered(self):
+        for kind in ("wireless", "wwan"):
+            with self.subTest(kind):
+                self.desired["interface"][0][kind] = {}
+                down = {**self.link, "flags": []}
+                self.assertEqual(health.link_failures(self.desired, self.compiled, [down]), [])
+                # It gets its address when it comes up.
+                bare = {**down, "addr_info": []}
+                self.assertEqual(health.link_failures(self.desired, self.compiled, [bare]), [])
+                self.assertTrue(health.link_failures(self.desired, self.compiled, [{**bare, "flags": ["UP"]}]))
+                self.assertTrue(health.link_failures(self.desired, self.compiled, [{**down, "xdp": {}}]))
+                self.assertTrue(health.link_failures(self.desired, self.compiled, []))
+                del self.desired["interface"][0][kind]
+
     def test_disabled_links_and_offline_dhcp_do_not_require_a_lease_or_carrier(self):
         self.assertEqual(health.link_failures({"interface": [{"name": "absent", "disabled": True}]}, {}, []), [])
         self.desired["interface"][0]["address"] = "dhcp"
@@ -152,6 +174,45 @@ class BootHealthTests(unittest.TestCase):
                     patch.object(health, "pending") as pending:
                 self.assertFalse(health.verify(path, path, "sentinel", "systemctl", "ip", 0.01))
                 pending.assert_not_called()
+
+    def test_the_runtime_is_compared_anew_on_every_look(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config, runtime = Path(directory) / "appliance.toml", Path(directory) / "velstra.toml"
+            config.write_text('[system]\nhostname="boot-test"\n')
+            runtime.write_text('dst="198.51.100.7/32"\n')
+            answers = [b"", b'dst="198.51.100.7/32"\n']
+            compiles = []
+            def run(command, **kwargs):
+                if "compile" in command:
+                    compiles.append(command)
+                    return subprocess.CompletedProcess(command, 0, answers[len(compiles) - 1], b"")
+                return subprocess.CompletedProcess(command, 0, b"[]", b"")
+            with patch.object(health.subprocess, "run", side_effect=run), \
+                    patch.object(health, "query", return_value=b"no vrfs configured\n"), \
+                    patch.object(health.time, "sleep"):
+                self.assertTrue(health.verify(config, runtime, "sentinel", "systemctl", "ip", 60))
+            wanted = ["sentinel", "compile", "--filled-like", str(runtime), str(config)]
+            self.assertEqual(compiles, [wanted] * 2)
+
+    def test_a_rendering_that_fails_is_tried_again_and_then_recorded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config, runtime = Path(directory) / "appliance.toml", Path(directory) / "velstra.toml"
+            config.write_text('[system]\nhostname="boot-test"\n')
+            runtime.write_text("")
+            refusals = 1
+            def run(command, **kwargs):
+                nonlocal refusals
+                if "compile" in command and refusals:
+                    refusals -= 1
+                    raise subprocess.TimeoutExpired(command, 15)
+                return subprocess.CompletedProcess(command, 0, b"" if "compile" in command else b"[]", b"")
+            with patch.object(health.subprocess, "run", side_effect=run), \
+                    patch.object(health, "query", return_value=b"no vrfs configured\n"), \
+                    patch.object(health.time, "sleep"):
+                self.assertTrue(health.verify(config, runtime, "sentinel", "systemctl", "ip", 60))
+                refusals = 1000
+                self.assertEqual(health.assess(config, runtime, "sentinel", "systemctl", "ip", 0.01),
+                                 health.OTHER)
 
     def test_api_and_dataplane_are_required_only_when_configured(self):
         with tempfile.TemporaryDirectory() as directory:
