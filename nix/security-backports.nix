@@ -258,7 +258,9 @@ let
   # with 64 KiB pages (CVE-2026-154739, upstream 2f98790dd2), in every release
   # up to 3.55.0. Each patch is the upstream commit without its fossil
   # manifest; the second changes lines of the first, so the order matters.
-  # Of the test hunks one is left out: 3.54.1 already expects that result.
+  # Of the test hunks one is left out: 3.54.1 already expects that result. The
+  # third patch only sets the results of three tests on a corrupt database to
+  # what upstream expects at that commit.
   # Instead of SQLite's whole suite (about a million tests; it once hung a
   # release run for hours) the build runs the four test files of the fixes.
   sqlite = assert pkgs.sqlite.version == "3.54.1";
@@ -266,6 +268,7 @@ let
       patches = (old.patches or [ ]) ++ [
         ./security-patches/sqlite-3.54.1-CVE-2026-154740.patch
         ./security-patches/sqlite-3.54.1-CVE-2026-154739.patch
+        ./security-patches/sqlite-3.54.1-fts5corrupt3-results.patch
       ];
       checkPhase = ''
         runHook preCheck
