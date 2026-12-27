@@ -40,7 +40,7 @@
     # The Wren routing daemon (BGP/OSPF/IS-IS/RIP/Babel/VRRP control plane).
     # Source only — stable Rust, built with nixpkgs' rustc (no flake of its own).
     wren = {
-      url = "github:Velstra/wren/4528944b6ad069555d4b11229a393c3f8b90d01f";
+      url = "github:Velstra/wren/1cc45fe4498e008f402e074f0286cb60ed34ecef";
       flake = false;
     };
   };

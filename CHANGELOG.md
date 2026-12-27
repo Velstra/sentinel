@@ -41,11 +41,10 @@
   image that cannot run it. An image
   whose routing daemon predates SPB refuses `protocols spb`; one whose agent
   predates it runs the control plane only and refuses attachments and table
-  sizes. The fabric pin moves to 1f27efa and the wren pin to a commit that
-  carries SPB (see the next entry).
+  sizes.
+  The fabric pin moves to 1f27efa.
 
-- **SPB region settings and the agreement protocol** (`protocols spb`). The
-  wren pin moves to 4528944.
+- **SPB region settings and the agreement protocol** (`protocols spb`).
   - `mcid-name`, `mcid-revision` and `spvid-pool` describe the SPT region and
     must be the same on every bridge. A link to a bridge that sends another
     MCID stays SPB operationally down; `mcid-check ignore` stops the
@@ -123,6 +122,9 @@
   common name as one**, if that is a host name or an address. Clients look for
   the host there. A certificate that exists is kept as it is; see the
   [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
+- **The routing daemon is wren 0.7.0.** What changes on the wire is in its
+  [changelog](https://github.com/Velstra/wren/blob/main/CHANGELOG.md), what to do
+  first in the [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.

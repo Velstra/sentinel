@@ -28,6 +28,21 @@ says what an operator has to know **before** upgrading.
   set pki certificate vpn-2027 usage server
   ```
 
+- **BGP with `ebgp-require-policy true`: an eBGP neighbour needs an `import` and an
+  `export` filter for every address family.** Without them, EVPN, FlowSpec, SR Policy
+  and BGP-LS routes are neither taken nor sent, as unicast routes already were. One
+  filter per direction counts for all families. Filters judge unicast routes only: one
+  that rejects everything keeps unicast out and lets the other families pass, and one
+  that names only unicast prefixes lets all other negotiated families pass unfiltered.
+  Without `ebgp-require-policy`, nothing changes.
+
+- **Routers that need to be upgraded together:** both ends of a BGP session with an
+  `ao-key`, of an iBGP session between loopback addresses with BFD, of an OSPF link
+  whose MTU is not 1500 and of an OSPFv3 link with authentication, and all wren routers
+  of an OSPF NSSA. The changelog of
+  [wren 0.7.0](https://github.com/Velstra/wren/blob/main/CHANGELOG.md) has the order,
+  and the networks that OSPF, RIP, Babel and IS-IS advertise differently.
+
 <!-- Open: the other steps of 1.1.0. -->
 
 ## Known limitations
