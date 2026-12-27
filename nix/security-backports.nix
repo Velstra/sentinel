@@ -251,6 +251,31 @@ let
       };
     });
 
+  # SQLite: two heap overflows in FTS5, one when prefix lists are merged
+  # (CVE-2026-154740, upstream 2e21a28e8d) and one in a NEAR query on a table
+  # with 64 KiB pages (CVE-2026-154739, upstream 2f98790dd2), in every release
+  # up to 3.55.0. Each patch is the upstream commit without its fossil
+  # manifest; the second changes lines of the first, so the order matters.
+  # Of the test hunks one is left out: 3.54.1 already expects that result.
+  # Instead of SQLite's whole suite (about a million tests; it once hung a
+  # release run for hours) the build runs the four test files of the fixes.
+  sqlite = assert pkgs.sqlite.version == "3.54.1";
+    pkgs.sqlite.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/sqlite-3.54.1-CVE-2026-154740.patch
+        ./security-patches/sqlite-3.54.1-CVE-2026-154739.patch
+      ];
+      checkPhase = ''
+        runHook preCheck
+        make testfixture
+        for name in fts5corrupt3 fts5corruptD fts5secure fts5misc; do
+          ./testfixture "ext/fts5/test/$name.test" | tee "$name.log"
+          grep -Eq "^0 errors out of ([2-9]|[0-9]{2,}) tests" "$name.log"
+        done
+        runHook postCheck
+      '';
+    });
+
   # CPython 3.14.10 alone fetched FIPS-restricted digests for
   # usedforsecurity=True (CVE-2026-119170, gh-160923); the 3.14 branch commit
   # 7d9da9208f is the whole of 3.14.11's fix.
@@ -286,7 +311,7 @@ in
     description = ''
       Rewrite the system closure to the backported Net-SNMP, libcap, lego,
       dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc,
-      nsncd, OpenSSL, Unbound, CPython and curl builds.
+      nsncd, OpenSSL, Unbound, CPython, curl and SQLite builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -309,10 +334,11 @@ in
       ++ replace pkgs.openssl openssl
       ++ replace pkgs.unbound unbound
       ++ replace pkgs.python3 python3
-      ++ replace pkgs.curl curl;
+      ++ replace pkgs.curl curl
+      ++ replace pkgs.sqlite sqlite;
     system.build.securityBackports = {
       inherit net-snmp libxcrypt libcap lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
-        glibcLocales nsncd openssl unbound python3 curl;
+        glibcLocales nsncd openssl unbound python3 curl sqlite;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;
