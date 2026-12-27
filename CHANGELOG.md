@@ -7,11 +7,12 @@ See the [1.0.9 release notes](docs/src/release-notes-1.0.9.md) for what to do fi
 ### Security
 
 This release closes security faults of 1.0.0 to 1.0.8: links, VLANs and bonds
-with a zone that were not filtered at times, untagged IPv6 on trunk ports,
-connections of listed addresses that went on, TCP-AO keys whose last four
-characters did not count, and updates that were refused after one was undone. The
-release notes say for each what was possible, who is affected and what to check.
-They also list what is still open. The entries below say what changed.
+with a zone that were not filtered at times, untagged IPv6 on ports that only
+carry VLANs and that nothing else in the configuration names, connections of
+listed addresses that went on, TCP-AO keys whose last four characters did not
+count, and updates that were refused after one was undone. The release notes say
+for each what was possible, who is affected and what to check. They also list
+what is still open. The entries below say what changed.
 
 ### Fixed
 

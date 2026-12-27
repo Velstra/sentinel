@@ -15,22 +15,25 @@ The configuration language does not change. Everything that changed is listed in
 
 - It dials in with PPPoE, or uses Wi-Fi or a cellular modem, and that link has a zone. The side towards the
   provider was not filtered at times (Wi-Fi and cellular: by the source).
-- A VLAN has another zone than the port or bond it runs on, or a bond has a zone. The zone could have no
-  effect.
+- A VLAN and the port or bond it runs on both have a zone, or a bond has a zone. A zone could have no effect.
 - A port, a bridge or the port below a PPPoE line has no zone and no address and carries VLANs or the line. The
-  untagged network on it could reach the appliance over IPv6 (by the source).
+  untagged network on it could reach the appliance over IPv6 (by the source). In some cases it still can after
+  the update, see IPv6 without a VLAN tag in the next section.
 - You rely on `block`, `geoip-block` or the blocks of the intrusion detection to end connections.
 
 **The update alone does not help** with VPN clients and PPPoE subscribers. If you run `vpn openconnect` or
 `services pppoe-server`, whoever can log in reaches every zone and the appliance itself, also when the zone or
-the default action says `drop`. This holds for 1.0.9 too. Check today who has an account, remove the ones
-you do not need, and refuse the services that must stay closed with rules that have `direction out`. The
-first entry under Known limitations says what such rules do and do not cover.
+the default action says `drop`. This holds for 1.0.9 too. Check today who has an account, and remove the ones
+you do not need. Rules with `direction out` can close services on the hosts behind the appliance, but not the
+services of the appliance itself; see the first entry under Known limitations.
 
 Read the next section before you start the update. A box with a VLAN in a zone of its own, multi-WAN, BGP with
 `ao-key`, or an update that was undone needs a step beforehand.
 
 ## Before you upgrade
+
+**`commit` and `save` every change you make for the steps below, before you update.** The update restarts
+the box with the saved configuration; what is not saved is lost.
 
 - **Check the saved configuration first.** Run this on the version that is running now, as `admin`,
   without `sudo`:
@@ -61,7 +64,8 @@ Read the next section before you start the update. A box with a VLAN in a zone o
   version refuses every further update, also the one to 1.0.9. Nothing is written; the box keeps
   running. A box that already runs 1.0.9 no longer does this.
 
-  **Are you affected?** `sentinel update --commit` ends with this message:
+  **Are you affected?** The update, `sudo sentinel update <image> --commit` or, from the update channel,
+  `sudo sentinel update install --commit`, ends with this message:
 
   ```text
   Error: The current image must be permanently assessed, healthy and the next default before staging
@@ -91,7 +95,7 @@ Read the next section before you start the update. A box with a VLAN in a zone o
   ```
 
   Then run the first command again. `(default)` and `(selected)` now have to stand at the same entry, the
-  running version. After that, `sentinel update --commit` works as usual. It writes the line anew, so
+  running version. After that, the update command works as usual. It writes the line anew, so
   there is nothing to put back.
 
   Remove only the line that starts with `preferred`, and do not change the one that starts with
@@ -124,6 +128,11 @@ Read the next section before you start the update. A box with a VLAN in a zone o
 
   On a bridge, and on a card with `offload rxvlan true`, both zones still apply, as in 1.0.8. The same
   goes for a card that cannot keep the tags; a commit warns about it and names the VLANs.
+- **A VLAN in another zone than its bond, on some bonds.** This concerns the modes `balance-tlb`,
+  `balance-alb` and `broadcast`, and the hash policy `vlan+srcmac`. The zone of the bond judges the traffic
+  of the VLAN first there. The saved configuration still boots, but the next commit is refused until the
+  bond has another mode or both have the same zone. Change it before the update, so that no urgent commit
+  has to wait for it.
 - **Multi-WAN with a static default route without a metric** (the setup wizard writes one for a
   WAN with a static address): set check targets and priorities for the uplinks first. Multi-WAN
   now decides which uplink is used, and the static route is only a fallback. Without check
@@ -135,13 +144,23 @@ Read the next section before you start the update. A box with a VLAN in a zone o
   `password` (TCP-MD5) are not affected.
 - **BGP neighbours that send IPv6 routes without announcing IPv6:** such routes are no longer taken. Correct
   the neighbour before the update.
-- **PPPoE with a zone:** the line now stays down while the firewall service does not run.
+- **PPPoE, Wi-Fi and cellular links with a zone** now stay down while the firewall service (`velstra.service`)
+  does not run. If you reach the box over such a link, have another way in.
 - **IPv6 without a VLAN tag on a port that carries VLANs.** If such a port has no zone and no
-  address, 1.0.9 switches IPv6 off on it. The same goes for a bridge and for the port below a PPPoE
-  line. The VLANs keep their IPv6. If a network without a tag uses IPv6 through such a port, give
-  the port a zone and an address before the update; then your rules decide.
+  address, and no routing protocol, service or other setting names it, 1.0.9 switches IPv6 off on it. The same
+  goes for a bridge and for the port below a PPPoE line. The VLANs keep their IPv6.
+  - *IPv6 can stay on:* if something names the port, or `system sysctl` keeps IPv6 on, the untagged network
+    still reaches the box unfiltered. A commit warns about it. Give the port a zone then.
+  - *The untagged network needs IPv6:* give the port a zone and an address; then your rules decide.
+
+  Do both **after** the update. In 1.0.8 the new zone of a port that is up may not take effect, or may judge
+  its VLANs as well, see Security. Until then that network has no IPv6 through the box if IPv6 was switched
+  off; if you reach the box only that way, prepare another way in. The zone of a bridge also judges the
+  traffic of its VLANs, before and after the update: it needs the accept rules of their zones too, or they
+  are cut off. `save` afterwards.
 - **Firewall rules with a DNS group, a feed group or a VPN user group:** the console of 1.0.8 refuses
-  to start the update. Run `sentinel update --commit` on the command line instead, the rule can stay.
+  to start the update. Update on the command line instead, with `sudo sentinel update <image> --commit` or
+  `sudo sentinel update install --commit`; the rule can stay.
 - **If the console refuses the first Apply after an update,** run `commit` once on the command line.
   This can happen when the saved configuration holds a value the new version refuses. If `commit`
   names a setting, correct it first.
@@ -158,8 +177,9 @@ Read the next section before you start the update. A box with a VLAN in a zone o
 
 ## Security
 
-All these faults are closed in 1.0.9. They are in 1.0.0 to 1.0.8, unless an entry says otherwise. The tests
-ran on 1.0.8 or its components; what is said about older versions comes from their source.
+These faults are closed in 1.0.9; where a rest remains, the entry says so. They are in 1.0.0 to 1.0.8,
+unless an entry says otherwise. The tests ran on 1.0.8 or its components; what is said about older versions
+comes from their source.
 
 **Links and zones**
 
@@ -177,15 +197,17 @@ ran on 1.0.8 or its components; what is said about older versions comes from the
   active on every link with a zone, and fails if it is not. *Check:* which networks could reach each
   other, and what the zone of the port should have refused.
 - **The zone of the port judged the traffic of a VLAN, not the VLAN's own zone,** on network cards that take
-  the VLAN tags off. Now the zone of the VLAN alone decides, except on a bridge or with
-  `offload rxvlan true`. *Check:* what the zone of the VLAN should have refused. Read the entry on VLANs under
-  Before you upgrade.
+  the VLAN tags off. Now the zone of the VLAN alone decides, except on a bridge, with `offload rxvlan true`
+  or on a card that cannot keep the tags. *Check:* what the zone of the VLAN should have refused. Read the
+  entry on VLANs under Before you upgrade.
 - **The zone of a bond had no effect** when the bond ran in native XDP mode. The global policy applied
   instead; with a global `accept` the bond was open. By the source, the standby member of an HA pair
   may have forwarded traffic there. *Check:* what the zone of the bond should have refused.
 - **Untagged IPv6 passed ports that only carry VLANs or a PPPoE line,** by the source. If such a port or a
   bridge had no zone and no address, whoever was on its untagged network could reach the appliance over
-  IPv6, and networks behind it. Such a link has no IPv6 of its own any more. *Check:* which devices are on that
+  IPv6, and networks behind it. Such a link has no IPv6 of its own any more, unless something else in the
+  configuration names it or keeps IPv6 on. Then it is still open until it has a zone; a commit warns about
+  it, see Before you upgrade. *Check:* which devices are on that
   network.
 - **A network card that joined a bridge kept the filter of its old zone,** so that zone judged its traffic
   first. A port that left an LACP bond while it was up let up to 24 packets past the firewall in a test.
@@ -286,7 +308,7 @@ ran on 1.0.8 or its components; what is said about older versions comes from the
 
 ## Known limitations
 
-**Security-relevant points that are still open** (all of them in 1.0.8 as well)
+**Security-relevant points that are still open** (none of them is new in 1.0.9)
 
 - **VPN clients and PPPoE subscribers reach every zone and the appliance itself.** The zone of `vpn openconnect`
   and the default action of the firewall do not apply to what the clients of the VPN and the subscribers of
@@ -311,10 +333,10 @@ ran on 1.0.8 or its components; what is said about older versions comes from the
 - **What the blocklist stops:** an address that is put on the blocklist (`block` on a zone or under
   `firewall global`) can no longer go on with a connection it opened, and it cannot open a new one. There is
   one exception, also where the handbook says "at once". If the inside still sends, such a connection can go
-  on when a zone is removed or renamed and, by the source, after a reboot. The route below prevents that.
-  The blocklist looks at what comes in from the address, so answers to connections that the inside opens
-  still pass. To stop the traffic to the address as well, add a route that discards it; an example for one
-  address:
+  on when a zone is removed or renamed and, by the source, after a reboot. The route below is meant to
+  prevent that. The blocklist looks at what comes in from the address, so answers to connections that the
+  inside opens still pass. To stop the traffic to the address as well, add a route that discards it; an
+  example for one address:
 
   ```text
   set firewall zone wan block 203.0.113.66
