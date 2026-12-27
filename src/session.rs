@@ -8299,7 +8299,22 @@ impl Session {
                 name,
                 "area",
             ] => {
-                *self.draft.ospf_family_mut(proto).interface_area_mut(name) = None;
+                let ospf = self.draft.ospf_family_mut(proto);
+                let own = |(n, area): &(String, Option<String>)| n == name && area.is_some();
+                if !ospf.interface_areas.iter().any(own) {
+                    bail!("{proto} interface {name} has no area of its own");
+                }
+                ospf.interface_areas.retain(|(n, _)| n != name);
+                append_csv(&mut ospf.interfaces, name);
+            }
+            ["protocols", proto @ ("ospf" | "ospf3"), "interface", name] => {
+                let ospf = self.draft.ospf_family_mut(proto);
+                let before = ospf.interface_areas.len();
+                ospf.interface_areas.retain(|(n, _)| n != name);
+                let had_entry = ospf.interface_areas.len() != before;
+                if !remove_item(&mut ospf.interfaces, name) && !had_entry {
+                    bail!("{proto} does not run on {name}");
+                }
             }
             // Back to the default cost; Babel stays on the interface.
             ["protocols", "babel", "interface", name, "rxcost"] => {
@@ -13334,7 +13349,9 @@ fn render_ospf_body(out: &mut String, o: &OspfDraft, is_v3: bool) {
     }
     for (name, area) in &o.interface_areas {
         match area {
-            Some(a) => out.push_str(&format!("        interface {name} area {a}\n")),
+            Some(a) => out.push_str(&format!(
+                "        interface {name} {{\n            area {a}\n        }}\n"
+            )),
             None => out.push_str(&format!("        interface {name}\n")),
         }
     }
@@ -18139,7 +18156,7 @@ action = "accept"
 
         let shown = s.show();
         for needle in [
-            "interface eth1 area 0.0.0.1",
+            "interface eth1 {\n            area 0.0.0.1\n",
             "router-priority 5",
             "passive-interface eth2",
             "stub-area 0.0.0.2",
@@ -18217,7 +18234,7 @@ action = "accept"
         a2.validate().expect("re-validates");
         let reloaded = render_appliance(&a2);
         for needle in [
-            "interface eth1 area 0.0.0.1",
+            "interface eth1 {\n            area 0.0.0.1\n",
             "auth-type md5",
             "instance-id 2",
             "l2-to-l1-leaking true",
@@ -18229,6 +18246,37 @@ action = "accept"
                 reloaded.contains(needle),
                 "reload missing {needle:?} in:\n{reloaded}"
             );
+        }
+
+        // One interface goes, with its area; the others stay.
+        for proto in ["ospf", "ospf3"] {
+            let delete = |name: &str| format!("delete protocols {proto} interface {name}");
+            assert!(run(&mut s, &delete("eth9")).is_err());
+            assert!(run(&mut s, &delete("eth9 area")).is_err());
+            run(
+                &mut s,
+                &format!("set protocols {proto} interface eth7,eth8"),
+            )
+            .unwrap();
+            run(&mut s, &delete("eth7")).unwrap();
+            // Without its own area it stays in the protocol.
+            run(&mut s, &delete("eth1 area")).unwrap();
+            assert!(run(&mut s, &delete("eth1 area")).is_err());
+            run(&mut s, &delete("eth1")).unwrap();
+            run(
+                &mut s,
+                &format!("set protocols {proto} interface eth1 area 0.0.0.1"),
+            )
+            .unwrap();
+            run(&mut s, &delete("eth1")).unwrap();
+            let p = s.commit().unwrap().protocols;
+            let (listed, own) = match proto {
+                "ospf" => p.ospf.map(|o| (o.interfaces, o.interface)).unwrap(),
+                _ => p.ospf3.map(|o| (o.interfaces, o.interface)).unwrap(),
+            };
+            assert!(listed.contains(&"eth8".to_string()), "{listed:?}");
+            assert!(!listed.contains(&"eth7".to_string()), "{listed:?}");
+            assert!(own.is_empty(), "{own:?}");
         }
 
         // Deletes work for a representative set of new fields.

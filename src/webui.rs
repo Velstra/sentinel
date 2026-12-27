@@ -4399,6 +4399,14 @@ function fieldsOf(leaves, node) {{
     const line = l.path.join(" ") + " " + l.value;
     if (line.startsWith(under)) row.lines.push(line.slice(under.length));
   }}
+  // An entry with settings of its own is a block, and still one of the list.
+  for (const list of BY_ENTRY) {{
+    const field = list.slice(under.length);
+    if (list !== under + field || field.includes(" ")) continue;
+    const blocks = entriesUnder(leaves, list.split(" ")).map((one) => one.name);
+    const names = new Set([...listOf(row[field]), ...blocks]);
+    if (names.size) row[field] = [...names].join(",");
+  }}
   return row;
 }}
 
@@ -6354,7 +6362,9 @@ const hiddenCount = (list) => list.filter((one) => one === REDACTED_MARK).length
 //
 // Lists whose entries carry settings that the mask does not show. Such a list is
 // edited entry by entry: clearing it would take those settings along.
-const BY_ENTRY = new Set(["protocols babel interface"]);
+const BY_ENTRY = new Set([
+  "protocols babel interface", "protocols ospf interface", "protocols ospf3 interface",
+]);
 function fieldLines(fields, widgets, path, before) {{
   const lines = [];
   const push = (line) => {{ if (!lines.includes(line)) lines.push(line); }};
@@ -9278,7 +9288,7 @@ async function refreshRouting() {{
     listId: "babeliflist", required: "rxcost", toggleId: "togglebabelif",
     toggleLabel: "New link cost", addId: "addbabelifpanel", noun: "Link cost",
     fields: BABEL_LINK, nameHint: "eth2", nameLabel: "Interface",
-    nameHelp: "Babel runs on it, whether or not the list above names it.",
+    nameHelp: "Babel runs on it. Reset the cost here, or take the link off Babel in the list above.",
     path: (n) => `protocols babel interface ${{n}}`,
     off: (r) => ({{ label: "Reset",
                    lines: [`delete protocols babel interface ${{r.name}} rxcost`] }}),

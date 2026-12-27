@@ -101,6 +101,8 @@ set protocols ospf redistribute static
 set protocols ospf3 interface eth1 area 0.0.0.0     # IPv6
 ```
 
+`delete protocols ospf interface eth1` takes OSPF off one interface. `delete protocols ospf interface eth1 area` keeps it there, in the area of `set protocols ospf area`.
+
 Of an interface with addresses in several subnets, OSPFv2 forms adjacencies in the first and advertises all of them, on a passive interface too. `set protocols ospf secondary-subnets false` advertises only the first. Another protocol on that interface, such as Babel, still announces them.
 
 If a neighbour stays in ExStart or Exchange, compare the MTU of both ends: a router accepts no neighbour whose interface MTU is larger than its own. Set the same MTU. Where that is not possible, `set protocols ospf mtu-ignore true` (also under `ospf3`) on the router with the smaller MTU accepts the neighbour. It applies to every OSPF interface, and packets larger than the MTU can still be lost.

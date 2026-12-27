@@ -5,7 +5,7 @@
 // that looked fine: the page loaded, the layout was right, and the button did
 // nothing. Read the failures as "an operator cannot do X", not as unit noise.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { browser, signIn, sleep, test, check, equal, summary } from "./harness.mjs";
 import { instrument, walkAll, collect, sectionFields } from "./coverage.mjs";
@@ -695,40 +695,64 @@ await test("emptying a field removes the setting", async () => {
   equal(staged, ["delete protocols ospf cost"], "clearing a field did not delete the setting");
 });
 
-await test("Babel links and their costs are edited one by one", async () => {
-  const onBabel = (body) => page.evaluate(`(async () => {
-    const wait = () => new Promise((r) => setTimeout(r, 300));
-    const commit = async (lines) => (await configure([...lines, "commit", "save"])).output;
-    const open = async () => {
+// The form the handbook recommends for OSPF: a link with a setting of its own.
+for (const [proto, own] of [["ospf", "area 0.0.0.1"], ["ospf3", "area 0.0.0.1"], ["babel", "rxcost 96"]]) {
+  await test(`the ${proto} links are edited one by one and keep their settings`, async () => {
+    const before = readFileSync(CONFIG), node = `protocols ${proto} interface`;
+    try {
+      const r = await page.evaluate(`(async () => {
+        const wait = () => new Promise((r) => setTimeout(r, 300));
+        const commit = async (lines) => (await configure([...lines, "commit", "save"])).output;
+        const said = await commit(["set ${node} eth0", "set ${node} eth1 ${own}"]);
+        staged = []; dirty.clear(); renderStaged();
+        view = "routing"; tabs.routing = "${proto}"; panel = null; await refresh(); await wait();
+        const box = [...document.querySelectorAll("#igp-${proto} .field")]
+          .find((l) => l.querySelector("span").textContent === "Interfaces");
+        const boxes = [...box.querySelectorAll("input[type=checkbox]")];
+        const ticked = boxes.filter((i) => i.checked).map((i) => i.value).sort();
+        const other = boxes.find((i) => !i.checked);
+        boxes.find((i) => i.value === "eth0").click();
+        other.click();
+        [...document.querySelectorAll("#igp-${proto} button")].find((b) => b.textContent.startsWith("Stage")).click();
+        const lines = stagedCommands();
+        staged = []; dirty.clear(); renderStaged();
+        return { ticked, other: other.value, lines, said: said + await commit(lines) };
+      })()`);
+      equal(r.ticked, ["eth0", "eth1"], "the list does not show the links of the configuration");
+      equal(r.lines, [`delete ${node} eth0`, `set ${node} ${r.other}`], "two ticks changed other links");
+      const commands = await page.evaluate(`(async () => (await leaves())
+        .filter((l) => (l.path.join(" ") + " ").startsWith("${node} ")).map((l) => l.path.join(" ") + " " + l.value))()`);
+      equal(commands.sort(), [`${node} ${r.other}`, `${node} eth1 ${own}`].sort(),
+        "what is configured afterwards. The appliance said:\n" + r.said);
+    } finally {
+      writeFileSync(CONFIG, before);
+      await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+    }
+  });
+}
+
+await test("resetting a Babel link cost leaves Babel on the link", async () => {
+  const before = readFileSync(CONFIG);
+  try {
+    const r = await page.evaluate(`(async () => {
+      const wait = () => new Promise((r) => setTimeout(r, 300));
+      await configure(["set protocols babel interface eth1 rxcost 96", "commit", "save"]);
       staged = []; dirty.clear(); renderStaged();
       view = "routing"; tabs.routing = "babel"; panel = null; await refresh(); await wait();
-    };
-    ${body}
-  })()`);
-  const babel = () => (readFileSync(CONFIG, "utf8").match(/\[protocols\.babel\][^]*?(?=\n\[(?!\[protocols\.babel)|$)/) || [""])[0];
-  const added = await onBabel(`
-    await commit(["set protocols babel interface eth0", "set protocols babel interface eth1 rxcost 96"]);
-    await open();
-    const box = [...document.querySelectorAll("#igp-babel .field")]
-      .find((l) => l.querySelector("span").textContent === "Interfaces");
-    const ticked = [...box.querySelectorAll("input:checked")].map((i) => i.value);
-    const costs = document.getElementById("babeliflist").innerText;
-    [...box.querySelectorAll("input[type=checkbox]")].find((i) => i.value === "eth1").click();
-    [...document.querySelectorAll("#igp-babel button")].find((b) => b.textContent.startsWith("Stage")).click();
-    return { ticked, costs, lines: stagedCommands() };`);
-  equal(added.ticked, ["eth0"], "the list of interfaces shows other entries");
-  check(/eth1/.test(added.costs) && /96/.test(added.costs), "the link cost is not listed:\n" + added.costs);
-  equal(added.lines, ["set protocols babel interface eth1"], "adding a link staged other commands");
-  const reset = await onBabel(`
-    await open();
-    document.querySelector("#babeliflist .btn.danger").click();
-    const lines = stagedCommands();
-    return { lines, said: await commit(lines) };`);
-  equal(reset.lines, ["delete protocols babel interface eth1 rxcost"], "Reset staged other commands");
-  const after = babel();
-  await onBabel(`await commit(["delete protocols babel"]); await open();`);
-  check(/eth0/.test(after) && /eth1/.test(after) && !/rxcost/.test(after),
-    `Babel left the link, or kept its cost:\n${after}\nThe appliance said:\n${reset.said}`);
+      const costs = document.getElementById("babeliflist").innerText;
+      document.querySelector("#babeliflist .btn.danger").click();
+      const lines = stagedCommands();
+      return { costs, lines, said: (await configure([...lines, "commit", "save"])).output };
+    })()`);
+    check(/eth1/.test(r.costs) && /96/.test(r.costs), "the link cost is not listed:\n" + r.costs);
+    equal(r.lines, ["delete protocols babel interface eth1 rxcost"], "Reset staged other commands");
+    const after = readFileSync(CONFIG, "utf8");
+    check(/\[protocols\.babel\]\s+interfaces = \["eth1"\]/.test(after) && !/rxcost/.test(after),
+      "Babel left the link, or kept its cost. The appliance said:\n" + r.said);
+  } finally {
+    writeFileSync(CONFIG, before);
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
 });
 
 // The region's identity is compared between bridges byte for byte, so a name
@@ -1500,7 +1524,7 @@ await test("and the token is still a way in", async () => {
 await test("no list and no form shows a secret, and an untouched form keeps it", async () => {
   // Every setting the redaction treats as a secret, each with its own value.
   const { spawnSync } = await import("node:child_process");
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const dir = mkdtempSync(tmpdir() + "/secrets-");
   const file = dir + "/config.toml";
@@ -1639,16 +1663,14 @@ await test("a tick list keeps an entry it does not know, and changes only what w
   })()`);
   equal({ ticked: r.ticked, staged: r.untouched }, { ticked: ["eth0", "eth1", "wg9"], staged: [] },
     "an untouched list is not what the appliance has");
-  check(r.changed.includes("delete protocols ospf interface")
-    && r.changed.some((c) => c.startsWith("set protocols ospf interface ") && c.includes("wg9") && c.includes("eth0") && !c.includes("eth1")),
-    `one tick changed more than itself: ${JSON.stringify(r.changed)}`);
+  equal(r.changed, ["delete protocols ospf interface eth1"], "one tick changed more than itself");
 });
 
 await test("no tick list on any page loses, reorders or invents an entry", async () => {
   // One of each kind: links that are not declared, accounts that do not exist,
   // sources the list does not offer, addresses, and lists whose order counts.
   const { spawnSync } = await import("node:child_process");
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const lists = {
     "protocols ospf interface": "wg9,eth1", "protocols ospf passive-interface": "wg9,eth1",

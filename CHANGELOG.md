@@ -179,6 +179,13 @@
   could not be cleared: BGP confederation and RPKI, PIM, route filters, serial
   console and history, and on an interface the settings under `offload`,
   `ethernet`, `ip`, `ipv6`, `dhcp` and others.
+- **Console: OSPF and OSPFv3 interfaces with an area of their own**
+  (`protocols ospf interface <if> area <id>`) are ticked in the list of
+  interfaces and keep their area when the list is changed. The list showed the
+  words `area` and `0.0.0.1` as interfaces, and a change staged them as such and
+  dropped the area. `delete protocols ospf interface <if>` (also under `ospf3`)
+  takes one interface out, and `delete … interface <if> area` returns it to the
+  area of the section.
 - **`delete system metrics enable`** works; it was offered and refused.
 - **An update stays when the saved configuration holds something this version
   refuses at commit**, for example a BFD key that cannot be used. The box runs
