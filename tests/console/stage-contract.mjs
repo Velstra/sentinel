@@ -197,6 +197,8 @@ export async function stageContractTests(page) {
     await page.evaluate(`(async () => {
       staged = []; dirty.clear(); renderStaged();
       view = ${JSON.stringify(viewName)}; panel = null;
+      // A drawer that an earlier test left open covers a part of the form.
+      document.querySelectorAll(".card.addpanel:not(.hidden)").forEach((n) => n.classList.add("hidden"));
       ${tab ? `tabs[${JSON.stringify(viewName)}] = ${JSON.stringify(tab)};` : ""}
       await refresh();
     })()`);
