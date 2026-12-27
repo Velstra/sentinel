@@ -119,6 +119,10 @@
   3784. Upgrade both ends together and change their firewall rules, or set
   `bfd-multihop false` on the neighbour. While the ends differ, BFD stays Down
   and BGP keeps running on its hold time.
+- **A server certificate of the local CA without `subject-alt-name` carries its
+  common name as one**, if that is a host name or an address. Clients look for
+  the host there. A certificate that exists is kept as it is; see the
+  [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.
