@@ -134,7 +134,12 @@ pub(crate) fn check_saved(path: &Path, live: bool, candidate: &Appliance) -> Res
         path,
         live.then_some(Path::new(crate::session::Session::RUNNING)),
     )?;
-    check(previous.as_ref(), candidate)
+    check(previous.as_ref(), candidate)?;
+    if live {
+        let bonds = crate::bond_zones::refusals_here(candidate, previous.as_ref());
+        anyhow::ensure!(bonds.is_empty(), "{}", bonds.join("; "));
+    }
+    Ok(())
 }
 
 fn baseline(saved: &Path, running: Option<&Path>) -> Result<Option<Appliance>> {

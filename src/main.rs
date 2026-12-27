@@ -71,6 +71,7 @@ mod metrics;
 mod mutation;
 mod native_update;
 mod native_update_protocol;
+mod native_xdp;
 mod net;
 mod network_reconcile;
 mod observe;
@@ -1450,7 +1451,7 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
     if act.enabled
         && let Some(running) = held_links::running_appliance()
     {
-        for refusal in bond_zones::refusals(&running) {
+        for refusal in bond_zones::refusals_here(&running, Some(&running)) {
             eprintln!("{}", ui::red(&refusal));
         }
     }
@@ -1875,7 +1876,8 @@ fn apply_boot(
     if let Some(warning) = redact::stored_marker_warning(&selected) {
         eprintln!("warning: {warning}");
     }
-    for refusal in bond_zones::refusals(&selected) {
+    // The agent does not run yet.
+    for refusal in bond_zones::refusals_here(&selected, None) {
         journal::note(journal::Severity::Error, "sentinel-boot", &refusal);
     }
 
@@ -3066,7 +3068,7 @@ fn show_op(args: &[String]) -> Result<()> {
                 println!("config:     {}", ui::red(&text));
             }
             if let Some(running) = held_links::running_appliance() {
-                for refusal in bond_zones::refusals(&running) {
+                for refusal in bond_zones::refusals_here(&running, Some(&running)) {
                     println!("config:     {}", ui::red(&refusal));
                 }
             }

@@ -271,6 +271,9 @@ pub(crate) struct Findings {
     pub(crate) open: Vec<(String, String)>,
     /// What the agent warns about, for a link that is filtered.
     pub(crate) warnings: Vec<(String, String)>,
+    /// Links on which the firewall does not run in the driver.
+    #[serde(default)]
+    pub(crate) generic: Vec<String>,
 }
 
 /// Look at the hooks of `links`, and at the `members` (`port=bond` or
@@ -366,6 +369,11 @@ fn explain(open: Vec<(String, String)>, agent: &str, links: &[&str]) -> Findings
     let says = |link: &str, what: &str| agent[link][what].as_str().map(str::to_owned);
     Findings {
         not_ready: None,
+        generic: links
+            .iter()
+            .filter(|link| says(link, "xdp").as_deref() == Some("generic"))
+            .map(|link| (*link).to_owned())
+            .collect(),
         warnings: links
             .iter()
             .filter(|link| !open.iter().any(|(name, _)| name == *link))
@@ -975,10 +983,11 @@ zone = "lan"
             found.warnings,
             [("bond1".to_owned(), "no native XDP".to_owned())]
         );
+        assert_eq!(found.generic, ["bond1"]);
         for older in ["", "error: unknown query\n", "[]", "{\"eth8\":7}"] {
             let found = explain(open(), older, &["eth8"]);
             assert_eq!(found.open, open(), "{older:?}");
-            assert!(found.warnings.is_empty());
+            assert!(found.warnings.is_empty() && found.generic.is_empty());
         }
         let text = serde_json::to_string(&found).unwrap();
         assert_eq!(serde_json::from_str::<Findings>(&text).unwrap(), found);

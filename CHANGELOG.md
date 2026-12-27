@@ -148,6 +148,15 @@
 - **The handbook says that EVPN carries no traffic between boxes yet**, and
   `commit` warns about it when an `instance` or `ip-vrf` is configured.
 - **The handbook says when a connection of a newly blocked address can go on.**
+- **A VLAN whose zone cannot be enforced on its bond is refused because of a
+  card as well.** The firewall does not run in the driver of the bond if a member
+  is a virtio card without mergeable receive buffers, a `hv_netvsc` or `vmxnet3`
+  card, or one whose driver has no native XDP. The zone of the bond then judges
+  the traffic of a VLAN first, so a commit with different zones there is refused,
+  or undone if only the firewall can tell. A member that is not there yet is
+  judged when it appears.
+  **Upgrading:** a saved configuration like that still boots, with a message in
+  the journal or in `show system` and `configure`.
 - **With `ebgp-require-policy true`, an eBGP neighbour needs an `import` and an
   `export` policy for EVPN, FlowSpec, SR Policy and BGP-LS as well.** Without
   one, no route of these families passes in that direction. `commit` names the

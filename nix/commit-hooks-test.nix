@@ -15,6 +15,18 @@ let
     C
     ${pkgs.llvmPackages.clang-unwrapped}/bin/clang -O2 -target bpf -c foreign.c -o $out
   '';
+  # Gives VLANs in a saved file another zone, which no commit would accept.
+  changedZones = pkgs.writeText "changed-zones.py" ''
+    import sys
+
+    path, *vlans = sys.argv[1:]
+    text = open(path).read()
+    for vlan in vlans:
+        before, after = text.split(f'name = "{vlan}"', 1)
+        assert 'zone = "wan"' in after.split("[[interface]]", 1)[0], vlan
+        text = f'{before}name = "{vlan}"' + after.replace('zone = "wan"', 'zone = "guests"', 1)
+    open(path, "w").write(text)
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "sentinel-commit-hooks";
@@ -26,6 +38,14 @@ pkgs.testers.runNixOSTest {
     networking.firewall.enable = lib.mkForce false;
     networking.useDHCP = false;
     networking.interfaces = lib.mkForce { };
+    # On `nobuf0` the firewall stays out of the driver; that of `old0` has no
+    # native XDP.
+    virtualisation.qemu.options = [
+      "-netdev user,id=nobuf,restrict=on"
+      "-device virtio-net-pci,netdev=nobuf,mac=52:54:00:50:00:01,addr=0x18,mrg_rxbuf=off"
+      "-netdev user,id=old,restrict=on"
+      "-device e1000,netdev=old,mac=52:54:00:50:00:02,addr=0x19"
+    ];
     services.velstra.interface = lib.mkForce "eth1";
     services.velstra.appliance = lib.mkForce ((pkgs.formats.toml { }).generate "commit-hooks.toml" {
       system.hostname = "commit-hooks";
@@ -43,6 +63,8 @@ pkgs.testers.runNixOSTest {
         { name = "eth7"; address = "10.7.0.1/24"; }
         { name = "eth8"; address = "10.8.0.1/24"; }
         { name = "eth9"; address = "10.9.0.1/24"; }
+        { name = "nobuf0"; hw-id = "52:54:00:50:00:01"; }
+        { name = "old0"; hw-id = "52:54:00:50:00:02"; }
       ];
       zone = { lan = { }; guests = { }; wan = { }; };
       firewall = { default_action = "drop"; stateful = true; };
@@ -161,6 +183,38 @@ pkgs.testers.runNixOSTest {
             assert word in out, out
         fw.fail("ip link show bond0.30")
 
+    def bond(name, member, net, vlan_zone):
+        return (f"set interface {name} type bond", f"set interface {name} bond-mode active-backup",
+                f"set interface {name} member {member}", f"set interface {name} zone wan",
+                f"set interface {name} address 10.{net}.0.1/24",
+                f"set interface {name}.40 zone {vlan_zone}", f"set interface {name}.40 address 10.{net}.40.1/24")
+
+    # Without this the next two show nothing: bit 15 is VIRTIO_NET_F_MRG_RXBUF.
+    assert fw.succeed("cut -c16 /sys/class/net/nobuf0/device/features").strip() == "0"
+    assert "driver: e1000\n" in fw.succeed("${pkgs.ethtool}/bin/ethtool -i old0")
+
+    with subtest("a VLAN in another zone where the card of a member keeps the firewall out"):
+        before = running()
+        out = configure(*bond("bond1", "nobuf0", 11, "guests"))
+        for word in ("bond1.40", "guests", "nobuf0", "same zone"):
+            assert word in out, out
+        assert "commit ok" not in out and running() == before, out
+        fw.fail("ip link show bond1")
+
+    with subtest("a VLAN in another zone where only the agent knows about the card"):
+        before = running()
+        out = configure(*bond("bond2", "old0", 12, "guests"))
+        for word in ("bond2.40", "guests", "in the driver of bond2", "same zone"):
+            assert word in out, out
+        assert running() == before, "refused, but the configuration changed"
+        fw.wait_until_fails("ip link show bond2.40", timeout=30)
+
+    with subtest("both in the same zone"):
+        out = configure(*bond("bond1", "nobuf0", 11, "wan"), *bond("bond2", "old0", 12, "wan"))
+        assert "commit ok" in out and hooked("bond1.40") and hooked("bond2.40"), out
+        out = configure("set interface bond2.40 zone guests")
+        assert "commit ok" not in out and "in the driver of bond2" in out, out
+
     # Another bond of that kind: balance-alb takes no member without a link speed,
     # and the emulated cards have none.
     with subtest("a saved configuration like that boots and says so"):
@@ -171,18 +225,20 @@ pkgs.testers.runNixOSTest {
                   "set interface ppp0 pppoe username u", "set interface ppp0 pppoe password p",
                   "commit", "save")
         fw.succeed(
-            "${pkgs.python3}/bin/python3 -c 'import re,sys; p=\"/var/lib/sentinel/appliance.toml\"; t=open(p).read(); "
-            "i=t.index(\"name = \\\"bond0.30\\\"\"); t=t[:i]+t[i:].replace(\"zone = \\\"wan\\\"\",\"zone = \\\"guests\\\"\",1); open(p,\"w\").write(t)'"
+            "${pkgs.python3}/bin/python3 -I ${changedZones} /var/lib/sentinel/appliance.toml bond0.30 bond1.40 bond2.40"
         )
         fw.shutdown()
         fw.start()
         fw.wait_for_unit("multi-user.target")
         fw.wait_until_succeeds(ingress("bond0.30"), timeout=120)
-        fw.succeed("journalctl -b -t sentinel-boot | grep 'bond0.30: its zone guests cannot be enforced' >/dev/null")
+        # The agent, which alone knows about bond2, does not run that early.
+        for vlan in ("bond0.30", "bond1.40"):
+            fw.succeed(f"journalctl -b -t sentinel-boot | grep '{vlan}: its zone guests cannot be enforced' >/dev/null")
         # The first boot of a new image is judged by this. A box with such a
         # configuration must not fall back to the old one.
         fw.succeed("${pkgs.python3}/bin/python3 -I ${./boot-health.py} verify >&2")
-        fw.succeed("su admin -c 'sentinel show system' | grep 'bond0.30: its zone guests cannot be enforced' >/dev/null")
+        for vlan in ("bond0.30", "bond1.40", "bond2.40"):
+            fw.succeed(f"su admin -c 'sentinel show system' | grep '{vlan}: its zone guests cannot be enforced' >/dev/null")
         # Nothing was committed since the boot, and only a boot accepts this
         # file. An agent that ends without its hooks still leaves no link open.
         fw.fail("test -e /run/sentinel/running.toml")

@@ -70,6 +70,11 @@ says what an operator has to know **before** upgrading.
   [wren 0.7.0](https://github.com/Velstra/wren/blob/main/CHANGELOG.md) has the order,
   and the networks that OSPF, RIP, Babel and IS-IS advertise differently.
 
+- **A VLAN on a bond, both with a zone, but not the same one:** give both the same zone
+  before the upgrade if 1.0.9 warns about it at `commit`. 1.1.0 still boots such a
+  configuration and names the VLAN in `sentinel show system`, but refuses every commit
+  until the zones are the same.
+
 <!-- Open: the other steps of 1.1.0. -->
 
 ## Known limitations

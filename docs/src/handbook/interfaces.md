@@ -253,6 +253,14 @@ set interface bond0 bond arp-interval 2000
 set interface bond0 bond arp-target 10.0.0.1
 ```
 
+A VLAN on a bond can have a zone of its own only if the firewall runs in the driver of the bond. Otherwise the zone of the bond judges the traffic of the VLAN first, and `commit` asks for the same zone on both. That is so for:
+
+- the modes `balance-tlb`, `balance-alb` and `broadcast`, and `hash-policy vlan+srcmac`;
+- a member that is a virtio card without mergeable receive buffers (QEMU: `mrg_rxbuf=off`), a Hyper-V or Azure card (`hv_netvsc`) or a VMware card (`vmxnet3`);
+- a member whose driver has no native XDP. Only the firewall finds that out, so such a commit is applied and then undone.
+
+If you replace such a card, commit the new members with the same zone on both, save and reboot. Then the VLAN can get its own zone.
+
 ## Cellular (`wwan`)
 
 The carrier's APN and IP type. Test with a management path independent of the cellular link.

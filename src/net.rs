@@ -5005,10 +5005,13 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
         let reply = crate::velstra::query("reconcile-links")
             .context("verifying packet hooks after network reconciliation")?;
         let found = look_at_hooks(appliance);
+        let generic = found.as_ref().map_or(Vec::new(), |f| f.generic.clone());
         judge_links(&reply, found, verify, |name| {
             let link = appliance.interfaces.iter().find(|i| i.name == name);
             link.is_some_and(crate::hook_wait::has_own_program)
         })?;
+        let refused = crate::bond_zones::refusals_after_apply(appliance, &generic);
+        judge_bonds(&refused, verify)?;
     }
     start_api_live(appliance);
     Ok(())
@@ -5095,6 +5098,19 @@ fn judge_open_links(found: Result<crate::hook_wait::Findings>, verify: Verify) -
         "the firewall is not active on a link that is up. {open}. Fix the cause, or disable the \
          link or remove its zone to commit without it"
     )
+}
+
+/// Judge the VLANs whose zone the firewall cannot enforce, because it does not
+/// run in the driver of the bond below them. A restore names them and goes on.
+fn judge_bonds(refused: &[String], verify: Verify) -> Result<()> {
+    if verify == Verify::Restore {
+        for refusal in refused {
+            eprintln!("warning: restored, but {refusal}");
+        }
+        return Ok(());
+    }
+    anyhow::ensure!(refused.is_empty(), "{}", refused.join("; "));
+    Ok(())
 }
 
 /// Judge how the zoned links stand after an apply: the agent's `reconcile-links`
@@ -5741,6 +5757,15 @@ mod tests {
         let blind = || Err(anyhow::anyhow!("refused"));
         assert!(judge_links("ok\n", blind(), Verify::Forward, radio).is_err());
         assert!(judge_links("ok\n", blind(), Verify::Restore, radio).is_ok());
+    }
+
+    #[test]
+    fn a_zone_that_cannot_be_enforced_fails_a_commit_and_not_a_restore() {
+        let refused = ["interface bond0.20: its zone".to_owned()];
+        let error = judge_bonds(&refused, Verify::Forward).unwrap_err();
+        assert!(error.to_string().contains("bond0.20"), "{error}");
+        assert!(judge_bonds(&refused, Verify::Restore).is_ok());
+        assert!(judge_bonds(&[], Verify::Forward).is_ok());
     }
 
     /// A NIC that cannot take XDP is dark under the old configuration and the
