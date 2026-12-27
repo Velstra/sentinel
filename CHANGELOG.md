@@ -130,6 +130,7 @@
   refused. In an HA pair an upgraded member does not take a synchronized
   configuration that holds such a key: fix it on the member that sends it,
   best before the upgrade.
+
 ### Fixed
 
 - **Console: settings with a name of several words were shown as unset** and
