@@ -6,16 +6,22 @@ See the [1.0.9 release notes](docs/src/release-notes-1.0.9.md) for what to do fi
 
 ### Security
 
-This release closes security faults of 1.0.0 to 1.0.8: links, VLANs and bonds
-with a zone that were not filtered at times, untagged IPv6 on ports that only
-carry VLANs and that nothing else in the configuration names, connections of
-listed addresses that went on, TCP-AO keys whose last four characters did not
-count, and updates that were refused after one was undone. The release notes say
-for each what was possible, who is affected and what to check. They also list
-what is still open. The entries below say what changed.
+This release closes security faults of 1.0.0 to 1.0.8: a zone without effect on
+some virtual network cards, links, VLANs and bonds with a zone that were not
+filtered at times, untagged IPv6 on ports that only carry VLANs and that nothing
+else in the configuration names, connections of listed addresses that went on,
+TCP-AO keys whose last four characters did not count, and updates that were
+refused after one was undone. The release notes say for each what was possible,
+who is affected and what to check. They also list what is still open. The entries
+below say what changed.
 
 ### Fixed
 
+- **A zone holds on virtio cards without mergeable receive buffers.** On cards
+  whose host does not offer them, and on bonds with such a card, the firewall was
+  attached but saw no packets. It now runs in generic mode there, and on the cards
+  of Hyper-V (`hv_netvsc`) and VMware (`vmxnet3`). The release notes have a command
+  that shows whether a box was affected.
 - **An update that was undone no longer blocks the next one.** After the new
   image had used up its boot tries and the box was back on the previous one,
   every further update was refused, on the command line and in the console,

@@ -13,6 +13,8 @@ The configuration language does not change. Everything that changed is listed in
 
 **Update soon** if one of these holds for your appliance:
 
+- It runs as a virtual machine. On some virtual network cards a zone had no effect at all, and nothing
+  reported it. The first entry under Security has a command that shows whether yours are affected.
 - It dials in with PPPoE, or uses Wi-Fi or a cellular modem, and that link has a zone. The side towards the
   provider was not filtered at times (Wi-Fi and cellular: by the source).
 - A VLAN and the port, bridge or bond it runs on both have a zone, or a bond has a zone. A zone could have no
@@ -151,6 +153,12 @@ the box with the saved configuration; what is not saved is lost.
   the neighbour before the update.
 - **PPPoE, Wi-Fi and cellular links with a zone** now stay down while the firewall service (`velstra.service`)
   does not run. If you reach the box over such a link, have another way in.
+- **Some virtual network cards use a slower path from now on.** On virtio cards without mergeable receive
+  buffers, on Hyper-V and Azure cards (`hv_netvsc`) and on VMware cards (`vmxnet3`) the firewall now runs in
+  generic mode, not in the driver. The box may forward less there than before, and by the source the entry
+  Slow TCP under Known limitations can apply to these cards too. The command in the first entry under Security
+  names the driver of each card. For virtio, switch the mergeable receive buffers on at the host (QEMU:
+  `mrg_rxbuf=on`); the firewall then runs in the driver.
 - **IPv6 without a VLAN tag on a port that carries VLANs.** If such a port has no zone and no
   address, and no routing protocol, service or other setting names it, 1.0.9 switches IPv6 off on it. The same
   goes for a bridge and for the port below a PPPoE line. The VLANs keep their IPv6.
@@ -188,6 +196,49 @@ comes from their source.
 
 **Links and zones**
 
+- **A zone had no effect on some virtual network cards.** This concerns virtio cards whose host does not offer
+  mergeable receive buffers. The firewall was attached to such a card and reported itself as active, but did not
+  see its packets. What the zone should have refused reached the appliance and the networks behind it. The same
+  holds for a bond with such a card. A VLAN with a zone of its own on the card was filtered, and so was a bridge
+  over it. Whether a card is affected depends on the host and its settings. QEMU offers the buffers unless they
+  are switched off, but do not rely on the name of the product: check every virtual machine.
+
+  *Check:* run this on the box, as `admin`. It works before the update and changes nothing:
+
+  ```sh
+  for d in /sys/class/net/*/device; do
+    echo $(basename ${d%/device}) $(basename $(readlink $d/driver)) $(cut -c16 $d/features 2>/dev/null)
+  done
+  ```
+
+  It prints one line for each network card. `virtio_net 0` means that the host does not offer the buffers:
+  take the card as unfiltered. `virtio_net 1` is not affected. If a card is affected, look at the logs of the
+  appliance and of the hosts behind it for connections that its zone should have refused.
+
+  *Until the update:* switch the buffers on at the host and start the virtual machine anew. If you cannot do
+  that, and the card carries no VLANs, put it into a bridge and give the bridge the zone, the address and the
+  MAC address of the card, in one commit. For `eth1` in the zone `wan`:
+
+  ```text
+  set interface br0 type bridge
+  set interface br0 member eth1
+  set interface br0 mac 52:54:00:12:34:56
+  set interface br0 zone wan
+  set interface br0 address 192.0.2.2/24
+  delete interface eth1 zone
+  delete interface eth1 address
+  commit
+  save
+  ```
+
+  Whatever else names `eth1` in the configuration has to name `br0` then. If the zone has `source-validation`,
+  TCP can get very slow over the bridge; see Slow TCP under Known limitations. Have another way in, the console
+  of the virtual machine for example.
+
+  From 1.0.9 on the firewall runs in generic mode on such cards and sees every packet. By the source, traffic
+  on Hyper-V and Azure cards (`hv_netvsc`) could pass the firewall as well if the host passes a virtual function
+  through; they are treated the same way now. So are VMware cards (`vmxnet3`): there, by the source, large
+  packets could crash the kernel.
 - **A PPPoE line with a zone was open for up to two seconds after each dial-in.** Until the firewall was active
   on the new link, everything could pass, to the appliance and to the networks behind it. By the source,
   the same held for Wi-Fi and cellular links with a zone. Such links now carry traffic only once the
@@ -382,9 +433,10 @@ comes from their source.
   `source-validation`, strict or loose. The counter for spoofed packets then goes up although nobody forges
   anything.
 
-  This concerns network cards whose driver has no native XDP, bridges, and bonds in balance-tlb,
-  balance-alb or broadcast mode, in 802.3ad or balance-xor mode with the vlan+srcmac hash policy, or with
-  a member that has no native XDP. Switch GRO off on the network card, or on every port of a bond:
+  This concerns network cards whose driver has no native XDP or on which 1.0.9 does not use it (see Before you
+  upgrade), bridges, and bonds in balance-tlb, balance-alb or broadcast mode, in 802.3ad or balance-xor mode
+  with the vlan+srcmac hash policy, or with a member that is such a card. Switch GRO off on the network card,
+  or on every port of a bond:
 
   ```text
   set interface eth1 offload gro false
