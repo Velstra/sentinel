@@ -2,7 +2,7 @@
 
 Sentinel 1.0.9 closes security faults of 1.0.0 to 1.0.8 in the firewall, the console and the routing. It
 also repairs OSPF on LANs with several routers, multi-WAN and updates that were undone. These notes say
-what was possible before, who is affected and what to check. Six security-relevant points are still open;
+what was possible before, who is affected and what to check. Seven security-relevant points are still open;
 they stand first under Known limitations. *By the source* means here: found by reading the code, not seen
 in a test.
 
@@ -30,8 +30,8 @@ the default action says `drop`. This holds for 1.0.9 too. Check today who has an
 you do not need. Rules with `direction out` can close services on the hosts behind the appliance, but not the
 services of the appliance itself; see the first entry under Known limitations.
 
-Read the next section before you start the update. A box with a VLAN in a zone of its own, multi-WAN, BGP with
-`ao-key`, or an update that was undone needs a step beforehand.
+Read the next section before you start the update. A virtual machine, or a box with a VLAN in a zone of its own,
+multi-WAN, BGP with `ao-key`, or an update that was undone can need a step beforehand.
 
 ## Before you upgrade
 
@@ -153,16 +153,21 @@ the box with the saved configuration; what is not saved is lost.
   the neighbour before the update.
 - **PPPoE, Wi-Fi and cellular links with a zone** now stay down while the firewall service (`velstra.service`)
   does not run. If you reach the box over such a link, have another way in.
-- **Some virtual network cards use a slower path from now on.** On virtio cards without mergeable receive
-  buffers, on Hyper-V and Azure cards (`hv_netvsc`) and on VMware cards (`vmxnet3`) the firewall now runs in
-  generic mode, not in the driver. The box may forward less there than before, and by the source the entry
-  Slow TCP under Known limitations can apply to these cards too. The command in the first entry under Security
-  names the driver of each card. For virtio, switch the mergeable receive buffers on at the host (QEMU:
-  `mrg_rxbuf=on`); the firewall then runs in the driver.
+- **On some virtual network cards the zone applies for the first time.** Run the check in the first entry
+  under Security. On a card that it shows as affected, and on a bond with such a card, the zone had no effect
+  until now. From 1.0.9 on it drops what it does not accept, your own access over SSH or the web console
+  included. Before the update, make sure that the zone accepts your access and what the networks behind it
+  need, or you lock yourself out; the entry under Security has an example of such a rule. The same happens as
+  soon as you switch the buffers on at the host.
+  - *These cards use a slower path from now on:* on virtio cards without mergeable receive buffers, on
+    Hyper-V and Azure cards (`hv_netvsc`) and on VMware cards (`vmxnet3`) the firewall now runs in generic
+    mode, not in the driver. The box may forward less there than before, and by the source the entry Slow TCP
+    under Known limitations can apply to these cards too. For virtio, switch the mergeable receive buffers on
+    at the host (QEMU: `mrg_rxbuf=on`); the firewall then runs in the driver.
   - *A bond with such a card, and a VLAN on it in another zone:* after the update the zone of the bond judges
     the traffic of the VLAN first. What it refuses is dropped, even if the zone of the VLAN accepts it. A
-    commit warns about it, but goes through. Before the update, give both the same zone, or switch the
-    buffers on at the host.
+    commit warns about it, but goes through. Before the update, give both the same zone. The entry about
+    bonds under Known limitations says what else changes there.
 - **IPv6 without a VLAN tag on a port that carries VLANs.** If such a port has no zone and no
   address, and no routing protocol, service or other setting names it, 1.0.9 switches IPv6 off on it. The same
   goes for a bridge and for the port below a PPPoE line. The VLANs keep their IPv6.
@@ -215,37 +220,66 @@ comes from their source.
   done
   ```
 
-  It prints one line for each network card. `virtio_net 0` means that the host does not offer the buffers:
-  take the card as unfiltered. `virtio_net 1` is not affected. If a card is affected, look at the logs of the
-  appliance and of the hosts behind it for connections that its zone should have refused.
+  It prints one line for each network card, with its driver:
+  - `virtio_net 0`: the host does not offer the buffers. Take the card as unfiltered.
+  - `virtio_net 1`: not affected.
+  - `hv_netvsc` (Hyper-V, Azure), with any number or none: by the source, traffic could pass the firewall if
+    the host passes a virtual function through. 1.0.9 treats these cards like the first ones.
+  - `vmxnet3` (VMware), with any number or none: there, by the source, the driver does not handle every packet
+    correctly with the firewall in it. 1.0.9 runs the firewall in generic mode on these cards as well.
+  - Any other driver: we know of no such fault there.
 
-  *Until the update:* switch the buffers on at the host and start the virtual machine anew. If you cannot do
-  that, and the card carries no VLANs, put it into a bridge and give the bridge the zone, the address and the
-  MAC address of the card, in one commit. For `eth1` in the zone `wan`:
+  If a card is affected, look at the logs of the appliance and of the hosts behind it for connections that its
+  zone should have refused.
 
-  ```text
-  set interface br0 type bridge
-  set interface br0 member eth1
-  set interface br0 mac 52:54:00:12:34:56
-  set interface br0 zone wan
-  set interface br0 address 192.0.2.2/24
-  delete interface eth1 zone
-  delete interface eth1 address
-  commit
-  save
-  ```
+  *Until the update:* switch the buffers on at the host and start the virtual machine anew. The zone applies
+  from then on, so first add the rule of step 1 below. For a card that carries VLANs or belongs to a bond, this
+  is the only way. If you cannot change the host, any other virtio card can go into a bridge that gets its zone
+  and its address. The zone applies as soon as you `commit`. Work on the console of the virtual machine, not
+  over the network. The example is for `eth1` in the zone `wan`; all addresses in it are examples to replace
+  with your own.
 
-  Whatever else names `eth1` in the configuration has to name `br0` then. If the zone has `source-validation`,
-  TCP can get very slow over the bridge; see Slow TCP under Known limitations. Have another way in, the console
-  of the virtual machine for example.
+  1. Accept your own access in the zone, here SSH from `198.51.100.10`:
 
-  From 1.0.9 on the firewall runs in generic mode on such cards and sees every packet. One rest remains: if you
-  add such a card to a bond that had only other cards until then, its traffic can pass unfiltered for up to two
-  seconds, until the firewall has changed the mode of the bond.
+     ```text
+     set firewall rule my-access from wan
+     set firewall rule my-access source 198.51.100.10/32
+     set firewall rule my-access proto tcp
+     set firewall rule my-access port 22
+     set firewall rule my-access action accept
+     commit
+     save
+     ```
 
-  By the source, traffic on Hyper-V and Azure cards (`hv_netvsc`) could pass the firewall as well if the host
-  passes a virtual function through; they are treated the same way now. So are VMware cards (`vmxnet3`): there,
-  by the source, large packets could crash the kernel.
+     Add rules for everything else that has to come in over the card.
+  2. `ip addr show eth1` shows the MAC address of the card, behind `link/ether`, and its addresses. The
+     bridge gets the same ones:
+
+     ```text
+     set interface br0 type bridge
+     set interface br0 member eth1
+     set interface br0 mac 52:54:00:12:34:56
+     set interface br0 zone wan
+     set interface br0 address 192.0.2.2/24
+     delete interface eth1 zone
+     delete interface eth1 address
+     commit
+     ```
+
+     The commit warns that there is no interface `br0` yet. In a test the box could be reached again after
+     about 15 seconds.
+  3. Check your access from outside, and only then `save`. If you cannot reach the box, do not save: restart it,
+     and it comes back with the saved configuration. Do not rely on `commit-confirm` for this change: in a test
+     with 1.0.8 the way back failed, and the bridge stayed until the restart.
+
+  Whatever else is set on `eth1` or names it has to move to `br0` in the same commit: IPv6 addresses, the DHCP
+  server, router advertisements, routing protocols, multi-WAN. The test had one fixed IPv4 address and a
+  static default route; a bridge that gets its address by DHCP is not tested. If the zone has
+  `source-validation`, TCP can get very slow over the bridge; see Slow TCP under Known limitations.
+
+  From 1.0.9 on the firewall runs in generic mode on such cards and sees every packet. One rest remains: a bond
+  that had only other cards until then lets the traffic of such a card through unfiltered for up to two
+  seconds when the card joins, until the firewall has changed the mode of the bond.
 - **A PPPoE line with a zone was open for up to two seconds after each dial-in.** Until the firewall was active
   on the new link, everything could pass, to the appliance and to the networks behind it. By the source,
   the same held for Wi-Fi and cellular links with a zone. Such links now carry traffic only once the
@@ -372,7 +406,7 @@ comes from their source.
 
 ## Known limitations
 
-**Security-relevant points that are still open** (none of them is new in 1.0.9)
+**Security-relevant points that are still open** (new in 1.0.9 is only the one about bonds, in part)
 
 - **VPN clients and PPPoE subscribers reach every zone and the appliance itself.** The zone of `vpn openconnect`
   and the default action of the firewall do not apply to what the clients of the VPN and the subscribers of
@@ -387,6 +421,16 @@ comes from their source.
   in the VLAN's zone for the target's single address, its protocol and port. Leave its `direction`
   unset: with `both` or `out` it would cut the port forward for everybody. Such a rule comes before the
   state of a connection; only an accept rule with a longer prefix would win over it.
+- **Bonds with a card on which the firewall runs in generic mode:** virtio without mergeable receive buffers,
+  `hv_netvsc` and `vmxnet3`, see the first entry under Security.
+  - *A VLAN on the bond in another zone* (new in 1.0.9): the firewall does not see the VLAN tags there. The zone
+    of the bond judges the traffic of the VLAN first and drops what it refuses. By the source, what the bond
+    forwards itself, for a port forward or a load balancer, can go on without the zone of the VLAN being asked.
+    Give the VLAN and the bond the same zone. `sentinel agent-query hooks` shows a warning for such a bond.
+  - *Port forwards for hosts in a VLAN on the bond* (new in 1.0.9) did not work in a test, also with the same
+    zone for both.
+  - *A card that joins later:* for up to two seconds its traffic passes unfiltered if the bond had only other
+    cards until then.
 - **A zone for a link that is already up:** connections that ran through the link before can go on, also if
   the zone refuses them. New ones are judged by the zone. Give a link its zone before it goes up; if it is
   up already, `save` and reboot after the commit. Or, for each service, add a rule with `action drop` in the
@@ -451,10 +495,13 @@ comes from their source.
   save
   ```
 
-  To switch it on again, set it to `true`; deleting the setting leaves GRO off. That does not help against
-  large segments that arrive as such, for example from virtual machines on the same host. If TCP stays slow
-  in a zone with source validation, turn that off (it is off by default); the zone then no longer checks for
-  forged source addresses.
+  To switch it on again, set it to `true`; deleting the setting leaves GRO off.
+
+  That helps only where the card itself merges the segments. In a virtual machine they often arrive merged,
+  from the host or from other virtual machines on it: over a bridge on a virtio card, with `source-validation
+  strict`, TCP stayed at a few Mbit/s in a test, with GRO on and off. If TCP is slow in a zone with source
+  validation there, turn that off (it is off by default); the zone then no longer checks for forged source
+  addresses.
 
   ```text
   set firewall zone lan source-validation disable

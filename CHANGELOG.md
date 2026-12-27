@@ -21,7 +21,9 @@ below say what changed.
   whose host does not offer them, and on bonds with such a card, the firewall was
   attached but saw no packets. It now runs in generic mode there, and on the cards
   of Hyper-V (`hv_netvsc`) and VMware (`vmxnet3`). The release notes have a command
-  that shows whether a box was affected.
+  that shows whether a box was affected. **Upgrading:** on such a card the zone
+  applies for the first time. Make sure before the update that it accepts your own
+  access. A bond with such a card and the VLANs on it need the same zone.
 - **An update that was undone no longer blocks the next one.** After the new
   image had used up its boot tries and the box was back on the previous one,
   every further update was refused, on the command line and in the console,
