@@ -356,7 +356,10 @@ protocols link-state
 protocols local-as
 protocols max-length
 protocols max-lsps
+protocols max-neighbors
 protocols max-prefix
+protocols max-routes
+protocols max-routes-per-neighbor
 protocols mcid-check
 protocols mcid-name
 protocols mcid-revision

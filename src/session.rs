@@ -689,6 +689,10 @@ struct RipDraft {
     vrf: Option<String>,
     /// Per-interface receive costs (`babel interface <name> rxcost <n>`).
     interface_costs: Vec<(String, Option<u16>)>,
+    /// What Babel keeps at most.
+    max_neighbors: Option<u32>,
+    max_routes: Option<u32>,
+    max_routes_per_neighbor: Option<u32>,
 }
 
 impl RipDraft {
@@ -701,6 +705,18 @@ impl RipDraft {
             && !self.bfd
             && self.vrf.is_none()
             && self.interface_costs.is_empty()
+            && self.max_neighbors.is_none()
+            && self.max_routes.is_none()
+            && self.max_routes_per_neighbor.is_none()
+    }
+
+    /// The Babel limit named by its CLI word.
+    fn limit_mut(&mut self, limit: &str) -> &mut Option<u32> {
+        match limit {
+            "max-neighbors" => &mut self.max_neighbors,
+            "max-routes" => &mut self.max_routes,
+            _ => &mut self.max_routes_per_neighbor,
+        }
     }
 
     /// Mutable access to the cost entry of one interface, inserting it.
@@ -728,6 +744,9 @@ fn rip_to_draft(r: &Rip) -> RipDraft {
             .iter()
             .map(|i| (i.name.clone(), i.rxcost))
             .collect(),
+        max_neighbors: r.max_neighbors,
+        max_routes: r.max_routes,
+        max_routes_per_neighbor: r.max_routes_per_neighbor,
     }
 }
 
@@ -5647,6 +5666,19 @@ impl Session {
                     .with_context(|| format!("invalid rxcost {v:?} (1 to 65534)"))?;
                 *self.draft.babel.interface_cost_mut(name) = Some(cost);
             }
+            [
+                "protocols",
+                "babel",
+                limit @ ("max-neighbors" | "max-routes" | "max-routes-per-neighbor"),
+                v,
+            ] => {
+                let most: u32 = v
+                    .parse()
+                    .ok()
+                    .filter(|most| *most > 0)
+                    .with_context(|| format!("invalid {limit} {v:?} (1 to {})", u32::MAX))?;
+                *self.draft.babel.limit_mut(limit) = Some(most);
+            }
             ["protocols", "babel", "network", v] => {
                 append_csv(&mut self.draft.rip_family_mut("babel").network, v);
             }
@@ -6439,7 +6471,7 @@ impl Session {
                  set policy route-map <name> rule <seq> <action <permit|deny> | match <prefix-list <name> | prefix <p> | protocol <p> | metric-le <n> | metric-ge <n>> | set <metric <n> | preference <n> | community <c> | add-community <c> | ...>>\n  \
                  set protocols ospf <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | passive-interface <if> | redistribute <src> | redistribute-metric <n> | stub-area <id> | nssa-area <id> | auth-type <none|text|md5> | auth-key <k> | hello-interval <n> | dead-interval <n> | graceful-restart <bool> | mtu-ignore <bool> | secondary-subnets <bool> | bfd <bool> | vrf <name>>\n  \
                  set protocols ospf3 <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | instance-id <n> | redistribute <src> | redistribute-metric <n> | mtu-ignore <bool> | bfd <bool>>\n  \
-                 set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also interface <if> rxcost <n> | network <p> | router-id <ip>\n  \
+                 set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also interface <if> rxcost <n> | network <p> | router-id <ip> | max-neighbors <n> | max-routes <n> | max-routes-per-neighbor <n>\n  \
                  set protocols ripng <interface <if> | redistribute <src> | redistribute-metric <n>>\n  \
                  set protocols isis <interface <if> | system-id <id> | area <id> | level <1|2|1-2> | priority <n> | metric <n> | hello-interval <n> | network-type <..> | redistribute <src> | l2-to-l1-leaking <bool> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n> | bfd <bool> | vrf <name>>\n  \
                  set protocols spb <system-id <mac> | bridge-priority <n> | sp-source-id <n|auto> | mt-id <n> | mcid-name <text> | mcid-revision <n> | mcid-check <strict|ignore> | spvid-pool <vid|lo-hi,..> | digest-convention <loop-free-both|loop-free-mcast-only|off> | area <hex> | hello-interval <s> | hello-multiplier <n> | max-lsps <n> | unicast-entries <n> | multicast-entries <n> | learned-macs <n> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n>>\n  \
@@ -8295,6 +8327,11 @@ impl Session {
             ["protocols", proto @ ("rip" | "ripng" | "babel")] => {
                 *self.draft.rip_family_mut(proto) = RipDraft::default()
             }
+            [
+                "protocols",
+                "babel",
+                limit @ ("max-neighbors" | "max-routes" | "max-routes-per-neighbor"),
+            ] => *self.draft.babel.limit_mut(limit) = None,
             ["protocols", proto @ ("rip" | "ripng" | "babel"), field] => {
                 let d = self.draft.rip_family_mut(proto);
                 match *field {
@@ -9590,6 +9627,9 @@ impl Session {
                     rxcost: *rxcost,
                 })
                 .collect(),
+            max_neighbors: d.max_neighbors,
+            max_routes: d.max_routes,
+            max_routes_per_neighbor: d.max_routes_per_neighbor,
         };
         let rip = (!self.draft.rip.is_empty()).then(|| rip_from(&self.draft.rip));
         let ripng = (!self.draft.ripng.is_empty()).then(|| rip_from(&self.draft.ripng));
@@ -11856,6 +11896,15 @@ fn render_draft_masked(
         }
         if let Some(m) = r.redistribute_metric {
             proto.push_str(&format!("        redistribute-metric {m}\n"));
+        }
+        for (limit, value) in [
+            ("max-neighbors", r.max_neighbors),
+            ("max-routes", r.max_routes),
+            ("max-routes-per-neighbor", r.max_routes_per_neighbor),
+        ] {
+            if let Some(most) = value {
+                proto.push_str(&format!("        {limit} {most}\n"));
+            }
         }
         if r.bfd {
             proto.push_str("        bfd true\n");
@@ -18226,6 +18275,44 @@ action = "accept"
         run(&mut s, "delete protocols bgp fast-external-failover").unwrap();
         let shown = render_appliance(&s.commit().unwrap());
         assert!(!shown.contains(setting), "{shown}");
+    }
+
+    #[test]
+    fn the_babel_limits_survive_a_round_trip() {
+        const LIMITS: [&str; 3] = ["max-neighbors", "max-routes", "max-routes-per-neighbor"];
+        let mut s = Session::empty();
+        for command in [
+            "set system hostname r1",
+            "set interface eth1 zone lan",
+            "set protocols router-id 10.0.0.1",
+            "set protocols babel interface eth1",
+        ] {
+            run(&mut s, command).unwrap();
+        }
+        for limit in LIMITS {
+            for refused in ["0", "-1", "4294967296", "many"] {
+                let command = format!("set protocols babel {limit} {refused}");
+                assert!(run(&mut s, &command).is_err(), "{command}");
+            }
+            for proto in ["rip", "ripng"] {
+                let command = format!("set protocols {proto} {limit} 10");
+                assert!(run(&mut s, &command).is_err(), "{command}");
+            }
+            for accepted in ["1", "4294967295"] {
+                run(&mut s, &format!("set protocols babel {limit} {accepted}")).unwrap();
+            }
+        }
+        let a = s.commit().unwrap();
+        let reloaded = Appliance::from_toml(&a.to_toml().unwrap()).unwrap();
+        let shown = render_appliance(&reloaded);
+        for limit in LIMITS {
+            let line = format!("{limit} 4294967295\n");
+            assert!(shown.contains(&line), "missing {line:?} in:\n{shown}");
+            run(&mut s, &format!("delete protocols babel {limit}")).unwrap();
+        }
+        let shown = render_appliance(&s.commit().unwrap());
+        assert!(!shown.contains("max-"), "{shown}");
+        assert!(shown.contains("interface eth1"), "{shown}");
     }
 
     #[test]

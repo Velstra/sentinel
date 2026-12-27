@@ -421,7 +421,16 @@ struct WrenRip {
     bfd: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     vrf: Option<String>,
-    /// Babel only.
+    /// Babel only, as are the interfaces below.
+    #[serde(rename = "max-neighbors", skip_serializing_if = "Option::is_none")]
+    max_neighbors: Option<u32>,
+    #[serde(rename = "max-routes", skip_serializing_if = "Option::is_none")]
+    max_routes: Option<u32>,
+    #[serde(
+        rename = "max-routes-per-neighbor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_routes_per_neighbor: Option<u32>,
     #[serde(rename = "interface", skip_serializing_if = "Vec::is_empty")]
     interface: Vec<crate::config::BabelInterface>,
 }
@@ -1046,6 +1055,9 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         redistribute_metric: r.redistribute_metric,
         bfd: r.bfd,
         vrf: r.vrf.clone(),
+        max_neighbors: None,
+        max_routes: None,
+        max_routes_per_neighbor: None,
         interface: Vec::new(),
     });
     let ripng = p.ripng.as_ref().map(|r| WrenRip {
@@ -1057,6 +1069,9 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         redistribute_metric: r.redistribute_metric,
         bfd: false,
         vrf: None,
+        max_neighbors: None,
+        max_routes: None,
+        max_routes_per_neighbor: None,
         interface: Vec::new(),
     });
     let babel = p.babel.as_ref().map(|r| WrenRip {
@@ -1068,6 +1083,9 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         redistribute_metric: r.redistribute_metric,
         bfd: r.bfd,
         vrf: r.vrf.clone(),
+        max_neighbors: r.max_neighbors,
+        max_routes: r.max_routes,
+        max_routes_per_neighbor: r.max_routes_per_neighbor,
         interface: r.interface.clone(),
     });
 
@@ -1830,6 +1848,35 @@ interfaces = ["eth1"]
         ] {
             let out = render(line);
             assert!(out.contains(line), "{out}");
+        }
+    }
+
+    #[test]
+    fn the_babel_limits_are_rendered_only_when_set() {
+        let section = |proto: &str, more: &str| {
+            format!(
+                "[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n\
+                 [protocols.{proto}]\ninterfaces = [\"eth1\"]\n{more}\n"
+            )
+        };
+        let plain = Appliance::from_toml(&section("babel", "")).unwrap();
+        let out = compile_wren(&plain).to_toml().unwrap();
+        assert!(!out.contains("max-"), "{out}");
+        for limit in ["max-neighbors", "max-routes", "max-routes-per-neighbor"] {
+            let line = format!("{limit} = 20");
+            let a = Appliance::from_toml(&section("babel", &line)).unwrap();
+            a.validate().unwrap();
+            let out = compile_wren(&a).to_toml().unwrap();
+            assert!(out.contains(&format!("\n{line}\n")), "{out}");
+            // The routing daemon does not start with a limit of zero, and only Babel has them.
+            for refused in [
+                section("babel", &format!("{limit} = 0")),
+                section("rip", &line),
+                section("ripng", &line),
+            ] {
+                let a = Appliance::from_toml(&refused);
+                assert!(a.and_then(|a| a.validate()).is_err(), "{refused}");
+            }
         }
     }
 

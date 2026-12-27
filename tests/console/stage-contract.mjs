@@ -42,6 +42,10 @@ const GROUPS = [
     ["hello-interval", ["5"]], ["dead-interval", ["60"]],
     ["bfd", ["true", "false"]], ["graceful-restart", ["true", "false"]],
   ]],
+  ["routing", "babel", "igp-babel", "protocols babel", [
+    ["max-neighbors", ["64"]], ["max-routes", ["5000", "20000"]],
+    ["max-routes-per-neighbor", ["1000"]],
+  ]],
   ["routing", "ospf3", "igp-ospf3", "protocols ospf3", [
     ["cost", ["30"]], ["instance-id", ["7"]],
     ["network-type", ["broadcast", "point-to-point"]], ["bfd", ["true", "false"]],

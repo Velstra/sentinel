@@ -111,6 +111,16 @@ set protocols babel interface eth2 rxcost 512       # avoid this link
 
 `rxcost` is what it costs to receive on that interface, 1 to 65534, by default 256. The neighbours use it for the way towards this box; for the other direction, set it on the neighbour.
 
+Babel here has no authentication: run it only on links whose neighbours you trust. Limits keep a faulty neighbour from exhausting the box. What goes beyond them is ignored and logged:
+
+```text
+set protocols babel max-neighbors 1024              # on all interfaces together
+set protocols babel max-routes 400000               # of all neighbours together
+set protocols babel max-routes-per-neighbor 100000
+```
+
+These are the defaults. In a small network, lower `max-routes-per-neighbor`.
+
 ## VRRP (first-hop redundancy) {#vrrp}
 
 Same VRID and virtual address on both members, distinct priorities. Witness-backed HA has additional authority requirements.

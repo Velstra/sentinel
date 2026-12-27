@@ -3730,6 +3730,18 @@ const BABEL_FIELDS: &[Cand] = &[
     ("interface", "a NIC Babel runs on (add `rxcost <n>`)"),
     ("network", "a prefix to originate"),
     ("router-id", "the Babel Router-ID (dotted quad)"),
+    (
+        "max-neighbors",
+        "most neighbours on all interfaces together (default 1024)",
+    ),
+    (
+        "max-routes",
+        "most routes of all neighbours together (default 400000)",
+    ),
+    (
+        "max-routes-per-neighbor",
+        "most routes of one neighbour (default 100000)",
+    ),
     ("redistribute", "inject a route source"),
     ("redistribute-metric", "metric for redistributed routes"),
     ("bfd", "run BFD to each neighbour (true/false)"),
@@ -6048,6 +6060,9 @@ fn value_hint(field: &str) -> &'static [Cand] {
         | "max-length"
         | "redistribute-metric"
         | "rxcost"
+        | "max-neighbors"
+        | "max-routes"
+        | "max-routes-per-neighbor"
         | "stub-default-cost"
         | "spt-threshold"
         | "cache-size"

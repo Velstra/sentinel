@@ -106,8 +106,10 @@
   (`protocols ospf secondary-subnets false`). By default it advertises all.
 - **A cost per Babel link** (`protocols babel interface <if> rxcost <n>`, default
   256). The console has it under Routing → Babel → Link costs.
-- **`delete protocols babel interface <if>`** takes one interface out; before,
-  only the whole list could be cleared.
+- **`delete protocols babel interface <if>`** takes one interface out of the list.
+- **Limits for Babel** (`protocols babel max-neighbors`, `max-routes` and
+  `max-routes-per-neighbor`, default 1024, 400000 and 100000). What goes beyond
+  them is ignored and logged.
 - **A BGP session can outlive a short link failure**
   (`protocols bgp fast-external-failover false`). By default, the session with a
   directly connected eBGP neighbour ends when its link goes down.

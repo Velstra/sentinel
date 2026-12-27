@@ -4930,6 +4930,9 @@ const PATH_DEFAULTS = {{
   "protocols bfd": {{ "auth-key-id": "1" }},
   // Wren's own: it decides when these are not set.
   "protocols bgp": {{ "fast-external-failover": "on" }},
+  "protocols babel": {{
+    "max-neighbors": "1024", "max-routes": "400000", "max-routes-per-neighbor": "100000",
+  }},
   // spb.rs: DEFAULT_*; a port's metric and an ECT index are 802.1aq's own,
   // and the data plane's table sizes the agent's.
   // `mode` has none — a VID is SPBM or SPBV because somebody said which — and
@@ -5147,6 +5150,8 @@ const NUM = {{
   "ao-key-id": [0, 255], "bfd-auth-key-id": [0, 255],
   "check fail": [1, null], "check rise": [1, null], "check probes": [1, null],
   "check loss": [0, 100, "%"], multipath: [1, null, "paths"],
+  "max-neighbors": [1, 4294967295], "max-routes": [1, 4294967295],
+  "max-routes-per-neighbor": [1, 4294967295],
   "max-prefix": [1, null, "prefixes"], "max-length": [0, 128],
   "stub-default-cost": [0, null], table: [0, 4294967295],
   "commit-revisions": [1, null], "cache-size": [0, null],
@@ -8711,6 +8716,8 @@ const BABEL_LINK = [["rxcost", "Receive cost"]];
 const IGP_BABEL = [
   ["interface", "Interfaces", null, "list"], ["network", "Networks", null, "list"], ["router-id", "Router id"],
   redist("babel"), ["redistribute-metric", "Redistribute metric"],
+  ["max-neighbors", "Neighbour limit"], ["max-routes", "Route limit"],
+  ["max-routes-per-neighbor", "Route limit per neighbour"],
   ["bfd", "BFD", ["", "true", "false"]], ["vrf", "VRF"],
 ];
 const MULTICAST = [

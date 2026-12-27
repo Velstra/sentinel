@@ -2393,6 +2393,38 @@ pub struct Rip {
     /// whether or not `interfaces` lists them, too.
     #[serde(default, rename = "interface", skip_serializing_if = "Vec::is_empty")]
     pub interface: Vec<BabelInterface>,
+    /// The most neighbours Babel keeps, on all interfaces together, and the most
+    /// routes, of all neighbours and of one (Babel only). The daemon ignores what
+    /// goes beyond. Its defaults are 1024, 400000 and 100000.
+    #[serde(
+        default,
+        rename = "max-neighbors",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_neighbors: Option<u32>,
+    #[serde(
+        default,
+        rename = "max-routes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_routes: Option<u32>,
+    #[serde(
+        default,
+        rename = "max-routes-per-neighbor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_routes_per_neighbor: Option<u32>,
+}
+
+impl Rip {
+    /// The limits of Babel by name, each with its value if it is set.
+    fn limits(&self) -> [(&'static str, Option<u32>); 3] {
+        [
+            ("max-neighbors", self.max_neighbors),
+            ("max-routes", self.max_routes),
+            ("max-routes-per-neighbor", self.max_routes_per_neighbor),
+        ]
+    }
 }
 
 /// One Babel interface with settings of its own (`[[protocols.babel.interface]]`).
@@ -10645,8 +10677,12 @@ impl Appliance {
             ("rip", &self.protocols.rip),
             ("ripng", &self.protocols.ripng),
         ] {
-            if section.as_ref().is_some_and(|s| !s.interface.is_empty()) {
+            let Some(section) = section else { continue };
+            if !section.interface.is_empty() {
                 bail!("protocols {name}: only Babel has settings per interface");
+            }
+            if let Some((limit, _)) = section.limits().iter().find(|(_, v)| v.is_some()) {
+                bail!("protocols {name}: only Babel has {limit}");
             }
         }
         if let Some(ripng) = &self.protocols.ripng
@@ -10666,6 +10702,11 @@ impl Appliance {
             }
             if let Some(rid) = &babel.router_id {
                 validate_ipv4(rid).with_context(|| "protocols babel router-id (dotted quad)")?;
+            }
+            for (limit, value) in babel.limits() {
+                if value == Some(0) {
+                    bail!("protocols babel {limit} must be 1 to {}", u32::MAX);
+                }
             }
             for i in &babel.interface {
                 if matches!(i.rxcost, Some(0 | u16::MAX)) {
