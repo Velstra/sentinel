@@ -486,9 +486,17 @@ class ReleaseTests(unittest.TestCase):
             reduced = [name for name in names if name != missing]
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "mandatory safety"):
                 release.validate_checks([], reduced, "a" * 40, "42-1")
-        for malformed in (None, [], [1], names + [names[0]], ["bad/name"], ["x"] * 257):
+        for malformed in (None, [], [1], names + [names[0]], ["bad/name"]):
             with self.subTest(catalog=malformed), self.assertRaises(ValueError):
                 release.validate_catalog(malformed)
+
+    def test_a_catalog_holds_at_most_the_256_jobs_of_a_matrix(self):
+        """Distinct, valid names with every mandatory check: only the size differs."""
+        names = sorted(release.REQUIRED_SAFETY_CHECKS)
+        full = names + [f"check-{n}" for n in range(256 - len(names))]
+        release.validate_catalog(full)
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            release.validate_catalog(full + ["one-more"])
 
 
 class StallWatchdogTests(unittest.TestCase):
