@@ -1,8 +1,7 @@
-# The restart for a late interface (checks.late-links) on an HA pair. On the active member
-# it is a handover. A client asks for the virtual address every 50 ms and counts who
-# answers: a port that comes up minutes after the boot may move it, but two members never
-# answer at the same time, and the restart of one does not cause one on the other. With a
-# `witness`, and with plain VRRP.
+# A late interface (checks.late-links) on an HA pair. A client asks for the virtual address
+# every 50 ms and counts who answers: a port that comes up minutes after the boot restarts
+# routing on neither member, so the address stays where it is. With a `witness`, and with
+# plain VRRP.
 { pkgs, self, witness }:
 let
   lib = pkgs.lib;
@@ -144,13 +143,6 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import json
 
-    # Questions that both members may answer while the address goes back. With plain VRRP the
-    # member with the lower priority gives the address up when it hears the first advert of the
-    # other, which has the address by then. Ten questions are half a second, half the time between
-    # two adverts; two members that both keep the address would answer hundreds. A lease has one
-    # holder at any time.
-    overlap = ${if witness then "0" else "10"}
-
     def cable(node, plugged):
         node.send_monitor_command("set_link virtio-net-pci.4 " + ("on" if plugged else "off"))
 
@@ -162,9 +154,12 @@ pkgs.testers.runNixOSTest {
         return "10.2.0.100/" in node.succeed("ip -4 -o address show dev eth2")
 
     def not_starved():
-        """The first member gives its lease back when it restarts. It loses one only if it cannot renew it in time."""
+        """The first member loses its lease only if it cannot renew it in time."""
         lost = "journalctl -b -u wren.service -o cat --no-pager | grep -a 'event.*Inactive.*authority_expired[^ ]*Some(true)'"
         assert master.execute(lost)[0] != 0, "the first member lost its lease: a withdrawal of its addresses says authority_expired. Check first whether the VMs had enough CPU, a lease lasts one second"
+
+    def full(node):
+        node.wait_until_succeeds("wren show ospf neighbors | grep -q Full", timeout=120)
 
     def watch_address(what, seconds, act):
         client.succeed(f"systemd-run --unit ask --collect -p StandardOutput=truncate:/tmp/ask.json ${pkgs.python3}/bin/python3 ${ask} eth1 10.2.0.10 10.2.0.100 {seconds}")
@@ -181,8 +176,12 @@ pkgs.testers.runNixOSTest {
         seen["senders"] = [s for i, s in enumerate(senders) if i == 0 or senders[i - 1] != s]
         seen["silent"] = round(max((b - a for a, b in zip(times, times[1:])), default=-1), 2)
         print("SEEN", what, seen, "starts", starts(master), starts(backup))
+        dump()
         not_starved()
-        return seen
+        assert starts(master) == 1 and starts(backup) == 1, "routing was restarted"
+        assert seen["twice"] == 0
+        assert [owner for owner, *_ in seen["owners"]] == ["master"], "the address moved"
+        assert seen["gap"] < 1
 
     def boot():
         for node in (master, backup):
@@ -202,7 +201,7 @@ pkgs.testers.runNixOSTest {
 
     def dump():
         for node in (master, backup):
-            print(node.execute("journalctl -b -u wren -u sentinel-routing-watch -o short-monotonic --no-pager | tail -n 60; cat /run/velstra/ha/role.json; sentinel show system | head -8")[1])
+            print(node.execute("journalctl -b -u wren -o short-monotonic --no-pager | tail -n 60; cat /run/velstra/ha/role.json; sentinel show system | head -8")[1])
 
     witness.start()
     client.start()
@@ -212,23 +211,12 @@ pkgs.testers.runNixOSTest {
     macs = {n: node.succeed("cat /sys/class/net/eth2/address").strip().replace(":", "") for n, node in ((1, master), (2, backup))}
 
     with subtest("the port of the standby comes up"):
-        seen = watch_address("standby", 60, lambda: cable(backup, True))
-        dump()
-        assert starts(master) == 1 and starts(backup) == 2 and seen["twice"] == 0
-        assert [owner for owner, *_ in seen["owners"]] == ["master"]
+        watch_address("standby", 60, lambda: cable(backup, True))
+        full(backup)
 
     with subtest("the port of the active member comes up"):
-        seen = watch_address("active", 90, lambda: cable(master, True))
-        dump()
-        assert starts(master) == 2 and starts(backup) == 2 and seen["twice"] <= overlap
-        # There and back, because the first member has the higher priority and preempts. With a
-        # witness the lease goes to whoever asks first after its end, and that can be the first
-        # member again: its routing daemon is back before the lease of a second is over.
-        there_and_back, kept = ["master", "backup", "master"], ["master"]
-        owners = [owner for owner, *_ in seen["owners"]]
-        assert owners[:3] == there_and_back or (${if witness then "True" else "False"} and owners == kept), f"the owners in turn: {owners}"
-        assert seen["gap"] < 5
-        master.wait_until_succeeds("wren show ospf neighbors | grep -q Full", timeout=120)
+        watch_address("active", 60, lambda: cable(master, True))
+        full(master)
 
     with subtest("both ports come up at the same time"):
         for node in (master, backup):
@@ -237,12 +225,8 @@ pkgs.testers.runNixOSTest {
         def both():
             cable(master, True)
             cable(backup, True)
-        seen = watch_address("both", 90, both)
-        dump()
-        # With plain VRRP both may restart in the same second. Then nobody has the address
-        # until the first member has listened for three adverts.
-        assert starts(master) == 2 and starts(backup) == 2 and seen["twice"] <= overlap
-        assert seen["owners"][-1][0] == "master" and seen["gap"] < 8
-        master.wait_until_succeeds("wren show ospf neighbors | grep -q Full", timeout=120)
+        watch_address("both", 60, both)
+        full(master)
+        full(backup)
   '';
 }

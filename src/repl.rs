@@ -1086,34 +1086,15 @@ impl ServiceControl for SystemServiceControl {
     }
 }
 
-/// The routing daemon, while a commit is applied.
+/// The routing daemon for a configuration the box ran before, as when `commit-confirm`
+/// reverts. The operator may have no other way in, so a failed reload is not the end.
 #[derive(Clone, Copy)]
-struct RoutingServiceControl {
-    /// The box goes back to a configuration it ran before, as when `commit-confirm`
-    /// reverts. The operator may have no other way in, so a failed reload is not the end.
-    is_revert: bool,
-    /// A link that a protocol uses was made anew, so the daemon has to start anew too.
-    has_new_links: bool,
-}
+struct RevertingRouting;
 
-impl ServiceControl for RoutingServiceControl {
-    fn launch_changed(&self) -> bool {
-        self.has_new_links
-    }
-
+impl ServiceControl for RevertingRouting {
     fn reload(&self, unit: &str, previous: Option<&[u8]>, next: &[u8]) -> Result<()> {
-        if self.has_new_links {
-            return system::service_restart(unit);
-        }
-        if !self.is_revert {
-            return SystemServiceControl.reload(unit, previous, next);
-        }
         let reload = system::reload_compiled;
         revert_routing(unit, previous, next, reload, system::service_restart)
-    }
-
-    fn restore(&self, unit: &str, installed: &[u8], previous: &[u8]) -> Result<()> {
-        SystemServiceControl.restore(unit, installed, previous)
     }
 
     fn ready(&self, unit: &str) -> Result<()> {
@@ -1649,6 +1630,21 @@ fn restore_service<C: ServiceControl>(
 /// A failed candidate always remains an error, even when recovery succeeds.
 /// A successful undo requires both the prior file and a verified daemon reload;
 /// neither restoring bytes alone nor systemd's active state proves recovery.
+fn apply_service(
+    out: &Path,
+    unit: &str,
+    new: &[u8],
+    prev: Option<&[u8]>,
+    verify: crate::net::Verify,
+) -> Result<Box<dyn FnOnce() -> Result<()>>> {
+    match verify {
+        crate::net::Verify::Forward => {
+            apply_service_with(out, unit, new, prev, SystemServiceControl)
+        }
+        crate::net::Verify::Restore => apply_service_with(out, unit, new, prev, RevertingRouting),
+    }
+}
+
 fn apply_service_with<C: ServiceControl>(
     out: &Path,
     unit: &str,
@@ -2118,7 +2114,6 @@ fn apply_live_as(
         previous_environment,
     };
     let old_host = system::current_hostname();
-    let links = crate::replaced_links::links()?;
 
     // ---- Phase 2: apply, each stage undoable on a later failure ----
     if act.enabled {
@@ -2194,53 +2189,21 @@ fn apply_live_as(
     // TRUE rollback. Only where there is no last-good to reconcile to
     // (`None` — the revert paths, and a first-ever commit) does it fall back to
     // the honest MIXED-STATE report that undoes just firewall/routing/hostname.
-    let applied =
-        crate::net::apply(appliance, verify).and_then(|()| crate::replaced_links::links());
-    let now = match applied {
-        Ok(now) => now,
-        Err(e) => {
-            // The daemon still runs the previous configuration, but perhaps not on the same
-            // links: neither the failed apply nor the way back leaves them alone.
-            let unit = act.wren_unit.clone();
-            let restart = move || {
-                let now = crate::replaced_links::links()?;
-                let config = wren_prev.unwrap_or_default();
-                let replaced = crate::replaced_links::of_routing(&config, &links, &now);
-                if replaced.is_empty() {
-                    return Ok(());
-                }
-                crate::replaced_links::announce(&replaced);
-                crate::replaced_links::wait_until_set_up(&replaced);
-                system::service_restart(&unit)?;
-                SystemServiceControl.wait_ready(&unit)
-            };
-            rb.steps
-                .insert(routing_recovery_slot, ("routing", Box::new(restart)));
-            return Err(match rollback_to {
-                Some(prev) => unwind_to_last_good(rb, e, prev),
-                None => unwind_err_mixed(rb, e),
-            });
-        }
-    };
+    if let Err(e) = crate::net::apply(appliance, verify) {
+        return Err(match rollback_to {
+            Some(prev) => unwind_to_last_good(rb, e, prev),
+            None => unwind_err_mixed(rb, e),
+        });
+    }
     // Synchronous FIB convergence needs the newly reconciled interface addresses.
     // On failure the broad network changes must also be undone, not just the
     // compiled files. Keep the same last-good recovery path as net::apply.
-    let next = wren_rendered.as_bytes();
-    let replaced = crate::replaced_links::of_routing(next, &links, &now);
-    // Any other change of the configuration restarts the daemon anyway.
-    if !replaced.is_empty() && system::static_routes_only_changed(wren_prev.as_deref(), next) {
-        crate::replaced_links::announce(&replaced);
-    }
-    crate::replaced_links::wait_until_set_up(&replaced);
-    if let Err(error) = apply_service_with(
+    if let Err(error) = apply_service(
         &act.wren_out,
         &act.wren_unit,
-        next,
+        wren_rendered.as_bytes(),
         wren_prev.as_deref(),
-        RoutingServiceControl {
-            is_revert: verify == crate::net::Verify::Restore,
-            has_new_links: !replaced.is_empty(),
-        },
+        verify,
     ) {
         // The immediate service-local recovery may have encountered the new
         // network (the old gateway can be unreachable there). Retry restoring

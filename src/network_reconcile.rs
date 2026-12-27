@@ -26,21 +26,6 @@ pub(crate) struct KernelLink {
     addr_info: Vec<KernelAddress>,
 }
 
-impl KernelLink {
-    pub(crate) fn has_carrier(&self) -> bool {
-        ["UP", "LOWER_UP"]
-            .iter()
-            .all(|flag| self.flags.iter().any(|held| held == flag))
-    }
-
-    /// Its addresses, without those that somebody else on the segment has or may have.
-    pub(crate) fn usable_addresses(&self) -> impl Iterator<Item = IpAddr> + '_ {
-        let held = self.addr_info.iter();
-        held.filter(|a| !a.dadfailed && !a.tentative)
-            .map(|a| a.local)
-    }
-}
-
 #[derive(Debug, Deserialize)]
 struct LinkInfo {
     /// The link's own kind (`vlan`, `bridge`, …). iproute2 omits it on a
@@ -58,9 +43,6 @@ struct KernelAddress {
     prefixlen: u8,
     #[serde(default)]
     dadfailed: bool,
-    /// Duplicate address detection still runs: nothing can be sent from it.
-    #[serde(default)]
-    tentative: bool,
     /// A finite lifetime: a DHCP lease, SLAAC, a delegated prefix. Somebody
     /// is managing it, so it is never treated as an out-of-band address.
     #[serde(default)]
@@ -98,7 +80,7 @@ pub(crate) fn inventory() -> Result<BTreeMap<String, KernelLink>> {
     parse_inventory(&out.stdout)
 }
 
-pub(crate) fn parse_inventory(bytes: &[u8]) -> Result<BTreeMap<String, KernelLink>> {
+fn parse_inventory(bytes: &[u8]) -> Result<BTreeMap<String, KernelLink>> {
     let links: Vec<KernelLink> =
         serde_json::from_slice(bytes).context("parsing kernel network inventory")?;
     let mut inventory = BTreeMap::new();

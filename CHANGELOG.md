@@ -122,6 +122,11 @@
   common name as one**, if that is a host name or an address. Clients look for
   the host there. A certificate that exists is kept as it is; see the
   [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
+- **The routing daemon takes a late or replaced link itself.** A link that gets
+  its carrier or address after the start, one that does not exist yet, a PPPoE
+  line that dials in anew and a link that a commit makes anew come into use
+  without a restart, so the other neighbours and sessions stay. On an HA pair
+  the virtual addresses stay where they are. `sentinel-routing-watch` is gone.
 - **The routing daemon is wren 0.7.0.** What changes on the wire is in its
   [changelog](https://github.com/Velstra/wren/blob/main/CHANGELOG.md), what to do
   first in the [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).

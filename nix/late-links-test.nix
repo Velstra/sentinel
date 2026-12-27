@@ -1,8 +1,7 @@
 # An interface that OSPF cannot use when the routing daemon starts: no carrier while the
 # box boots, because the switch boots slower, or not there yet, as with a PPPoE line. OSPF
-# has to come up when the interface does, for one restart of the daemon and no more. A
-# PPPoE line that dials in anew is a new device, and OSPF has to follow it, but a line that
-# does so all the time must not restart the daemon each time.
+# has to come up when the interface does, and on the others meanwhile. A PPPoE line that
+# dials in anew is a new device, and OSPF has to follow it. None of this restarts the daemon.
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -61,13 +60,10 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import shlex
 
-    def operator(script):
-        """Commits as people do, not as root."""
-        return fw.succeed("su admin -c " + shlex.quote("printf %s " + shlex.quote(script) + " | sentinel configure 2>&1"))
-
     def configure(*lines):
+        """Commits as people do, not as root."""
         script = "\n".join([*lines, "commit", "save", "exit"]) + "\n"
-        output = operator(script)
+        output = fw.succeed("su admin -c " + shlex.quote("printf %s " + shlex.quote(script) + " | sentinel configure 2>&1"))
         assert "commit ok" in output, output
 
     def cable(plugged):
@@ -91,20 +87,9 @@ pkgs.testers.runNixOSTest {
         fw.wait_until_succeeds("wren show ospf neighbors | grep -q Full", timeout=timeout)
         peer.wait_until_succeeds("vtysh -c 'show ip ospf neighbor' | grep -q Full", timeout=timeout)
 
-    def restarted_for(link, count):
+    def no_restart(count):
         fw.sleep(10)
-        assert starts() == count, starts()
-        reason = f"restarted because an interface became usable after its start: {link}"
-        fw.succeed(f"journalctl -b -u sentinel-routing-watch -o cat | grep -F '{reason}'")
-        fw.succeed(f"su admin -c 'sentinel show system' | grep -F '{reason} ('")
-
-    def settled_starts():
-        # Longer than the watcher waits. An interface that the data plane had not hooked yet
-        # when the daemon started may have cost a restart until then, also on a quick boot.
-        fw.sleep(45)
-        count = starts()
-        assert count <= 2, count
-        return count
+        assert starts() == count, (starts(), count)
 
     def line():
         """The device of the PPPoE line, once it has an address."""
@@ -137,9 +122,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a boot with every link ready"):
         boot(True)
         adjacent(120)
-        count = settled_starts()
-        fw.sleep(30)
-        assert starts() == count, starts()
+        no_restart(1)
 
     with subtest("no carrier while the box boots"):
         boot(False)
@@ -147,7 +130,7 @@ pkgs.testers.runNixOSTest {
         assert starts() == 1 and not is_adjacent()
         cable(True)
         adjacent(90)
-        restarted_for("eth2", 2)
+        no_restart(1)
 
     with subtest("a link that flaps afterwards restarts nothing"):
         for _ in range(10):
@@ -155,22 +138,8 @@ pkgs.testers.runNixOSTest {
             fw.sleep(1)
             cable(True)
             fw.sleep(1)
-        fw.sleep(40)
-        assert starts() == 2, starts()
         adjacent(90)
-
-    with subtest("a late link while the configuration of wren belongs to an operator"):
-        cable(False)
-        configure("set protocols ospf cost 20")
-        # As a session leaves it that sudo does not run as root as a whole.
-        fw.succeed("chown admin:wheel /run/sentinel/wren.toml /run/sentinel/apply.lock")
-        fw.succeed("test $(stat -c %U:%G:%a /run/sentinel/wren.toml) = admin:wheel:640")
-        count = starts()
-        fw.sleep(15)
-        assert starts() == count and not is_adjacent()
-        cable(True)
-        adjacent(90)
-        restarted_for("eth2", count + 1)
+        no_restart(1)
 
     with subtest("a link that is held until the data plane filters it"):
         fw.succeed("systemctl stop velstra.service && rm /sys/fs/bpf/velstra/links/*eth2")
@@ -180,27 +149,17 @@ pkgs.testers.runNixOSTest {
         assert starts() == count and not is_adjacent()
         fw.succeed("systemctl start velstra.service")
         adjacent(90)
-        restarted_for("eth2", count + 1)
+        no_restart(count)
 
-    with subtest("not while a commit may still be reverted"):
-        boot(False)
-        fw.sleep(10)
-        operator("set interface eth1 description trial\ncommit-confirm 5\nexit\n")
-        cable(True)
-        fw.sleep(45)
-        assert starts() == 1 and not is_adjacent()
-        operator("confirm\nexit\n")
-        adjacent(90)
-        restarted_for("eth2", 2)
-
-    with subtest("an interface that is not there stops the others only until it comes"):
+    with subtest("an interface that is not there does not stop the others"):
         configure("set protocols ospf interface late0 area 0.0.0.0")
         boot(True)
-        count = settled_starts()
-        assert not is_adjacent()
+        adjacent(120)
+        fw.fail("wren show ospf interfaces | grep -w late0")
         fw.succeed("ip link add late0 type dummy")
-        adjacent(90)
-        restarted_for("late0", count + 1)
+        fw.wait_until_succeeds("wren show ospf interfaces | grep -w late0", timeout=90)
+        adjacent(30)
+        no_restart(1)
 
     with subtest("a PPPoE line that dials in anew"):
         line()
@@ -211,15 +170,15 @@ pkgs.testers.runNixOSTest {
         dial_in_anew()
         fw.sleep(20)
         adjacent(90)
-        restarted_for("ppp0", count + 1)
+        no_restart(count)
         assert hellos(25) > 0
 
     with subtest("and does so again and again"):
         for _ in range(4):
             dial_in_anew()
             fw.sleep(12)
-        fw.sleep(30)
-        assert starts() == count + 1, starts()
-        assert is_adjacent()
+        adjacent(90)
+        no_restart(count)
+        assert hellos(25) > 0
 '';
 }

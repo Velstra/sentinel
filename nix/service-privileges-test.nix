@@ -133,7 +133,6 @@ pkgs.testers.runNixOSTest {
     # Every long-running unit the module defines, and the ones it starts.
     RUNNING = [
         "sentinel-api", "sentinel-link-watch", "sentinel-ha-watch", "sentinel-snmpd",
-        "sentinel-routing-watch",
         "sentinel-ids", "sentinel-ids-watch", "sentinel-broadcast-relay",
         "sentinel-portal", "sentinel-portmap", "sentinel-syslog", "sentinel-mdns",
         "sentinel-dhcp-relay",
@@ -206,8 +205,6 @@ pkgs.testers.runNixOSTest {
     EXPECTED = {
         "sentinel-api": (sorted(set(CAPS) - API_DENIED), "0"),
         "sentinel-link-watch": ([], "0"),
-        # The configuration lock belongs to the group of the operators.
-        "sentinel-routing-watch": (["CAP_CHOWN"], "0"),
         "sentinel-ha-watch": ([], "0"),
         "sentinel-ids-watch": ([], "0"),
         "sentinel-portmap": ([], "0"),
@@ -222,7 +219,6 @@ pkgs.testers.runNixOSTest {
     # Sentinel's own daemons (and snmpd) also run under the syscall filter.
     FILTERED = {
         "sentinel-link-watch", "sentinel-ha-watch", "sentinel-ids-watch",
-        "sentinel-routing-watch",
         "sentinel-portmap", "sentinel-portal", "sentinel-snmpd",
         "sentinel-broadcast-relay",
     }

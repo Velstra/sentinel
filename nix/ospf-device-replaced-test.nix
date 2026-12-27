@@ -1,7 +1,7 @@
 # A commit can replace a virtual link: networkd changes neither the id of a VLAN nor the
 # options of a bond or tunnel, so the device is deleted and made anew. The routing daemon's
 # configuration stays the same, and OSPF and OSPFv3 must still find their
-# neighbours again.
+# neighbours again, without a restart of the daemon.
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -93,29 +93,19 @@ pkgs.testers.runNixOSTest {
     )
     adjacent(120)
     config = fw.succeed("sha256sum /run/sentinel/wren.toml")
-    note = "routing is restarted because a link was made anew (tenant0)"
     count = starts()
     assert count > 0, "the starts of the daemon are not in its log"
 
-    with subtest("a commit that leaves the link alone restarts nothing"):
-        before = ifindex()
-        output = configure("set interface eth1 description uplink")
-        assert ifindex() == before
-        assert note not in output, output
-        assert starts() == count
-
     # There and back, so that the neighbour needs no change.
     for vlan in (30, 20):
-        with subtest(f"the commit to VLAN {vlan} restarts routing once and says why"):
+        with subtest(f"the commit to VLAN {vlan} makes the link anew and restarts nothing"):
             before = ifindex()
-            output = configure(f"set interface tenant0 vlan {vlan}")
+            configure(f"set interface tenant0 vlan {vlan}")
             assert ifindex() != before, "the device was meant to be replaced"
             assert config == fw.succeed("sha256sum /run/sentinel/wren.toml")
-            assert output.count(note) == 1, output
-            count += 1
             assert starts() == count, (starts(), count)
 
-    with subtest("a commit that fails after it made the link anew restarts routing once"):
+    with subtest("nor does a commit that fails after it made the link anew"):
         before = ifindex()
         output = run(
             "set interface tenant0 vlan 30", "set system sysctl net.ipv4.ip_forward value bogus"
@@ -123,8 +113,6 @@ pkgs.testers.runNixOSTest {
         assert "ROLLED BACK to the last-good running configuration" in output, output
         assert ifindex() != before, "the device was meant to be replaced"
         fw.succeed("ip -d link show tenant0 | grep -q 'id 20 '")
-        assert output.count(note) == 1, output
-        count += 1
         assert starts() == count, (starts(), count)
 
     with subtest("OSPF and OSPFv3 find their neighbours again"):
@@ -132,5 +120,6 @@ pkgs.testers.runNixOSTest {
         fw.sleep(50)
         print(fw.execute("wren show ospf neighbors; wren show ospf3 neighbors; ip -br address; journalctl -u wren -n 20 --no-pager")[1])
         adjacent(60)
+        assert starts() == count, (starts(), count)
   '';
 }
