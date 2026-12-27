@@ -1,11 +1,16 @@
 Expected results of three FTS5 tests after the fix for CVE-2026-154740.
 
-The three queries (35.1, 59.1 and 75.1) search for a prefix in a corrupt
-database. With upstream 2e21a28e8d the damage is noticed while the prefix lists
-are merged, so SQLite reports "corruption in table" where 3.54.1 gave another
-error or no rows. These are the results upstream expects at that commit; its
-test file has had them since 0bd04ade37, which 3.54.1 does not contain. Only the
-test file changes.
+The new values are upstream's own: its test file expects them at 2e21a28e8d, the
+commit of the fix. They came in with 0bd04ade37, which 3.54.1 does not contain.
+This patch changes only the test file, not the library.
+
+The three queries (35.1, 59.1 and 75.1) search a deliberately corrupt database.
+With the fix SQLite notices the damage while it merges the prefix lists and
+reports "corruption in table", where 3.54.1 gave another error or no rows.
+
+The fix is the cause, shown with three builds of 3.54.1: without the patches all
+2022 tests of fts5corrupt3 pass; with the fix for CVE-2026-154740 alone exactly
+these three differ; with the fix for CVE-2026-154739 on top the same three do.
 
 diff --git a/ext/fts5/test/fts5corrupt3.test b/ext/fts5/test/fts5corrupt3.test
 --- a/ext/fts5/test/fts5corrupt3.test
