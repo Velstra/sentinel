@@ -2996,6 +2996,15 @@ pub struct Bgp {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub ebgp_require_policy: bool,
+    /// Whether the session with a directly connected eBGP neighbour ends as soon
+    /// as its link goes down. It does unless this is `false`; it then waits for
+    /// the hold time or BFD.
+    #[serde(
+        default,
+        rename = "fast-external-failover",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fast_external_failover: Option<bool>,
     /// The VRF this BGP instance runs in (a `[[protocols.vrf]]` name). Unset runs
     /// BGP in the default VRF (main table).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -4928,6 +4928,8 @@ const PATH_DEFAULTS = {{
   }},
   "protocols ospf3": {{ "instance-id": "0", "redistribute-metric": "20" }},
   "protocols bfd": {{ "auth-key-id": "1" }},
+  // Wren's own: it decides when these are not set.
+  "protocols bgp": {{ "fast-external-failover": "on" }},
   // spb.rs: DEFAULT_*; a port's metric and an ECT index are 802.1aq's own,
   // and the data plane's table sizes the agent's.
   // `mode` has none — a VID is SPBM or SPBV because somebody said which — and
@@ -7421,6 +7423,7 @@ const BGP_GLOBAL = [
   // unconfigurable and the refusal took the rest of the batch with it.
   ["multipath", "Multipath"],
   ["ebgp-require-policy", "Require policy", ["", "true", "false"]],
+  ["fast-external-failover", "End session on link failure", ["", "true", "false"]],
   // A confederation is one AS to the outside and several inside it, which is how
   // a large network runs iBGP without a full mesh or a reflector.
   //

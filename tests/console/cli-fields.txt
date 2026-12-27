@@ -331,6 +331,7 @@ protocols evpn
 protocols export
 protocols ext-community
 protocols extended-nexthop
+protocols fast-external-failover
 protocols flowspec
 protocols flowspec-enforce
 protocols flowspec-min-prefix

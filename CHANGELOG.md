@@ -108,6 +108,9 @@
   256). The console has it under Routing → Babel → Link costs.
 - **`delete protocols babel interface <if>`** takes one interface out; before,
   only the whole list could be cleared.
+- **A BGP session can outlive a short link failure**
+  (`protocols bgp fast-external-failover false`). By default, the session with a
+  directly connected eBGP neighbour ends when its link goes down.
 
 - **Multihop BFD (RFC 5883) for BGP neighbours behind other routers.**
   `protocols bgp neighbor <ip> bfd-multihop` and `bfd-min-ttl`, and the timing

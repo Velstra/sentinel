@@ -63,6 +63,16 @@ configuration must carry another protocol, such as the default `boot`.
 
 Match AS numbers with the peer; exchange only explicitly selected prefixes and policies (example at the top).
 
+### When the link to a neighbour goes down {#fast-external-failover}
+
+The session with a directly connected eBGP neighbour ends at once, and its routes go. If there is no other path anyway, the session can wait for the link instead:
+
+```text
+set protocols bgp fast-external-failover false      # default: true
+```
+
+It then survives an interruption that is shorter than the hold time, if the neighbour keeps it as well. A neighbour that is really gone is only noticed when the hold time ends, or by BFD.
+
 ## OSPF (v2) & OSPFv3 (IPv6)
 
 Area, timers and network type must match on both ends.

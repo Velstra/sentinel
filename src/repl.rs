@@ -4044,6 +4044,10 @@ const BGP_FIELDS: &[Cand] = &[
     ("roa", "a static RPKI ROA (<prefix> origin-as <n>)"),
     ("rpki", "RPKI: reject-invalid, rtr cache"),
     ("ebgp-require-policy", "require a policy on every eBGP peer"),
+    (
+        "fast-external-failover",
+        "end an eBGP session when its link goes down (default true)",
+    ),
     ("vrf", "the VRF this BGP instance runs in"),
     ("neighbor", "a BGP peer (<ip> remote-as <n> ...)"),
 ];
@@ -5701,7 +5705,12 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set" | "delete", "protocols", "static", _prefix] => STATIC_FIELDS,
         ["set" | "delete", "protocols", "bgp"] => BGP_FIELDS,
         ["set", "protocols", "bgp", "redistribute"] => REDIST,
-        ["set", "protocols", "bgp", "ebgp-require-policy"] => BOOLS,
+        [
+            "set",
+            "protocols",
+            "bgp",
+            "ebgp-require-policy" | "fast-external-failover",
+        ] => BOOLS,
         ["set" | "delete", "protocols", "bgp", "confederation"] => CONFEDERATION_FIELDS,
         ["set" | "delete", "protocols", "bgp", "rpki"] => RPKI_FIELDS,
         ["set", "protocols", "bgp", "rpki", "reject-invalid"] => BOOLS,

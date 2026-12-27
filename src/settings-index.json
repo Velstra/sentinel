@@ -179,6 +179,7 @@
 ["Enabled","services:management","services ssh enable"],
 ["Encapsulation","evpn","evpn encapsulation"],
 ["Encrypted upstreams","services:resolution","services dns secure-upstream"],
+["End session on link failure","routing:bgp","protocols bgp fast-external-failover"],
 ["Endpoint","wireguard","vpn wireguard wg0 peer <name> endpoint"],
 ["Enforce FlowSpec","routing:bgp","protocols bgp flowspec-enforce"],
 ["Enrolled node ID","system","fleet node-id"],

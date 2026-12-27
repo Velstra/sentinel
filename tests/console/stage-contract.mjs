@@ -35,7 +35,7 @@ const GROUPS = [
   ["routing", "bgp", "bgpglobal", "protocols bgp", [
     ["local-as", ["65002", "65010"]], ["router-id", ["192.0.2.1"]],
     ["hold-time", ["90"]], ["multipath", ["2", "4"]],
-    ["ebgp-require-policy", ["true", "false"]],
+    ["ebgp-require-policy", ["true", "false"]], ["fast-external-failover", ["false", "true"]],
   ]],
   ["routing", "ospf", "igp-ospf", "protocols ospf", [
     ["cost", ["30", "55"]], ["network-type", ["broadcast", "point-to-point"]],

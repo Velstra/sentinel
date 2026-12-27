@@ -113,6 +113,11 @@ struct WrenBgp {
     // the decision to Wren and no eBGP route would be exchanged.
     #[serde(rename = "ebgp-require-policy")]
     ebgp_require_policy: bool,
+    #[serde(
+        rename = "fast-external-failover",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fast_external_failover: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vrf: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -888,6 +893,7 @@ pub fn compile_wren(appliance: &Appliance) -> WrenConfig {
         multipath: b.multipath,
         rpki_reject_invalid: b.rpki_reject_invalid,
         ebgp_require_policy: b.ebgp_require_policy,
+        fast_external_failover: b.fast_external_failover,
         vrf: b.vrf.clone(),
         rtr: b.rtr.as_ref().map(|r| WrenRtr {
             server: r.server.clone(),
@@ -1806,6 +1812,24 @@ interfaces = ["eth1"]
         ] {
             let refused = Appliance::from_toml(&set.replace(from, to));
             assert!(refused.and_then(|a| a.validate()).is_err(), "{to}");
+        }
+    }
+
+    #[test]
+    fn fast_external_failover_is_rendered_only_when_set() {
+        let render = |more: &str| {
+            let text =
+                format!("[system]\nhostname = \"r1\"\n[protocols.bgp]\nlocal-as = 65001\n{more}");
+            let a = Appliance::from_toml(&text).unwrap();
+            compile_wren(&a).to_toml().unwrap()
+        };
+        assert!(!render("").contains("fast-external-failover"));
+        for line in [
+            "fast-external-failover = false",
+            "fast-external-failover = true",
+        ] {
+            let out = render(line);
+            assert!(out.contains(line), "{out}");
         }
     }
 

@@ -427,6 +427,7 @@ struct BgpDraft {
     multipath: Option<usize>,
     rpki_reject_invalid: bool,
     ebgp_require_policy: bool,
+    fast_external_failover: Option<bool>,
     vrf: Option<String>,
     /// The RTR validating cache (`server`, `refresh`), if set.
     rtr: RtrDraft,
@@ -511,6 +512,7 @@ impl BgpDraft {
             && self.multipath.is_none()
             && !self.rpki_reject_invalid
             && !self.ebgp_require_policy
+            && self.fast_external_failover.is_none()
             && self.vrf.is_none()
             && self.rtr.is_empty()
             && self.aggregate.is_empty()
@@ -810,6 +812,7 @@ fn bgp_to_draft(b: &Bgp) -> BgpDraft {
         multipath: b.multipath,
         rpki_reject_invalid: b.rpki_reject_invalid,
         ebgp_require_policy: b.ebgp_require_policy,
+        fast_external_failover: b.fast_external_failover,
         vrf: b.vrf.clone(),
         rtr: b.rtr.as_ref().map_or_else(RtrDraft::default, |r| RtrDraft {
             server: Some(r.server.clone()),
@@ -971,6 +974,7 @@ fn bgp_from_draft(d: &BgpDraft) -> Result<Bgp> {
         },
         rpki_reject_invalid: d.rpki_reject_invalid,
         ebgp_require_policy: d.ebgp_require_policy,
+        fast_external_failover: d.fast_external_failover,
         vrf: d.vrf.clone(),
         neighbors: d
             .neighbors
@@ -5310,6 +5314,9 @@ impl Session {
             ["protocols", "bgp", "ebgp-require-policy", v] => {
                 self.draft.bgp.ebgp_require_policy = parse_bool(v)?;
             }
+            ["protocols", "bgp", "fast-external-failover", v] => {
+                self.draft.bgp.fast_external_failover = Some(parse_bool(v)?);
+            }
             ["protocols", "bgp", "confederation", "id", v] => {
                 self.draft.bgp.confederation_id =
                     Some(v.parse().with_context(|| format!("invalid AS {v:?}"))?);
@@ -6424,7 +6431,7 @@ impl Session {
                  set protocols router-id <ip>\n  \
                  set protocols static <prefix> <via <ip> | dev <if> | metric <n>>\n  \
                  set protocols bgp <local-as <n> | router-id <ip> | hold-time <n> | network <prefix> | redistribute <src> | community <c> | multipath <n>>\n  \
-                 set protocols bgp <confederation id <n> | confederation member <n> | rpki reject-invalid <bool> | rpki rtr <host:port> | ebgp-require-policy <bool>>\n  \
+                 set protocols bgp <confederation id <n> | confederation member <n> | rpki reject-invalid <bool> | rpki rtr <host:port> | ebgp-require-policy <bool> | fast-external-failover <bool>>\n  \
                  set protocols bgp aggregate <prefix> summary-only <bool>\n  \
                  set protocols bgp neighbor <ip> <remote-as <n> | local-as <n> | update-source <ip> | ebgp-multihop <n> | description <text> | shutdown <bool> | hold-time <s> | passive <bool> | route-reflector-client <bool> | password <k> | ttl-security <n> | max-prefix <n> | role <r> | import <f> | export <f> | bfd <bool> | ...>\n  \
                  set policy prefix-list <name> rule <seq> <prefix <addr/len> | ge <n> | le <n>>\n  \
@@ -8142,6 +8149,7 @@ impl Session {
                     "large-community" => b.large_community.clear(),
                     "ext-community" => b.ext_community.clear(),
                     "ebgp-require-policy" => b.ebgp_require_policy = false,
+                    "fast-external-failover" => b.fast_external_failover = None,
                     "vrf" => b.vrf = None,
                     other => bail!("bgp has no field {other:?}"),
                 }
@@ -12145,6 +12153,9 @@ fn render_draft_masked(
         }
         if b.ebgp_require_policy {
             proto.push_str("        ebgp-require-policy true\n");
+        }
+        if let Some(v) = b.fast_external_failover {
+            proto.push_str(&format!("        fast-external-failover {v}\n"));
         }
         if let Some(vrf) = &b.vrf {
             proto.push_str(&format!("        vrf {vrf}\n"));
@@ -18190,6 +18201,31 @@ action = "accept"
             run(&mut s, delete).unwrap();
             assert!(!s.show().contains("metrics {"), "{delete}");
         }
+    }
+
+    #[test]
+    fn a_bgp_session_can_outlive_a_short_link_failure() {
+        let setting = "fast-external-failover";
+        let mut s = Session::empty();
+        for command in [
+            "set system hostname r1",
+            "set protocols router-id 10.0.0.1",
+            "set protocols bgp local-as 65001",
+        ] {
+            run(&mut s, command).unwrap();
+        }
+        assert!(run(&mut s, "set protocols bgp fast-external-failover maybe").is_err());
+        for value in [false, true] {
+            let line = format!("{setting} {value}");
+            run(&mut s, &format!("set protocols bgp {line}")).unwrap();
+            let a = s.commit().unwrap();
+            let reloaded = Appliance::from_toml(&a.to_toml().unwrap()).unwrap();
+            let shown = render_appliance(&reloaded);
+            assert!(shown.contains(&line), "missing {line:?} in:\n{shown}");
+        }
+        run(&mut s, "delete protocols bgp fast-external-failover").unwrap();
+        let shown = render_appliance(&s.commit().unwrap());
+        assert!(!shown.contains(setting), "{shown}");
     }
 
     #[test]
