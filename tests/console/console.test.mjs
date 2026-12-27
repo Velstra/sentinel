@@ -695,6 +695,42 @@ await test("emptying a field removes the setting", async () => {
   equal(staged, ["delete protocols ospf cost"], "clearing a field did not delete the setting");
 });
 
+await test("Babel links and their costs are edited one by one", async () => {
+  const onBabel = (body) => page.evaluate(`(async () => {
+    const wait = () => new Promise((r) => setTimeout(r, 300));
+    const commit = async (lines) => (await configure([...lines, "commit", "save"])).output;
+    const open = async () => {
+      staged = []; dirty.clear(); renderStaged();
+      view = "routing"; tabs.routing = "babel"; panel = null; await refresh(); await wait();
+    };
+    ${body}
+  })()`);
+  const babel = () => (readFileSync(CONFIG, "utf8").match(/\[protocols\.babel\][^]*?(?=\n\[(?!\[protocols\.babel)|$)/) || [""])[0];
+  const added = await onBabel(`
+    await commit(["set protocols babel interface eth0", "set protocols babel interface eth1 rxcost 96"]);
+    await open();
+    const box = [...document.querySelectorAll("#igp-babel .field")]
+      .find((l) => l.querySelector("span").textContent === "Interfaces");
+    const ticked = [...box.querySelectorAll("input:checked")].map((i) => i.value);
+    const costs = document.getElementById("babeliflist").innerText;
+    [...box.querySelectorAll("input[type=checkbox]")].find((i) => i.value === "eth1").click();
+    [...document.querySelectorAll("#igp-babel button")].find((b) => b.textContent.startsWith("Stage")).click();
+    return { ticked, costs, lines: stagedCommands() };`);
+  equal(added.ticked, ["eth0"], "the list of interfaces shows other entries");
+  check(/eth1/.test(added.costs) && /96/.test(added.costs), "the link cost is not listed:\n" + added.costs);
+  equal(added.lines, ["set protocols babel interface eth1"], "adding a link staged other commands");
+  const reset = await onBabel(`
+    await open();
+    document.querySelector("#babeliflist .btn.danger").click();
+    const lines = stagedCommands();
+    return { lines, said: await commit(lines) };`);
+  equal(reset.lines, ["delete protocols babel interface eth1 rxcost"], "Reset staged other commands");
+  const after = babel();
+  await onBabel(`await commit(["delete protocols babel"]); await open();`);
+  check(/eth0/.test(after) && /eth1/.test(after) && !/rxcost/.test(after),
+    `Babel left the link, or kept its cost:\n${after}\nThe appliance said:\n${reset.said}`);
+});
+
 // The region's identity is compared between bridges byte for byte, so a name
 // with spaces has to reach the file, and come back to the mask, as typed.
 if (process.env.CONSOLE_SPB === "1") await test("the SPB region settings apply and come back as typed", async () => {

@@ -11880,7 +11880,9 @@ fn render_draft_masked(
         for (iface, rxcost) in &r.interface_costs {
             match rxcost {
                 Some(cost) => {
-                    proto.push_str(&format!("        interface {iface} rxcost {cost}\n"));
+                    proto.push_str(&format!(
+                        "        interface {iface} {{\n            rxcost {cost}\n        }}\n"
+                    ));
                 }
                 None => proto.push_str(&format!("        interface {iface}\n")),
             }
@@ -18347,13 +18349,14 @@ action = "accept"
         let reloaded = Appliance::from_toml(&a.to_toml().unwrap()).unwrap();
         let shown = render_appliance(&reloaded);
         assert_eq!(shown.matches("mtu-ignore true").count(), 2, "{shown}");
-        for line in [
-            "secondary-subnets false",
-            "interface eth1 rxcost 512",
-            "interface eth2 rxcost 96",
-        ] {
-            assert!(shown.contains(line), "missing {line:?} in:\n{shown}");
+        // A block, because the console reads the first word of a line as the
+        // setting and the rest as its value.
+        let commands = flatten_pairs(&shown);
+        for (name, cost) in [("eth1", "512"), ("eth2", "96")] {
+            let path = format!("protocols babel interface {name} rxcost");
+            assert!(commands.contains(&(path, cost.to_string())), "{commands:?}");
         }
+        assert!(shown.contains("secondary-subnets false"), "{shown}");
 
         // Without its cost, Babel still runs on eth2; then no longer.
         run(&mut s, "delete protocols babel interface eth2 rxcost").unwrap();

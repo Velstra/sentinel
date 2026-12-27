@@ -6351,6 +6351,10 @@ const hiddenCount = (list) => list.filter((one) => one === REDACTED_MARK).length
 // The commands an edit becomes: a value writes, an emptied field removes. The
 // difference matters — leaving a field blank has to mean "no longer set", not
 // "leave whatever was there".
+//
+// Lists whose entries carry settings that the mask does not show. Such a list is
+// edited entry by entry: clearing it would take those settings along.
+const BY_ENTRY = new Set(["protocols babel interface"]);
 function fieldLines(fields, widgets, path, before) {{
   const lines = [];
   const push = (line) => {{ if (!lines.includes(line)) lines.push(line); }};
@@ -6360,7 +6364,8 @@ function fieldLines(fields, widgets, path, before) {{
     const updateKey = isUpdateSigningKey(f[0], path);
     const v = updateKey ? updateSigningKeyValue(raw) : isSecretField(f, path) ? raw : raw.trim();
     const had = (before && before[f[0]]) || "";
-    if (!v) {{
+    const byEntry = BY_ENTRY.has(path + " " + f[0]);
+    if (!v && !byEntry) {{
       if (had) push(`delete ${{path}} ${{CLEARS[f[0]] || f[0]}}`);
       return;
     }}
@@ -6371,7 +6376,7 @@ function fieldLines(fields, widgets, path, before) {{
     // setter the appliance *assigns* — a rule's open days are replaced by the
     // command that writes them — and clearing first would delete the schedule
     // this line is halfway through rewriting.
-    if (f[3] === "each" && hiddenCount(listOf(had))) {{
+    if (byEntry || (f[3] === "each" && hiddenCount(listOf(had)))) {{
       const was = listOf(had), now = listOf(v);
       for (const one of was) {{
         if (one !== REDACTED_MARK && !now.includes(one)) push(`delete ${{path}} ${{f[0]}} ${{one}}`);
@@ -9275,6 +9280,8 @@ async function refreshRouting() {{
     fields: BABEL_LINK, nameHint: "eth2", nameLabel: "Interface",
     nameHelp: "Babel runs on it, whether or not the list above names it.",
     path: (n) => `protocols babel interface ${{n}}`,
+    off: (r) => ({{ label: "Reset",
+                   lines: [`delete protocols babel interface ${{r.name}} rxcost`] }}),
     rows: entriesUnder(ls, ["protocols", "babel", "interface"]),
     badge: (r) => ({{ text: "cost " + r.rxcost }}),
     empty: "Every link has the default cost of 256.",

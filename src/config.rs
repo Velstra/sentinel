@@ -10708,7 +10708,11 @@ impl Appliance {
                     bail!("protocols babel {limit} must be 1 to {}", u32::MAX);
                 }
             }
+            let mut named = HashSet::new();
             for i in &babel.interface {
+                if !named.insert(&i.name) {
+                    bail!("protocols babel interface {}: listed twice", i.name);
+                }
                 if matches!(i.rxcost, Some(0 | u16::MAX)) {
                     bail!(
                         "protocols babel interface {}: rxcost must be 1 to 65534",
@@ -14852,6 +14856,22 @@ port = 22
         assert_eq!(a.rules.len(), 2); // 1 broad accept + 1 port rule
         // The port rule has proto+port; the broad ones don't.
         assert_eq!(a.rules.iter().filter(|r| r.is_port_rule()).count(), 1);
+    }
+
+    #[test]
+    fn a_babel_interface_has_one_entry() {
+        let entry =
+            |name: &str| format!("[[protocols.babel.interface]]\nname = {name:?}\nrxcost = 96\n");
+        let with = |second: &str| {
+            Appliance::from_toml(&format!(
+                "[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n{}{}",
+                entry("eth1"),
+                entry(second)
+            ))
+        };
+        with("eth2").unwrap();
+        let refused = with("eth1").unwrap_err().to_string();
+        assert!(refused.contains("babel interface eth1"), "{refused}");
     }
 
     #[test]
