@@ -223,7 +223,14 @@ Countries select prefixes from the GeoIP database in the image; review its cover
 
 - **Stopped:** hosts in a listed country connecting in, and their packets to connections they started.
 - **Not stopped:** LAN hosts reaching listed addresses; the answers are let back in. There is no outbound blocklist in this release: use `direction out` rules for the protocols and ports concerned.
-- **Newly listed** addresses lose the connections they opened at once, but keep answering ones opened towards them. On a `stateful false` zone there is no connection to answer, so they cannot answer anything.
+- **Newly listed** addresses can no longer go on with a connection they opened, but keep answering ones opened towards them. On a `stateful false` zone there is no connection to answer, so they cannot answer anything.
+
+If the inside still sends on such a connection, it can go on after a reboot, or when a zone is removed or renamed. To stop the traffic to a listed address as well, add a route that discards it:
+
+```text
+set firewall zone wan block 203.0.113.66
+set protocols static 203.0.113.66/32 blackhole true
+```
 
 The global blocklist (`set firewall global block`) works the same on every zone. Each zone's policy carries its own copy of the global blocklist and global GeoIP countries, so a global entry costs one data-plane entry per zone plus one; `config check` refuses a total over the [blocklist capacity](#inspect-state-map-occupancy).
 

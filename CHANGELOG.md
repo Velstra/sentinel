@@ -130,6 +130,8 @@
 - **The routing daemon is wren 0.7.0.** What changes on the wire is in its
   [changelog](https://github.com/Velstra/wren/blob/main/CHANGELOG.md), what to do
   first in the [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
+- **The handbook says that EVPN carries no traffic between boxes yet**, and when
+  a connection of a newly blocked address can go on.
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.
