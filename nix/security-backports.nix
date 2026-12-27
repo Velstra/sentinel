@@ -105,9 +105,19 @@ let
 
   # sudo: the mailer ran with the invoking user's group (CVE-2026-35535);
   # upstream 3e474c2, which also makes a failed uid/gid/groups change fatal.
+  # Double free when a command under intercept or log_subcmds skips the
+  # hello of the intercept library (CVE-2026-155025, upstream 508b567). A
+  # failed SSSD query for the global Defaults was ignored, so they did not
+  # apply (CVE-2026-155918, upstream 202323b and f18a2a7); the build has no
+  # SSSD support, so of that fix only the part in sudoers.c is compiled. No
+  # sudo release has either fix yet.
   sudo = assert pkgs.sudo.version == "1.9.17p2";
     pkgs.sudo.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ./security-patches/sudo-CVE-2026-35535.patch ];
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/sudo-CVE-2026-35535.patch
+        ./security-patches/sudo-CVE-2026-155025.patch
+        ./security-patches/sudo-CVE-2026-155918.patch
+      ];
     });
 
   # glibc: the pin is release/2.44/master at 2.44-79. The branch head 2.44-95
