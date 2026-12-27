@@ -105,9 +105,19 @@ let
 
   # sudo: the mailer ran with the invoking user's group (CVE-2026-35535);
   # upstream 3e474c2, which also makes a failed uid/gid/groups change fatal.
+  # Double free when a command under intercept or log_subcmds skips the
+  # hello of the intercept library (CVE-2026-155025, upstream 508b567). A
+  # failed SSSD query for the global Defaults was ignored, so they did not
+  # apply (CVE-2026-155918, upstream 202323b and f18a2a7); the build has no
+  # SSSD support, so of that fix only the part in sudoers.c is compiled. No
+  # sudo release has either fix yet.
   sudo = assert pkgs.sudo.version == "1.9.17p2";
     pkgs.sudo.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ./security-patches/sudo-CVE-2026-35535.patch ];
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/sudo-CVE-2026-35535.patch
+        ./security-patches/sudo-CVE-2026-155025.patch
+        ./security-patches/sudo-CVE-2026-155918.patch
+      ];
     });
 
   # glibc: the pin is release/2.44/master at 2.44-79. The branch head 2.44-95
@@ -222,6 +232,55 @@ let
       ];
     });
 
+  # curl: the pin has 8.23.0. 8.24.0 fixes the fifteen High CVEs the image
+  # gate found in it, and is what nixpkgs' staging-26.11 already carries: its
+  # recipe with only the version and the source changed. Same length, so the
+  # store name keeps its length. curl.se's sha256 is fc218681...ebe4b174, and
+  # the signature is Daniel Stenberg's release key. With OpenSSL, 8.24.0 no
+  # longer accepts a server certificate that names its host in the Common Name
+  # only (no subjectAltName). The 1.0 line keeps accepting it: the patch takes
+  # that one upstream commit back, which is not part of any of the fixes.
+  curl = assert pkgs.curl.version == "8.23.0";
+    pkgs.curl.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./security-patches/curl-8.24.0-common-name.patch ];
+      version = "8.24.0";
+      src = pkgs.fetchurl {
+        urls = [
+          "https://curl.se/download/curl-8.24.0.tar.xz"
+          "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz"
+        ];
+        hash = "sha256-/CGGgXo5ZsyZVn2l1yhLzV7QU41lSmNPZm6+7uvksXQ=";
+      };
+    });
+
+  # SQLite: two heap overflows in FTS5, one when prefix lists are merged
+  # (CVE-2026-154740, upstream 2e21a28e8d) and one in a NEAR query on a table
+  # with 64 KiB pages (CVE-2026-154739, upstream 2f98790dd2), in every release
+  # up to 3.55.0. Each patch is the upstream commit without its fossil
+  # manifest; the second changes lines of the first, so the order matters.
+  # Of the test hunks one is left out: 3.54.1 already expects that result. The
+  # third patch only sets the results of three tests on a corrupt database to
+  # what upstream expects at that commit.
+  # Instead of SQLite's whole suite (about a million tests; it once hung a
+  # release run for hours) the build runs the four test files of the fixes.
+  sqlite = assert pkgs.sqlite.version == "3.54.1";
+    pkgs.sqlite.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/sqlite-3.54.1-CVE-2026-154740.patch
+        ./security-patches/sqlite-3.54.1-CVE-2026-154739.patch
+        ./security-patches/sqlite-3.54.1-fts5corrupt3-results.patch
+      ];
+      checkPhase = ''
+        runHook preCheck
+        make testfixture
+        for name in fts5corrupt3 fts5corruptD fts5secure fts5misc; do
+          ./testfixture "ext/fts5/test/$name.test" | tee "$name.log"
+          grep -Eq "^0 errors out of ([2-9]|[0-9]{2,}) tests" "$name.log"
+        done
+        runHook postCheck
+      '';
+    });
+
   # CPython 3.14.10 alone fetched FIPS-restricted digests for
   # usedforsecurity=True (CVE-2026-119170, gh-160923); the 3.14 branch commit
   # 7d9da9208f is the whole of 3.14.11's fix.
@@ -257,7 +316,7 @@ in
     description = ''
       Rewrite the system closure to the backported Net-SNMP, libcap, lego,
       dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc,
-      nsncd, OpenSSL, Unbound and CPython builds.
+      nsncd, OpenSSL, Unbound, CPython, curl and SQLite builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -279,10 +338,12 @@ in
       ++ replace pkgs.nsncd nsncd
       ++ replace pkgs.openssl openssl
       ++ replace pkgs.unbound unbound
-      ++ replace pkgs.python3 python3;
+      ++ replace pkgs.python3 python3
+      ++ replace pkgs.curl curl
+      ++ replace pkgs.sqlite sqlite;
     system.build.securityBackports = {
       inherit net-snmp libxcrypt libcap lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
-        glibcLocales nsncd openssl unbound python3;
+        glibcLocales nsncd openssl unbound python3 curl sqlite;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;

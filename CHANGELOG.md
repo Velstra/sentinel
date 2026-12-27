@@ -223,19 +223,36 @@
 
 ## [1.0.9]
 
+See the [1.0.9 release notes](docs/src/release-notes-1.0.9.md) for what to do first and before upgrading.
+
+### Security
+
+This release closes security faults of 1.0.0 to 1.0.8: a zone without effect on
+some virtual network cards, links, VLANs and bonds with a zone that were not
+filtered at times, untagged IPv6 on ports that only carry VLANs and that nothing
+else in the configuration names, connections of listed addresses that went on,
+TCP-AO keys whose last four characters did not count, and updates that were
+refused after one was undone. The release notes say for each what was possible,
+who is affected and what to check. They also list what is still open. The entries
+below say what changed.
+
 ### Fixed
 
+- **A zone holds on virtio cards without mergeable receive buffers.** On cards
+  whose host does not offer them, and on bonds with such a card, the firewall was
+  attached but saw no packets. It now runs in generic mode there, and on the cards
+  of Hyper-V (`hv_netvsc`) and VMware (`vmxnet3`). The release notes have a command
+  that shows whether a box was affected. **Upgrading:** on such a card the zone
+  applies for the first time. Make sure before the update that it accepts your own
+  access. A bond with such a card and the VLANs on it need the same zone.
 - **An update that was undone no longer blocks the next one.** After the new
   image had used up its boot tries and the box was back on the previous one,
   every further update was refused, on the command line and in the console,
   because the failed image was still taken for the next to boot.
-- **A tick list in the console keeps every entry.** Staging a form dropped the
-  entries its lists did not offer, even if nothing else was changed: interfaces
-  that are not declared under `interface` in routing protocols, VRFs, VRRP
-  tracking, intrusion detection and interface groups, user groups with accounts
-  that do not exist, redistribution from `ripng` or `ospf3`, and both member
-  addresses of an HA witness. The uplinks of a multi-WAN policy, best first,
-  were put into another order. Such an entry is now listed and ticked, an
+- **A tick list in the console keeps every entry.** Staging a form could drop
+  entries its lists did not offer, even if nothing else was changed, and could
+  change the order of the uplinks in a multi-WAN policy. The release notes name
+  the lists and what to check. Such an entry is now listed and ticked, an
   interface or account that does not exist is marked as not declared, an
   unchanged list stays as it is, and the witness members are typed as addresses.
 - **Console: `Apply` could stop working until the page was reloaded** when two
@@ -349,7 +366,8 @@
 - **A commit checks that the firewall is active on every link with a zone.** The
   firewall could not follow some changes on a link that was up, for example a
   zone for a trunk whose VLAN already had one, and the commit still reported
-  success. Such a commit now fails, names the link and the reason, and puts the
+  success. That zone now takes effect. Where the firewall does not become active
+  on a link, the commit fails, names the link and the reason, and puts the
   previous configuration back. A link that is absent or down fails nothing.
   While the firewall is busy the commit waits up to a minute; if that was not
   enough, it fails and says so.
@@ -374,10 +392,11 @@
   **Upgrading:** a saved configuration with different zones there still boots,
   with a message in the journal, in `show system` and in `configure`. The next
   commit asks for another bond mode or the same zone.
-- **Routing and data plane fixes.** Wren moves to 810c47d and Fabric to 6a3989e,
-  both on their release/0.5 branches; their versions stay 0.5.0. Fabric also
-  gets a fix for its connection table. The 1.0.9 release notes say what changes
-  for you.
+- **Routing and data plane fixes.** Wren moves to 810c47d and Fabric to 597541f,
+  both on their release/0.5 branches; their versions stay 0.5.0. Among them: an
+  address on the blocklist can no longer go on with a connection it had opened
+  before, with one exception, and the whole TCP-AO key counts. The 1.0.9 release
+  notes say what changes for you.
 
 ### Changed
 
@@ -389,14 +408,22 @@
   and the neighbours and print the lines to set, with the neighbours as the only
   source. The same goes for TCP 179 of a BGP neighbour with `passive true`.
   Nothing is opened by itself, and nothing changes for a session that is up.
+- **Security updates.** Linux 6.18.71, curl 8.24.0 and HAProxy 3.5.1, and fixes
+  for sudo and SQLite that are in no release of theirs yet. curl 8.24.0 as
+  released refuses a server certificate that names its host only in the Common
+  Name; the 1.0 line still accepts one.
 
 ### Known limitations
+
+The release notes list all of them, the open security-relevant points first.
 
 - The zone of `vpn openconnect` and the default action of the firewall do not
   apply to what the VPN clients send. The same goes for the subscribers of
   `services pppoe-server`. A commit says so. Rules with `direction out` on the
   zone they go to do apply: they close the ports they name on the hosts behind
   the appliance, not the services of the appliance itself.
+- EVPN exchanges routes, but does not carry traffic between boxes yet
+  (1.0.0 to 1.0.9).
 
 ## [1.0.8]
 

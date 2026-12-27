@@ -1,0 +1,44 @@
+Expected results of three FTS5 tests after the fix for CVE-2026-154740.
+
+The new values are upstream's own: its test file expects them at 2e21a28e8d, the
+commit of the fix. They came in with 0bd04ade37, which 3.54.1 does not contain.
+This patch changes only the test file, not the library.
+
+The three queries (35.1, 59.1 and 75.1) search a deliberately corrupt database.
+With the fix SQLite notices the damage while it merges the prefix lists and
+reports "corruption in table", where 3.54.1 gave another error or no rows.
+
+The fix is the cause, shown with three builds of 3.54.1: without the patches all
+2022 tests of fts5corrupt3 pass; with the fix for CVE-2026-154740 alone exactly
+these three differ; with the fix for CVE-2026-154739 on top the same three do.
+
+diff --git a/ext/fts5/test/fts5corrupt3.test b/ext/fts5/test/fts5corrupt3.test
+--- a/ext/fts5/test/fts5corrupt3.test
++++ b/ext/fts5/test/fts5corrupt3.test
+@@ -4267,7 +4267,7 @@ do_test 35.0 {
+ 
+ do_catchsql_test 35.1 {
+   SELECT * FROM t1 WHERE t1 MATCH 'e*';
+-} {1 {fts5: missing row 14 from content table 'main'.'t1_content'}}
++} {1 {fts5: corruption in table "t1"}}
+ 
+ #-------------------------------------------------------------------------
+ reset_db
+@@ -8544,7 +8544,7 @@ do_test 59.0 {
+ 
+ do_catchsql_test 59.1 {
+   SELECT (matchinfo(591,t1)) FROM t1 WHERE t1 MATCH 'e*e'
+-} {0 {}}
++} {1 {fts5: corruption in table "t1"}}
+ 
+ #-------------------------------------------------------------------------
+ do_test 60.0 {
+@@ -14795,7 +14795,7 @@ do_test 75.0 {
+ 
+ do_catchsql_test 75.1 {
+   SELECT rowid, quote(matchinfo(t1,'pcxybs')) FROM t1 WHERE t1 MATCH 'e*';
+-} {1 {database disk image is malformed}}
++} {1 {fts5: corruption in table "t1"}}
+ 
+ #-------------------------------------------------------------------------
+ reset_db
