@@ -187,6 +187,11 @@ below say what changed.
   and the neighbours and print the lines to set, with the neighbours as the only
   source. The same goes for TCP 179 of a BGP neighbour with `passive true`.
   Nothing is opened by itself, and nothing changes for a session that is up.
+- **Security updates.** Linux 6.18.71, curl 8.24.0 and HAProxy 3.5.1, and fixes
+  for sudo and SQLite that are in no release of theirs yet. **Upgrading:** curl
+  no longer accepts a server certificate that names its host only in the Common
+  Name. A fleet manager, a webhook or a list server with such a certificate needs
+  one with a `subjectAltName`.
 
 ### Known limitations
 
