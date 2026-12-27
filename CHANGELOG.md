@@ -137,7 +137,8 @@ what is still open. The entries below say what changed.
 - **A commit checks that the firewall is active on every link with a zone.** The
   firewall could not follow some changes on a link that was up, for example a
   zone for a trunk whose VLAN already had one, and the commit still reported
-  success. Such a commit now fails, names the link and the reason, and puts the
+  success. That zone now takes effect. Where the firewall does not become active
+  on a link, the commit fails, names the link and the reason, and puts the
   previous configuration back. A link that is absent or down fails nothing.
   While the firewall is busy the commit waits up to a minute; if that was not
   enough, it fails and says so.
