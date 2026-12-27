@@ -163,7 +163,7 @@ what is still open. The entries below say what changed.
   **Upgrading:** a saved configuration with different zones there still boots,
   with a message in the journal, in `show system` and in `configure`. The next
   commit asks for another bond mode or the same zone.
-- **Routing and data plane fixes.** Wren moves to 810c47d and Fabric to 6a3989e,
+- **Routing and data plane fixes.** Wren moves to 810c47d and Fabric to 597541f,
   both on their release/0.5 branches; their versions stay 0.5.0. Among them: an
   address on the blocklist can no longer go on with a connection it had opened
   before, with one exception, and the whole TCP-AO key counts. The 1.0.9 release
