@@ -81,7 +81,7 @@
       kernelOverlay = final: prev: {
         linuxPackages_6_18 = sentinelKernel prev;
         linux_6_18 = (sentinelKernel prev).kernel;
-      } // replaceOverlay final prev // compatOverlay final prev;
+      } // replaceOverlay final prev // compatOverlay final prev // serviceUpdates final prev;
       # Base-roll compatibility (nixos-26.11): what a saved 1.0 configuration
       # relies on stays as it was. lego 5 changed its CLI and state layout
       # (nix/pkgs/lego-4.nix); strongSwan 6.1 is built without IKEv1, which
@@ -92,6 +92,8 @@
           configureFlags = old.configureFlags ++ [ "--enable-ikev1" ];
         });
       };
+      # Network services newer than the pin.
+      serviceUpdates = import ./nix/service-updates.nix;
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so
       # no package rebuilds; nix/security-backports.nix requires it.
@@ -2170,7 +2172,7 @@
           ./nix/security-backports.nix
           # The same backports inside the UKI's initrd.
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay serviceUpdates ]; }
           # The verity image build reads `config.nixpkgs.hostPlatform` (efiArch);
           # define it explicitly (this nixpkgs' `nixosSystem` doesn't set it from
           # the `system` arg).
@@ -2192,7 +2194,7 @@
           # pin's: 1.0.0's ISO shipped glibc 2.42-103 and Linux 6.18.63.
           ./nix/security-backports.nix
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay serviceUpdates ]; }
           { boot.kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages; }
           { nixpkgs.hostPlatform = system; }
         ];

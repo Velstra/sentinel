@@ -176,8 +176,18 @@
   configuration that holds such a key: fix it on the member that sends it,
   best before the upgrade.
 
+- **Component updates.** nixpkgs moves to nixos-26.11 of 2026-12-27: HAProxy
+  3.5.2 and wpa_supplicant 2.12.2. Newer than nixpkgs: Suricata 8.0.9 and
+  Unbound 1.26.3. dnsmasq, tayga, lldpd, Net-SNMP and dnsproxy keep their
+  versions and get fixes upstream made after them. Linux stays at 6.18.71, the
+  newest 6.18 longterm release.
+
 ### Fixed
 
+- **`services dns dnssec yes` can be committed with a LAN resolver.** dnsmasq had
+  no trust anchor and refused to start, so every such commit failed and was
+  rolled back. It now uses the root keys it ships. A `cache-size` below 150,
+  with which it does not start either, counts as 150 while DNSSEC is on.
 - **Console: settings with a name of several words were shown as unset** and
   could not be cleared: BGP confederation and RPKI, PIM, route filters, serial
   console and history, and on an interface the settings under `offload`,

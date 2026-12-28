@@ -1,0 +1,23 @@
+From 3e47179d61fd830619f7f5269ff71e372778f68e Mon Sep 17 00:00:00 2001
+From: Andrew <apalrd@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 14:16:15 +0200
+Subject: [PATCH] Fix negative number in parameter problem invalid pointer
+ (#193)
+
+---
+ nat64.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/nat64.c b/nat64.c
+index 816a4ac..c87fbd2 100644
+--- a/nat64.c
++++ b/nat64.c
+@@ -1192,7 +1192,7 @@ static void xlate_6to4_icmp_error(struct pkt *p)
+ 			static const int32_t new_ptr_tbl[] = {0,1,-1,-1,2,2,9,8};
+ 			int32_t old_ptr = ntohl(p->icmp->word);
+ 			int32_t new_ptr;
+-			if(old_ptr > 39) {
++			if(old_ptr < 0 || old_ptr > 39) {
+ 				log_pkt6(LOG_OPT_DROP,p,"Parameter Problem Invalid Pointer");
+ 				return;
+ 			} else if(old_ptr > 23) {

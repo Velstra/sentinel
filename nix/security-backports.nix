@@ -21,9 +21,17 @@ let
   cfg = config.velstra.securityBackports;
 
   # Net-SNMP SMUX: unauthenticated peers could hold the agent (CVE-2026-89147).
+  # Besides the CVE, three upstream fixes that are only in 5.10: a use after
+  # free in the AgentX master (11c2c2092) and out-of-bounds reads in the
+  # display hints (30532763d) and the VACM object ids (e96e212a1).
   net-snmp = assert pkgs.net-snmp.version == "5.9.5.2";
     pkgs.net-snmp.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ./security-patches/net-snmp-CVE-2026-89147.patch ];
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/net-snmp-CVE-2026-89147.patch
+        ./security-patches/net-snmp-agentx-use-after-free.patch
+        ./security-patches/net-snmp-display-hint-bounds.patch
+        ./security-patches/net-snmp-vacm-oid-bounds.patch
+      ];
     });
 
   # Go dependencies of the ACME client and the encrypted-DNS forwarder. lego
@@ -31,11 +39,12 @@ let
   # golang.org/x/crypto 0.50.0, x/net 0.53.0, x/text 0.36.0, grpc 1.80.0 and
   # go-jose 4.1.4; its patch moves them to x/crypto 0.60.0, x/net 0.64.0,
   # x/text 0.44.0, grpc 1.85.0 and go-jose 4.1.9. dnsproxy 0.86.0 pins
-  # x/crypto 0.54.0, x/net 0.57.0, x/text 0.40.0 and grpc 1.82.0; its patch
-  # moves them to x/crypto 0.60.0, x/net 0.64.0, x/text 0.44.0 and grpc
-  # 1.85.0. Each patch is the go.mod/go.sum change of `go get` to the newest
-  # releases plus `go mod tidy`; no source file changes. The versions stay,
-  # so the store names keep their length.
+  # x/crypto 0.54.0, x/net 0.57.0, x/text 0.40.0, grpc 1.82.0 and golibs
+  # 0.35.13; its patch moves the first four to the same versions and golibs to
+  # 0.35.22 (GHSA-8xv2-p3c9-j63f; 0.35.21 does not have the fix yet). Each
+  # patch is the go.mod/go.sum change of `go get` to the newest releases plus
+  # `go mod tidy`; no source file changes. The versions stay, so the store
+  # names keep their length.
   #
   # Go 1.27.5. A Go program carries its own copy of the standard library, and
   # 1.27.4's has four High advisories (GO-2026-7037, GO-2026-7038,
@@ -60,7 +69,7 @@ let
       vendorHash = hash;
     });
   lego = goDeps "lego" ./security-patches/lego-deps.patch "sha256-toVj414IjS99/MbBLqHn4jxIfFjNfSL5ph0RayHbCL8=";
-  dnsproxy = goDeps "dnsproxy" ./security-patches/dnsproxy-deps.patch "sha256-TQ+rWVmmPlbGaORXXBfCkGngszsaI/6+pjHT4AUI6HU=";
+  dnsproxy = goDeps "dnsproxy" ./security-patches/dnsproxy-deps.patch "sha256-5XrFyFg8bTPwFqMpE4wKR3d28azS4EPPl157/TlSflc=";
 
   # libcap builds captree with its `go` input; the C library and tools are the
   # pin's. Same version, so every output is replaced like for like.
@@ -215,22 +224,19 @@ let
       ];
     });
   # Unbound (the DNS64 resolver; libunbound for GnuTLS' DANE): the pin has
-  # 1.26.2. 1.26.3 fixes four CVEs: a crafted answer from an authoritative
-  # server crashes the resolver (CVE-2026-129515), and three in the
-  # DNS-over-QUIC listener (CVE-2026-131913, CVE-2026-133557,
-  # CVE-2026-133569), which this build does not compile (no ngtcp2) and the
-  # appliance does not configure. Each patch is NLnet Labs' own
-  # patch_CVE-*.diff for 1.26.2, as published with its advisory; the version
-  # stays, so the store name keeps its length.
+  # 1.26.2. 1.26.3 is upstream's security release of 2026-12-09 (eleven CVEs);
+  # the four High and Critical ones were single patches in 1.0.9. Same length,
+  # so the store name keeps its length.
   unbound = assert pkgs.unbound.version == "1.26.2";
-    pkgs.unbound.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ map (name: ./security-patches + "/${name}") [
-        "unbound-1.26.2-CVE-2026-129515.patch"
-        "unbound-1.26.2-CVE-2026-131913.patch"
-        "unbound-1.26.2-CVE-2026-133557.patch"
-        "unbound-1.26.2-CVE-2026-133569.patch"
-      ];
-    });
+    pkgs.unbound.overrideAttrs {
+      version = "1.26.3";
+      src = pkgs.fetchFromGitHub {
+        owner = "NLnetLabs";
+        repo = "unbound";
+        tag = "release-1.26.3";
+        hash = "sha256-BX+5+lZGgFFhGVGW8hAvSjrpT2jc8yOwhlSSTfqjgB4=";
+      };
+    };
 
   # curl: the pin has 8.23.0. 8.24.0 fixes the fifteen High CVEs the image
   # gate found in it, and is what nixpkgs' staging-26.11 already carries: its
