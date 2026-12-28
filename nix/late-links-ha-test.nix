@@ -161,6 +161,14 @@ pkgs.testers.runNixOSTest {
     def full(node):
         node.wait_until_succeeds("wren show ospf neighbors | grep -q Full", timeout=120)
 
+    def standby_follows():
+        """The link is in use. With a witness, nothing passes the data links of a member without the lease, hellos included."""
+        backup.wait_until_succeeds("wren show ospf interfaces | grep -w eth4", timeout=30)
+        if ${if witness then "True" else "False"}:
+            assert "Full" not in backup.succeed("wren show ospf neighbors")
+        else:
+            full(backup)
+
     def watch_address(what, seconds, act):
         client.succeed(f"systemd-run --unit ask --collect -p StandardOutput=truncate:/tmp/ask.json ${pkgs.python3}/bin/python3 ${ask} eth1 10.2.0.10 10.2.0.100 {seconds}")
         witness.succeed(f"systemd-run --unit adverts --collect -p StandardOutput=truncate:/tmp/adverts timeout {seconds} ${pkgs.tcpdump}/bin/tcpdump -tt -l -n -i eth1 'ip proto 112'")
@@ -212,7 +220,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the port of the standby comes up"):
         watch_address("standby", 60, lambda: cable(backup, True))
-        full(backup)
+        standby_follows()
 
     with subtest("the port of the active member comes up"):
         watch_address("active", 60, lambda: cable(master, True))
@@ -227,6 +235,6 @@ pkgs.testers.runNixOSTest {
             cable(backup, True)
         watch_address("both", 60, both)
         full(master)
-        full(backup)
+        standby_follows()
   '';
 }
