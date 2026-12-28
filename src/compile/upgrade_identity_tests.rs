@@ -85,6 +85,32 @@ fn without_session_servers(appliance: &mut Appliance) -> bool {
     had_one
 }
 
+/// A difference is only the list of underlays, which every configuration with
+/// EVPN compiles to, when the rest is as before.
+fn only_underlays(appliance: &Appliance, want: &str) -> bool {
+    let Ok(toml) = compile_with(appliance, Schedules::All).to_toml() else {
+        return false;
+    };
+    without_underlays(&toml).is_some_and(|rest| sha256(&rest) == want)
+}
+
+/// `toml` without the list, which takes several lines from two names on.
+fn without_underlays(toml: &str) -> Option<String> {
+    let start = toml.find("underlay_ifaces = [")?;
+    let end = start + toml[start..].find("]\n")? + 2;
+    Some(format!("{}{}", &toml[..start], &toml[end..]))
+}
+
+#[test]
+fn the_list_of_underlays_is_found_on_one_line_and_on_several() {
+    for list in ["[\"eth0\"]", "[\n    \"eth0\",\n    \"eth1\",\n]"] {
+        let toml = format!("log = false\nunderlay_ifaces = {list}\n\n[conntrack]\n");
+        let rest = without_underlays(&toml);
+        assert_eq!(rest.as_deref(), Some("log = false\n\n[conntrack]\n"));
+    }
+    assert_eq!(without_underlays("log = false\n"), None);
+}
+
 fn digest(appliance: &Appliance) -> Result<String, String> {
     compile_with(appliance, Schedules::All)
         .to_toml()
@@ -142,6 +168,7 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
     let mut refused = Vec::new();
     let mut timing = Vec::new();
     let mut sessions = Vec::new();
+    let mut underlays = Vec::new();
     for entry in &corpus {
         let want = entry.compiled.as_deref().unwrap();
         match booted(&entry.toml) {
@@ -151,6 +178,9 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
             }
             Ok(_) if boot(&entry.toml).is_ok_and(|a| only_session_links(&a, want)) => {
                 sessions.push(entry.source.clone())
+            }
+            Ok(_) if boot(&entry.toml).is_ok_and(|a| only_underlays(&a, want)) => {
+                underlays.push(entry.source.clone())
             }
             Ok(_) => problems.push(format!(
                 "{}: the boot compiles it differently",
@@ -164,6 +194,7 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
                 if got != want
                     && !only_witness_timing(&strict, want)
                     && !only_session_links(&strict, want)
+                    && !only_underlays(&strict, want)
                 {
                     problems.push(format!(
                         "{}: still valid, compiles differently",
@@ -189,6 +220,11 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
         "{} differ only by the links of sessions:\n{}",
         sessions.len(),
         sessions.join("\n")
+    );
+    eprintln!(
+        "{} differ only by the list of underlays:\n{}",
+        underlays.len(),
+        underlays.join("\n")
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

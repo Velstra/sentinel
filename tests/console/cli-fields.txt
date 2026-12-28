@@ -1,3 +1,4 @@
+evpn additional-underlay-interface
 evpn advertise-mac
 evpn advertise-prefix
 evpn encapsulation

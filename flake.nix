@@ -2972,6 +2972,33 @@
             # silently widens to every zone.
             grep -q '2001:db8:1::/64' dataplane.toml
             grep -q '10.0.0.0/24' dataplane.toml
+
+            # EVPN with a further uplink that takes tunnel packets. The others in
+            # the zone of the underlay, a tenant port among them, take none.
+            printf '[system]\nhostname = "leaf"\n' > evpn.toml
+            sentinel configure --config evpn.toml --no-apply <<'CLI'
+            set interface eth0 zone underlay
+            set interface eth0 address 10.0.0.1/24
+            set interface eth1 zone underlay
+            set interface eth1 address 10.0.1.1/24
+            set interface eth2 zone wan
+            set interface eth2 address 10.0.2.1/24
+            set interface eth3 zone underlay
+            set protocols bgp local-as 65001
+            set protocols bgp neighbor 10.0.0.2 remote-as 65001
+            set protocols bgp neighbor 10.0.0.2 evpn true
+            set evpn vtep-ip 10.0.0.1
+            set evpn underlay-interface eth0
+            set evpn additional-underlay-interface eth2
+            set evpn instance red evi 100
+            set evpn instance red vni 10100
+            set evpn instance red interface eth3
+            commit
+            save
+            CLI
+            sentinel compile evpn.toml > overlay.toml
+            velstra validate overlay.toml | tee -a output
+            tr -d " \n" < overlay.toml | grep -qF 'underlay_ifaces=["eth0","eth2",]'
             cp output $out
           '';
 
