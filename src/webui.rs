@@ -9568,6 +9568,9 @@ async function refreshHa() {{
 async function refreshTrace() {{
   const ls = await leaves();
   const names = [...new Set(ls.filter((l) => l.path[0] === "interface").map((l) => l.path[1]))];
+  // One link stands for all sessions of a server.
+  if (ls.some((l) => l.node === "vpn openconnect")) names.push("vpn00");
+  if (ls.some((l) => l.node === "services pppoe-server")) names.push("sub0");
   const sel = $("tr-iface");
   const chosen = sel.value;
   sel.textContent = "";

@@ -98,7 +98,7 @@ set firewall rule vpn-dns action accept
 set firewall zone firewall local true
 ```
 
-To allow one group of users more than the others, see [user groups](firewall.md). A rule with `to vpn` means the addresses of `pool`.
+`sentinel trace --in vpn00 tcp 10.99.0.10 10.0.0.5 443` says what the rules do with a client's packet. To allow one group of users more than the others, see [user groups](firewall.md). A rule with `to vpn` means the addresses of `pool`.
 
 **Without `zone`, the default action of the firewall holds for the clients.** If it is `drop` or `reject`, they can log in but reach nothing, the appliance included. If it is `accept`, they reach everything. `commit` names both cases, and a zone that refuses by default while no rule accepts anything from it.
 

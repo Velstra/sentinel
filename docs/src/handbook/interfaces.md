@@ -131,7 +131,7 @@ The subscribers are in the zone of the server, not in the zone of `eth3`, and ru
 
 A session starts only once the firewall is active on its link. If that takes longer than 20 seconds, or while `velstra.service` does not run, it is ended before the login, and the journal says why (`journalctl -t pppd`). Only on a box where no interface has a zone, so that no firewall runs at all, are the subscribers not filtered; `commit` says so.
 
-The links are called `sub0`, `sub1` and so on; no interface may have one of these names.
+`sentinel trace --in sub0 tcp 10.90.0.100 10.0.0.5 443` says what the rules do with a subscriber's packet. The links are called `sub0`, `sub1` and so on; no interface may have one of these names.
 
 ## IPv6 addressing & prefix delegation
 

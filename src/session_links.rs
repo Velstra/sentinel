@@ -45,7 +45,7 @@ pub(crate) struct Server<'a> {
     device: &'static str,
     sessions: u16,
     /// The addresses of the sessions, as prefixes.
-    networks: Vec<String>,
+    pub(crate) networks: Vec<String>,
 }
 
 impl Server<'_> {
