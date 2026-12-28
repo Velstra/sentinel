@@ -5835,6 +5835,9 @@ impl Session {
                 }
             }
             ["evpn", "srv6-peer", v] => append_csv(&mut self.draft.evpn.srv6_peers, v),
+            ["evpn", "additional-underlay-interface", v] => {
+                append_csv(&mut self.draft.evpn.additional_underlay_interfaces, v)
+            }
             ["evpn", field, v] => {
                 let e = &mut self.draft.evpn;
                 match *field {
@@ -8504,11 +8507,17 @@ impl Session {
                     other => bail!("evpn ip-vrf has no field {other:?}"),
                 }
             }
+            ["evpn", "additional-underlay-interface", v] => {
+                if !remove_item(&mut self.draft.evpn.additional_underlay_interfaces, v) {
+                    bail!("evpn: no additional-underlay-interface {v:?}");
+                }
+            }
             ["evpn", field] => {
                 let e = &mut self.draft.evpn;
                 match *field {
                     "vtep-ip" => e.vtep_ip = None,
                     "underlay-interface" => e.underlay_interface = None,
+                    "additional-underlay-interface" => e.additional_underlay_interfaces.clear(),
                     "encapsulation" => e.encapsulation = None,
                     "udp-port" => e.udp_port = None,
                     "mtu" => e.mtu = None,
@@ -11786,6 +11795,12 @@ fn render_draft_masked(
         }
         if let Some(v) = &e.underlay_interface {
             out.push_str(&format!("    underlay-interface {v}\n"));
+        }
+        if !e.additional_underlay_interfaces.is_empty() {
+            out.push_str(&format!(
+                "    additional-underlay-interface {}\n",
+                e.additional_underlay_interfaces.join(",")
+            ));
         }
         if let Some(v) = &e.encapsulation {
             out.push_str(&format!("    encapsulation {v}\n"));

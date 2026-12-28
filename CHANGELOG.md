@@ -121,6 +121,13 @@
   multihop session without a key, and names UDP 4784 in the firewall lines that
   it prints for one.
 
+- **Further links for EVPN tunnel packets** (`evpn additional-underlay-interface <if>`).
+  The box unwraps them on the `underlay-interface`, on the other interfaces of
+  its zone and on the ones named here, and drops them everywhere else. Name only
+  networks between your own machines: whoever can send from a peer's address
+  there can put frames into any segment. `commit` warns when such a link has
+  clients, and refuses the port of an instance and an interface without a zone.
+
 ### Changed
 
 - **The firewall filters VPN clients and PPPoE subscribers.** The zone of

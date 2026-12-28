@@ -133,6 +133,11 @@ pub struct VelstraConfig {
     // precede the `[[policy]]`/`[[interface]]` tables below.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) blocklist: Vec<String>,
+    /// The only interfaces on which the agent unwraps tunnel packets
+    /// ([`crate::evpn::underlays`]). Omitted without EVPN: the agent refuses an
+    /// empty list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    underlay_ifaces: Vec<String>,
     /// The blocklist names sources only (audit DP-15): see
     /// [`Policy::blocklist_ingress_only`]. Emitted with a blocklist only.
     #[serde(skip_serializing_if = "is_false")]
@@ -1510,6 +1515,7 @@ fn compile_noted(
         source_validation: fw.source_validation.as_str(),
         fail_closed: fw.fail_closed,
         blocklist: fw.blocklist.clone(),
+        underlay_ifaces: crate::evpn::underlays(appliance),
         blocklist_ingress_only: !fw.blocklist.is_empty(),
         policies,
         interfaces,

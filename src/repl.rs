@@ -5283,6 +5283,11 @@ const EVPN_FIELDS: &[Cand] = &[
         "underlay-interface",
         "the link encapsulated traffic leaves by (required)",
     ),
+    (
+        "additional-underlay-interface",
+        "an uplink in another zone that tunnel packets may arrive on: only a network between \
+         your own machines, as whoever sends from a peer's address there reaches every segment",
+    ),
     ("encapsulation", "vxlan (RFC 7348) or geneve (RFC 8926)"),
     ("udp-port", "override the destination port (4789 / 6081)"),
     ("mtu", "the underlay MTU, when it is not the link's own"),
@@ -6088,8 +6093,16 @@ fn value_hint(field: &str) -> &'static [Cand] {
         "address" => V_CIDR,
         "prefix" => V_PREFIX,
         "macsec-peer" | "router-mac" | "hw-id" | "advertise-mac" => V_MAC,
-        "interface" | "passive-interface" | "track-interface" | "mirror-ingress"
-        | "mirror-egress" | "underlay-interface" | "address-interface" | "primary" | "serve-on"
+        "interface"
+        | "passive-interface"
+        | "track-interface"
+        | "mirror-ingress"
+        | "mirror-egress"
+        | "underlay-interface"
+        | "additional-underlay-interface"
+        | "address-interface"
+        | "primary"
+        | "serve-on"
         | "uplink" => V_IFACE,
         "zone" | "wan-zone" => V_ZONE,
         // numbers

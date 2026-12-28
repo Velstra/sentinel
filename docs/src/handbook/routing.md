@@ -301,6 +301,18 @@ set evpn ip-vrf blue advertise-prefix 10.20.0.0/24
 set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 ```
 
+### Links that take tunnel packets
+
+The box unwraps tunnel packets on the `underlay-interface` and on every other interface in its zone, except the ports of an `instance`. On any other interface they are dropped. If the packets of a peer can also arrive on an uplink in another zone, for example because the way back differs, name it. It needs a zone:
+
+```text
+set evpn additional-underlay-interface eth2
+```
+
+> **Only networks between your own machines belong there.** Whoever can send from a peer's address on one of these links can put frames into any segment, whatever the firewall rules say. Keep guests and clients on an interface that is no underlay. `commit` warns when one of these links has a DHCP server or relay, router advertisements, the captive portal, the PPPoE server or a wireless network.
+
+If such packets are dropped, the journal of `velstra.service` has a warning that begins with `tunnel packets of a peer arrive on eth2 and are dropped as untrusted`. The `underlay_ifaces` it speaks of is the list that Sentinel writes from the two settings; do not edit it.
+
 ### Firewall rules for tunnel traffic
 
 Traffic that arrives through the tunnel enters by the underlay zone. A rule on the tenant zone reaches it only with `direction out` or `both`; without a direction it covers what the local tenant port sends. See [rule directions](firewall.md).
@@ -309,7 +321,8 @@ Traffic that arrives through the tunnel enters by the underlay zone. A rule on t
 
 - no BGP router;
 - a route target that is not `rt:asn:value` (such as the bare `65001:100`);
-- a tenant port that is also the underlay;
+- a tenant port that is also the underlay, or a further one;
+- a further underlay without a zone;
 - two segments sharing a VNI, or an `ip-vrf` whose `l3-vni` collides with one;
 - an `ip-vrf` naming a VRF that does not exist.
 
@@ -320,6 +333,7 @@ Traffic that arrives through the tunnel enters by the underlay zone. A rule on t
 | No BGP router | EVPN's control plane *is* BGP; without one the overlay would carry frames toward peers nobody ever announced. |
 | A route target that is not `rt:asn:value` | The routing daemon refuses it; accepting it would commit a configuration that does not start. |
 | A tenant port that is also the underlay | An interface cannot be both inside and outside the tunnel. |
+| A further underlay without a zone | The firewall does not run on it, and it is the firewall that unwraps the packets. |
 | A shared VNI | The VNI is the data plane's segment id; sharing it puts two tenants on one wire. |
 | A missing VRF | A type-5 route is imported into a routing table, which has to exist for the routes to land. |
 

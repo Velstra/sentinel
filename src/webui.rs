@@ -4772,6 +4772,7 @@ const VOCAB = {{
   "serve-on": () => namesUnder(["interface"]),
   "passive-interface": () => namesUnder(["interface"]),
   "underlay-interface": () => namesUnder(["interface"]),
+  "additional-underlay-interface": () => namesUnder(["interface"]),
   "pim interface": () => namesUnder(["interface"]),
   vti: () => namesUnder(["interface"]),
   vrf: () => namesUnder(["protocols", "vrf"]),
@@ -9522,6 +9523,7 @@ async function refreshServices() {{
 const EVPN = [
   ["vtep-ip", "Tunnel endpoint address"],
   ["underlay-interface", "Underlay link"],
+  ["additional-underlay-interface", "Further underlay links", null, "each"],
   ["encapsulation", "Encapsulation", ["", "vxlan", "geneve"]],
   ["#", "The tunnel it builds"],
   ["udp-port", "UDP port"],

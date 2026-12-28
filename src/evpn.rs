@@ -1,6 +1,124 @@
-//! What an EVPN instance does not do yet, said at every commit.
+//! EVPN: the links tunnel packets may arrive on, and what a commit says about
+//! an instance.
 
-use crate::config::Appliance;
+use std::collections::BTreeSet;
+
+use anyhow::{Result, bail};
+
+use crate::config::{Appliance, Interface};
+
+/// The interfaces on which the agent unwraps tunnel packets: the underlay
+/// interface, every other one in its zone, and the ones that
+/// `additional-underlay-interface` names. Empty without EVPN.
+///
+/// A packet is unwrapped if its source is the address of a peer, and what is in
+/// it goes to the segment it names. The port of an instance is therefore never
+/// among them, and the agent refuses one.
+pub(crate) fn underlays(appliance: &Appliance) -> Vec<String> {
+    let evpn = &appliance.evpn;
+    let Some(leaves_by) = &evpn.underlay_interface else {
+        return Vec::new();
+    };
+    let zone = zone_of(appliance, leaves_by);
+    let in_zone = |i: &&Interface| zone.is_some() && i.zone.as_deref() == zone;
+    let listed = |i: &&Interface| {
+        evpn.additional_underlay_interfaces.contains(&i.name)
+            || in_zone(i) && instance_with(appliance, &i.name).is_none()
+    };
+    let others = appliance.interfaces.iter().filter(|i| !i.disabled);
+    let names: BTreeSet<&String> = others.filter(listed).map(|i| &i.name).collect();
+    names
+        .into_iter()
+        .chain([leaves_by])
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+fn zone_of<'a>(appliance: &'a Appliance, name: &str) -> Option<&'a str> {
+    let interface = appliance.interfaces.iter().find(|i| i.name == name)?;
+    interface.zone.as_deref()
+}
+
+/// The instance that `interface` is a port of.
+fn instance_with<'a>(appliance: &'a Appliance, interface: &str) -> Option<&'a str> {
+    let mut instances = appliance.evpn.instances.iter();
+    let instance = instances.find(|e| e.interfaces.iter().any(|i| i == interface))?;
+    Some(&instance.name)
+}
+
+pub(crate) fn check_additional_underlays(appliance: &Appliance) -> Result<()> {
+    const SETTING: &str = "evpn additional-underlay-interface";
+    for name in &appliance.evpn.additional_underlay_interfaces {
+        if !appliance.interfaces.iter().any(|i| &i.name == name) {
+            bail!("{SETTING} {name:?}: not a declared interface");
+        }
+        if let Some(instance) = instance_with(appliance, name) {
+            bail!(
+                "{SETTING} {name:?}: it is a port of evpn instance {instance:?} — a port cannot \
+                 be both inside and outside the tunnel"
+            );
+        }
+        if zone_of(appliance, name).is_none() {
+            bail!(
+                "{SETTING} {name:?}: it has no zone, so the firewall does not run on it and no \
+                 tunnel packet would be taken there. Set one with `set interface {name} zone <zone>`"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What `interface` does that suggests machines of other people on its network.
+fn serves_clients(appliance: &Appliance, interface: &Interface) -> Option<&'static str> {
+    let services = &appliance.services;
+    let access_point = |w: &crate::config::Wireless| w.mode == "access-point";
+    if interface.zone.is_some() && services.portal.zone == interface.zone {
+        Some("the captive portal")
+    } else if interface.dhcp_server.is_some() {
+        Some("a DHCP server")
+    } else if interface.router_advert.is_some() {
+        Some("IPv6 router advertisements")
+    } else if services.dhcp_relay.interface.contains(&interface.name) {
+        Some("a DHCP relay")
+    } else if services.pppoe_server.interface.as_ref() == Some(&interface.name) {
+        Some("the PPPoE server")
+    } else if interface.wireless.as_ref().is_some_and(access_point) {
+        Some("a wireless network")
+    } else {
+        None
+    }
+}
+
+/// One warning for each link that takes tunnel packets and has clients.
+pub(crate) fn underlay_warnings(appliance: &Appliance) -> Vec<String> {
+    let underlays = underlays(appliance);
+    let links = appliance.interfaces.iter();
+    let links = links.filter(|i| underlays.contains(&i.name));
+    links
+        .filter_map(|i| {
+            let role = serves_clients(appliance, i)?;
+            let why = if appliance
+                .evpn
+                .additional_underlay_interfaces
+                .contains(&i.name)
+            {
+                "`additional-underlay-interface` names it"
+            } else if appliance.evpn.underlay_interface.as_ref() == Some(&i.name) {
+                "it is the `underlay-interface`"
+            } else {
+                "it is in the zone of the `underlay-interface`"
+            };
+            Some(format!(
+                "evpn: interface {:?} has {role}, and the box takes tunnel packets there, because \
+                 {why}. Whoever can send from a peer's address on that network can put frames \
+                 into any segment. Keep clients and guests on an interface that is no underlay",
+                i.name
+            ))
+        })
+        .collect()
+}
 
 /// One warning for the whole configuration, however many instances it has.
 pub(crate) fn warnings(appliance: &Appliance) -> Option<String> {
@@ -58,5 +176,109 @@ mod tests {
     #[test]
     fn a_tunnel_end_without_an_instance_draws_none() {
         assert_eq!(said(""), [""; 0]);
+    }
+
+    const UPLINKS: &str = "[[interface]]\nname = \"eth1\"\nzone = \"underlay\"\n\
+         address = \"10.0.1.1/24\"\n\
+         [[interface]]\nname = \"eth2\"\nzone = \"wan\"\naddress = \"10.0.2.1/24\"\n\
+         [[interface]]\nname = \"eth3\"\naddress = \"10.0.3.1/24\"\n";
+
+    /// `BOX` with more uplinks, `further` ones named, and `more`.
+    fn uplinks(further: &str, more: &str) -> Result<Appliance> {
+        let further = format!("additional-underlay-interface = [{further}]\n");
+        Appliance::from_toml(&format!("{BOX}{further}{UPLINKS}{more}"))
+    }
+
+    #[test]
+    fn the_underlay_is_its_interface_and_the_rest_of_its_zone() {
+        assert_eq!(underlays(&uplinks("", "").unwrap()), ["eth0", "eth1"]);
+    }
+
+    #[test]
+    fn a_named_uplink_of_another_zone_is_an_underlay_too() {
+        let a = uplinks("\"eth2\"", "").unwrap();
+        assert_eq!(underlays(&a), ["eth0", "eth1", "eth2"]);
+        let twice = uplinks("\"eth1\", \"eth0\"", "").unwrap();
+        assert_eq!(underlays(&twice), ["eth0", "eth1"]);
+    }
+
+    #[test]
+    fn the_agent_gets_the_list_before_its_first_table_and_only_with_evpn() {
+        let toml = |a: &Appliance| crate::compile::compile(a).to_toml().unwrap();
+        let out = toml(&uplinks("\"eth2\"", "").unwrap());
+        let parsed: toml::Table = out.parse().unwrap();
+        let listed = parsed["underlay_ifaces"].as_array().unwrap();
+        let listed: Vec<_> = listed.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(listed, ["eth0", "eth1", "eth2"], "{out}");
+
+        let plain = "[system]\nhostname = \"fw\"\n[[interface]]\nname = \"eth0\"\nzone = \"lan\"\n";
+        let out = toml(&Appliance::from_toml(plain).unwrap());
+        assert!(!out.contains("underlay_ifaces"), "{out}");
+    }
+
+    #[test]
+    fn a_port_of_an_instance_is_no_underlay() {
+        let red = |port: &str| format!("{RED}interface = [\"{port}\"]\n");
+        // In the zone of the underlay: left out, as the agent would refuse it.
+        assert_eq!(underlays(&uplinks("", &red("eth1")).unwrap()), ["eth0"]);
+        let said = uplinks("\"eth2\"", &red("eth2")).unwrap_err().to_string();
+        assert!(said.contains("eth2") && said.contains("red"), "{said}");
+    }
+
+    #[test]
+    fn a_disabled_uplink_is_left_out() {
+        let mut a = uplinks("\"eth2\"", "").unwrap();
+        for i in &mut a.interfaces {
+            i.disabled = i.name != "eth0";
+        }
+        assert_eq!(underlays(&a), ["eth0"]);
+    }
+
+    #[test]
+    fn an_uplink_without_a_firewall_or_a_declaration_is_refused() {
+        let no_zone = uplinks("\"eth3\"", "").unwrap_err().to_string();
+        assert!(no_zone.contains("no zone"), "{no_zone}");
+        let unknown = uplinks("\"eth9\"", "").unwrap_err().to_string();
+        assert!(unknown.contains("not a declared"), "{unknown}");
+    }
+
+    #[test]
+    fn an_underlay_without_a_zone_brings_no_other_interface_along() {
+        let mut a = uplinks("", "").unwrap();
+        for i in &mut a.interfaces {
+            i.zone = None;
+        }
+        assert_eq!(underlays(&a), ["eth0"]);
+    }
+
+    #[test]
+    fn an_underlay_with_clients_is_named_at_commit() {
+        let quiet = uplinks("\"eth2\"", "").unwrap();
+        assert_eq!(underlay_warnings(&quiet), [""; 0]);
+
+        let portal = "[services.portal]\nzone = \"underlay\"\n";
+        let said = underlay_warnings(&uplinks("", portal).unwrap());
+        let [first, second] = said.as_slice() else {
+            panic!("{said:?}");
+        };
+        assert!(first.contains("\"eth0\"") && first.contains("captive portal"));
+        assert!(second.contains("\"eth1\"") && second.contains("in the zone"));
+
+        let mut dhcp = uplinks("\"eth2\"", "").unwrap();
+        for i in &mut dhcp.interfaces {
+            i.dhcp_server = (i.name == "eth2").then(Default::default);
+        }
+        let said = underlay_warnings(&dhcp);
+        let [only] = said.as_slice() else {
+            panic!("{said:?}");
+        };
+        assert!(only.contains("DHCP server") && only.contains("`additional-underlay-interface`"));
+
+        // Clients on a link that takes no tunnel packets are nobody's concern.
+        let mut elsewhere = uplinks("", "").unwrap();
+        for i in &mut elsewhere.interfaces {
+            i.dhcp_server = (i.name == "eth2").then(Default::default);
+        }
+        assert_eq!(underlay_warnings(&elsewhere), [""; 0]);
     }
 }

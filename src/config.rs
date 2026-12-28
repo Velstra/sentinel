@@ -1911,6 +1911,14 @@ pub struct Evpn {
         skip_serializing_if = "Option::is_none"
     )]
     pub underlay_interface: Option<String>,
+    /// Interfaces outside the zone of [`Evpn::underlay_interface`] on which
+    /// tunnel packets may arrive as well: see [`crate::evpn::underlays`].
+    #[serde(
+        default,
+        rename = "additional-underlay-interface",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub additional_underlay_interfaces: Vec<String>,
     /// `vxlan` (RFC 7348, UDP/4789) or `geneve` (RFC 8926, UDP/6081).
     ///
     /// VXLAN is what every switch speaks. Geneve carries options VXLAN cannot,
@@ -12301,6 +12309,7 @@ impl Appliance {
                     }
                 }
             }
+            crate::evpn::check_additional_underlays(self)?;
             if let Some(enc) = &e.encapsulation
                 && !matches!(enc.as_str(), "vxlan" | "geneve")
             {
@@ -12765,6 +12774,7 @@ impl Appliance {
         out.extend(crate::bfd::warnings(self));
         out.extend(crate::bgp_policy::warnings(self));
         out.extend(crate::evpn::warnings(self));
+        out.extend(crate::evpn::underlay_warnings(self));
         out.extend(crate::session_links::warnings(self));
         out.extend(self.compile_contract_warnings());
         // An encrypted upstream named by hostname cannot be reached until
