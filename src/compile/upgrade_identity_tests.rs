@@ -91,9 +91,24 @@ fn only_underlays(appliance: &Appliance, want: &str) -> bool {
     let Ok(toml) = compile_with(appliance, Schedules::All).to_toml() else {
         return false;
     };
-    let is_list = |line: &&str| line.starts_with("underlay_ifaces = ");
-    let rest = toml.split_inclusive('\n').filter(|line| !is_list(line));
-    toml.lines().any(|line| is_list(&line)) && sha256(&rest.collect::<String>()) == want
+    without_underlays(&toml).is_some_and(|rest| sha256(&rest) == want)
+}
+
+/// `toml` without the list, which takes several lines from two names on.
+fn without_underlays(toml: &str) -> Option<String> {
+    let start = toml.find("underlay_ifaces = [")?;
+    let end = start + toml[start..].find("]\n")? + 2;
+    Some(format!("{}{}", &toml[..start], &toml[end..]))
+}
+
+#[test]
+fn the_list_of_underlays_is_found_on_one_line_and_on_several() {
+    for list in ["[\"eth0\"]", "[\n    \"eth0\",\n    \"eth1\",\n]"] {
+        let toml = format!("log = false\nunderlay_ifaces = {list}\n\n[conntrack]\n");
+        let rest = without_underlays(&toml);
+        assert_eq!(rest.as_deref(), Some("log = false\n\n[conntrack]\n"));
+    }
+    assert_eq!(without_underlays("log = false\n"), None);
 }
 
 fn digest(appliance: &Appliance) -> Result<String, String> {
