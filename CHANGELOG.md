@@ -266,6 +266,9 @@
   takes one interface out, and `delete … interface <if> area` returns it to the
   area of the section.
 - **`delete system metrics enable`** works; it was offered and refused.
+- **The CLI help of the HA timers names the defaults of each mode**: `lease-ms`
+  is 1000 ms with a witness and 250 ms in two-node mode, `io-timeout-ms` 250 ms
+  and 80 ms.
 - **An update stays when the saved configuration holds something this version
   refuses at commit**, for example a BFD key that cannot be used. The box runs
   such a file as the boot always did, and the update was undone although

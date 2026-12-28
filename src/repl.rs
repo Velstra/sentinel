@@ -4426,11 +4426,11 @@ const HA_FIELDS: &[Cand] = &[
     ("peer-identity", "peer-specific facts as a JSON object"),
     (
         "lease-ms",
-        "witness lease in ms (default 250; same on the witness)",
+        "lease in ms (default 1000, two-node 250; same on the witness)",
     ),
     (
         "io-timeout-ms",
-        "bound on one witness exchange in ms (default 80; about 3 round trips)",
+        "bound on one exchange in ms (default 250, two-node 80; about 3 round trips)",
     ),
 ];
 const HA_WITNESS_FIELDS: &[Cand] = &[
@@ -4438,7 +4438,7 @@ const HA_WITNESS_FIELDS: &[Cand] = &[
     ("key", "derived witness key (sentinel ha witness-key)"),
     ("member", "the two member source addresses"),
     ("cluster", "cluster identifier (required with key)"),
-    ("lease-ms", "lease granted in ms (default 250)"),
+    ("lease-ms", "lease granted in ms (default 1000)"),
     (
         "peer-silence-ms",
         "silence before a lone cold member may take over (default 10000)",
@@ -7187,6 +7187,25 @@ impl Completer for ConfigCompleter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The help names the defaults the member really uses, for each mode.
+    #[test]
+    fn the_help_of_the_ha_timers_names_the_defaults_in_effect() {
+        let help = |fields: &[Cand], name: &str| {
+            let field = fields.iter().find(|(field, _)| *field == name);
+            field.unwrap().1.to_string()
+        };
+        let per_mode = |witness, two_node| format!("default {witness}, two-node {two_node}");
+        let lease = help(HA_FIELDS, "lease-ms");
+        let expected = per_mode(crate::ha::LEASE_MS, crate::ha::TWO_NODE_LEASE_MS);
+        assert!(lease.contains(&expected), "{lease}");
+        let exchange = help(HA_FIELDS, "io-timeout-ms");
+        let expected = per_mode(crate::ha::IO_MS, crate::ha::TWO_NODE_IO_MS);
+        assert!(exchange.contains(&expected), "{exchange}");
+        let granted = help(HA_WITNESS_FIELDS, "lease-ms");
+        let expected = format!("default {}", crate::ha::LEASE_MS);
+        assert!(granted.contains(&expected), "{granted}");
+    }
 
     /// reconciliation: a commit whose only zoned link is a VLAN it creates
     /// must not restart the agent onto that link before it exists.

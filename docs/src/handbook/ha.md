@@ -193,6 +193,11 @@ forward at once). Explicitly configured values are never
 changed. Two-node mode keeps 250 ms because its peer timeout (750–1200 ms) must
 span four leases inside the data plane's 1500 ms freshness budget.
 
+A changed `lease-ms` or `io-timeout-ms` restarts the routing daemon, a changed
+`io-timeout-ms` also the data-plane agent. With config-sync this happens on both
+members at nearly the same time, so expect an interruption and make the change in
+a maintenance window.
+
 > **Known limit, two-node mode:** a member with no peer (its partner is down)
 > drops its VIPs and takes them back whenever its data-plane agent or routing
 > daemon stalls for more than about 170 ms (measured: each of three 300 ms

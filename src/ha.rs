@@ -3144,6 +3144,22 @@ mod tests {
         }
     }
 
+    /// The handbook says which timer restarts the agent: the agent has to restart
+    /// for every change of its `[ha]` section.
+    #[test]
+    fn only_the_exchange_budget_changes_the_ha_section_of_the_agent() {
+        let section = |lease, io| {
+            let mut a = paired_fixture();
+            let ha = a.system.ha.as_mut().unwrap();
+            (ha.lease_ms, ha.io_timeout_ms) = (lease, io);
+            a.validate().unwrap();
+            serde_json::to_value(dataplane(&a).unwrap()).unwrap()
+        };
+        let default = section(None, None);
+        assert_eq!(default, section(Some(2000), None));
+        assert_ne!(default, section(None, Some(300)));
+    }
+
     #[test]
     fn the_witness_timing_budget_is_validated_and_reaches_every_consumer() {
         check_budget(LEASE_MS, IO_MS).unwrap();
