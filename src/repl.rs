@@ -8165,22 +8165,21 @@ address = "192.0.2.1/24"
                 std::io::ErrorKind::ConnectionRefused,
             )))
         };
-        let run = |later, answer: &dyn Fn(std::time::Duration) -> Result<()>| {
-            let mut first = true;
-            let look = || {
-                if std::mem::take(&mut first) {
-                    agent_start::Process::with(812, 0)
-                } else {
-                    later
-                }
-            };
+        let run = |later: fn(Option<agent_start::Process>) -> Option<agent_start::Process>,
+                   answer: &dyn Fn(std::time::Duration) -> Result<()>| {
+            let agent = agent_start::Process::fresh(812, 0);
+            let mut looks = [agent].into_iter();
+            let look = || looks.next().unwrap_or_else(|| later(agent));
             let start = std::time::Instant::now();
             let wait = agent_start::Wait::new(window, limit, look);
             let probe = || answer(start.elapsed());
             let result = wait_until_ready("velstra.service", probe, wait, |_| {});
             (result, start.elapsed())
         };
-        let same = agent_start::Process::with(812, 0);
+        type Agent = Option<agent_start::Process>;
+        let same = |agent: Agent| agent;
+        let dead = |_: Agent| None;
+        let again = |_: Agent| agent_start::Process::fresh(813, 1);
 
         let loaded = window * 4;
         let (slow, elapsed) = run(same, &|at| if at < loaded { starting() } else { Ok(()) });
@@ -8188,7 +8187,7 @@ address = "192.0.2.1/24"
         assert!(elapsed >= loaded && elapsed < limit, "{elapsed:?}");
 
         // Dead, or a crash loop that systemd has started once more: the window.
-        for later in [None, agent_start::Process::with(813, 1)] {
+        for later in [dead, again] {
             let (gone, elapsed) = run(later, &|_| starting());
             let error = format!("{:#}", gone.unwrap_err());
             assert!(error.contains("not listening yet"), "{error}");

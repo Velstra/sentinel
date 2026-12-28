@@ -408,11 +408,21 @@ fn begin_with(
     Ok(json!({"applied":false,"saved":true,"pending":public(&pending)}))
 }
 
-/// How long a worker may take before systemd ends it, which reverts the change.
-/// A commit can start the firewall agent twice, for the rules and for the links,
-/// and waits for it each time. Three minutes are for everything else.
-const WORKER_LIMIT: std::time::Duration =
-    std::time::Duration::from_secs(180 + 2 * crate::agent_start::LIMIT.as_secs());
+/// How often a worker starts the firewall agent at most: twice for the change,
+/// for its rules and then for its links. If it fails after that, twice to undo
+/// it, and twice again if that has to be repeated from the saved configuration.
+const AGENT_STARTS: u32 = 2 + 2 + 2;
+/// What a worker needs for everything else: networkd, the services, routing.
+const WORKER_REST: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long a worker may take before systemd ends it. The way back is part of
+/// it: ended in the middle of that, the box is on neither configuration until
+/// the recovery service has restored the old one. The agent may hang with the
+/// change, but not with the old configuration too, for then nothing can be
+/// restored: 6 x 90 + (15 + 90) + 180 = 825 s.
+const WORKER_LIMIT: std::time::Duration = crate::agent_start::LIMIT
+    .saturating_mul(AGENT_STARTS)
+    .saturating_add(crate::agent_start::HUNG)
+    .saturating_add(WORKER_REST);
 
 fn launch_worker(path: &Path, id: &str) -> Result<()> {
     let mut args = vec![
@@ -904,6 +914,16 @@ mod tests {
         Appliance::from_toml(
             "[system]\nhostname='working'\n[[interface]]\nname='wan0'\nzone='wan'\naddress='198.18.110.11/24'\n[[rule]]\nname='telnet'\nfrom='wan'\nto='wan'\nproto='tcp'\nport=23\naction='reject'\n",
         ).unwrap()
+    }
+    /// The outer limit has to leave room for all that the worker waits for, the
+    /// way back included.
+    #[test]
+    fn a_worker_outlives_every_wait_of_a_commit_and_of_its_way_back() {
+        use crate::agent_start::{HUNG, LIMIT};
+        let (forward, back, again) = (2 * LIMIT, HUNG + 2 * LIMIT, 2 * LIMIT);
+        let rest = std::time::Duration::from_secs(180);
+        assert!(WORKER_LIMIT >= forward + back + again + rest);
+        assert_eq!(WORKER_LIMIT.as_secs(), 825);
     }
     #[test]
     fn destination_zone_admission_precedes_journal_persistence_and_reconciliation() {

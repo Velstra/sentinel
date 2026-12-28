@@ -215,42 +215,39 @@ mod tests {
     fn a_commit_connects_to_an_agent_that_loads_slowly_but_not_to_a_dead_one() {
         let window = Duration::from_millis(50);
         let limit = Duration::from_millis(900);
-        let connect = |name: &str, later, listens_after: Option<Duration>| {
+        let connect = |name: &str,
+                       later: fn(Option<agent_start::Process>) -> Option<agent_start::Process>,
+                       listens_after: Option<Duration>| {
             let file = format!("sentinel-slow-{name}-{}.sock", std::process::id());
             let path = std::env::temp_dir().join(file);
             let _ = std::fs::remove_file(&path);
-            let agent = listens_after.map(|delay| {
+            let listener = listens_after.map(|delay| {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(delay);
                     std::os::unix::net::UnixListener::bind(&path).unwrap()
                 })
             });
-            let mut first = true;
-            let look = || {
-                if std::mem::take(&mut first) {
-                    agent_start::Process::with(812, 0)
-                } else {
-                    later
-                }
-            };
+            let agent = agent_start::Process::fresh(812, 0);
+            let mut looks = [agent].into_iter();
+            let look = || looks.next().unwrap_or_else(|| later(agent));
             let start = std::time::Instant::now();
             let result = connect_when_loaded(&path, agent_start::Wait::new(window, limit, look));
             let elapsed = start.elapsed();
-            drop(agent.map(|agent| agent.join().unwrap()));
+            drop(listener.map(|thread| thread.join().unwrap()));
             let _ = std::fs::remove_file(&path);
             (result.map(drop), elapsed)
         };
-        let same = agent_start::Process::with(812, 0);
+        type Agent = Option<agent_start::Process>;
+        let same = |agent: Agent| agent;
+        let dead = |_: Agent| None;
+        let again = |_: Agent| agent_start::Process::fresh(813, 1);
 
         let (slow, elapsed) = connect("same", same, Some(Duration::from_millis(300)));
         slow.unwrap();
         assert!(elapsed > window, "{elapsed:?}");
 
-        for (name, later) in [
-            ("dead", None),
-            ("again", agent_start::Process::with(813, 1)),
-        ] {
+        for (name, later) in [("dead", dead as fn(Agent) -> Agent), ("again", again)] {
             let (gone, elapsed) = connect(name, later, None);
             assert!(gone.is_err() && elapsed < limit, "{name}: {elapsed:?}");
         }

@@ -2,19 +2,55 @@
 //!
 //! The agent opens its socket only after its programs are loaded, which takes
 //! more than 20 seconds on a slow box with one processor. systemd calls the
-//! unit active all that time. So a commit gives every service [`WINDOW`], and an
-//! agent that is still the same running process up to [`LIMIT`]. One that died
-//! or was started again by systemd gets no more than the window. What the last
-//! agent pinned filters the traffic meanwhile.
+//! unit active all that time. So a commit gives every service [`WINDOW`], and
+//! waits on for an agent that is still the same process, until [`LIMIT`] has
+//! passed since that process started. One that died or was started again by
+//! systemd gets no more than the window. What the last agent pinned filters the
+//! traffic meanwhile.
+//!
+//! The limit counts from the start of the process and not of the wait. So an
+//! agent that hangs is waited for once, and every later wait for it is short.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const UNIT: &str = "velstra.service";
+const PROPERTIES: &str = "--property=ActiveState,MainPID,NRestarts,ExecMainStartTimestampMonotonic";
 
 /// How long a commit waits for a service in any case.
 pub(crate) const WINDOW: Duration = Duration::from_secs(15);
-/// How long it waits for an agent that is still loading.
+/// How long an agent may take to load, from the start of its process.
 pub(crate) const LIMIT: Duration = Duration::from_secs(90);
+/// A shorter limit for this process, see [`shorten_limit`].
+static SHORTER: OnceLock<Duration> = OnceLock::new();
+
+/// Give an agent only `limit` from now on, in this process. For the boot
+/// verifier, which has more configurations to try than time for each.
+pub(crate) fn shorten_limit(limit: Duration) {
+    let _ = SHORTER.set(limit.min(LIMIT));
+}
+
+fn limit() -> Duration {
+    SHORTER.get().copied().unwrap_or(LIMIT)
+}
+
+/// End an agent that is past its limit and still not there, so that the next
+/// start of the unit does not wait for it. It looks at a signal only once it
+/// has loaded, and systemd's own limit for a stop is 90 seconds.
+pub(crate) fn end_if_hung() {
+    let Some(agent) = Process::now() else { return };
+    if !agent.left(limit()).is_zero() || crate::repl::dataplane_ready().is_ok() {
+        return;
+    }
+    if let Err(error) = crate::system::service_kill(UNIT) {
+        eprintln!("warning: ending the firewall agent that hangs: {error:#}");
+    }
+}
+
+/// What an agent that hangs costs before another one starts: the window of a
+/// caller that asks it, then systemd's limit for stopping it (the default, 90
+/// seconds). An agent that is loading does not stop before it is through.
+pub(crate) const HUNG: Duration = WINDOW.saturating_add(Duration::from_secs(90));
 
 /// Between two looks. A look costs processor time that a loading agent needs, so
 /// after the window there are fewer.
@@ -26,21 +62,49 @@ const LONG_PAUSE: Duration = Duration::from_millis(500);
 pub(crate) struct Process {
     pid: u32,
     restarts: u32,
+    /// When it started, on the clock of [`uptime`].
+    started: Duration,
+}
+
+/// CLOCK_MONOTONIC, the clock of systemd's timestamps.
+fn uptime() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid place for the result.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
 }
 
 impl Process {
     /// The process the unit runs now, if it is active.
     fn now() -> Option<Self> {
         let output = std::process::Command::new(crate::system::bin("systemctl"))
-            .args(["show", "--property=ActiveState,MainPID,NRestarts", UNIT])
+            .args(["show", PROPERTIES, UNIT])
             .output()
             .ok()?;
         Self::parse(std::str::from_utf8(&output.stdout).ok()?)
     }
 
+    /// One that starts now.
     #[cfg(test)]
-    pub(crate) fn with(pid: u32, restarts: u32) -> Option<Self> {
-        Some(Self { pid, restarts })
+    pub(crate) fn fresh(pid: u32, restarts: u32) -> Option<Self> {
+        Self::started_at(pid, restarts, uptime())
+    }
+
+    #[cfg(test)]
+    fn started_at(pid: u32, restarts: u32, started: Duration) -> Option<Self> {
+        Some(Self {
+            pid,
+            restarts,
+            started,
+        })
+    }
+
+    /// What is left of `limit`, which counts from the start of the process.
+    fn left(self, limit: Duration) -> Duration {
+        (self.started + limit).saturating_sub(uptime())
     }
 
     fn parse(properties: &str) -> Option<Self> {
@@ -50,7 +114,12 @@ impl Process {
         };
         let pid = value("MainPID")?.parse().ok()?;
         let restarts = value("NRestarts")?.parse().ok()?;
-        (value("ActiveState")? == "active" && pid != 0).then_some(Self { pid, restarts })
+        let started = value("ExecMainStartTimestampMonotonic")?.parse().ok()?;
+        (value("ActiveState")? == "active" && pid != 0).then_some(Self {
+            pid,
+            restarts,
+            started: Duration::from_micros(started),
+        })
     }
 }
 
@@ -61,22 +130,21 @@ pub(crate) enum Next {
     Again(Duration),
     /// The window has passed, and no agent is loading.
     Stop,
-    /// The agent is still loading, but the limit has passed.
+    /// The agent is still loading, but both the window and its limit have passed.
     TooLong,
 }
 
 /// One wait for a service.
 pub(crate) struct Wait<L> {
-    start: Instant,
-    window: Duration,
+    window_ends: Instant,
     limit: Duration,
     first: Option<Process>,
     look: L,
 }
 
-/// A wait for the firewall agent, which may take until [`LIMIT`].
+/// A wait for the firewall agent, which may take until its limit.
 pub(crate) fn for_agent() -> Wait<impl FnMut() -> Option<Process>> {
-    Wait::new(WINDOW, LIMIT, Process::now)
+    Wait::new(WINDOW, limit(), Process::now)
 }
 
 /// A wait for any other service.
@@ -86,11 +154,10 @@ pub(crate) fn for_service(window: Duration) -> Wait<impl FnMut() -> Option<Proce
 
 impl<L: FnMut() -> Option<Process>> Wait<L> {
     pub(crate) fn new(window: Duration, limit: Duration, mut look: L) -> Self {
-        let start = Instant::now();
+        let window_ends = Instant::now() + window;
         let first = look();
         Self {
-            start,
-            window,
+            window_ends,
             limit,
             first,
             look,
@@ -98,29 +165,29 @@ impl<L: FnMut() -> Option<Process>> Wait<L> {
     }
 
     pub(crate) fn next(&mut self) -> Next {
-        let elapsed = self.start.elapsed();
-        if elapsed < self.window {
+        if Instant::now() < self.window_ends {
             return Next::Again(PAUSE);
         }
         if self.first.is_none() || (self.look)() != self.first {
             return Next::Stop;
         }
-        if elapsed < self.limit {
-            Next::Again(LONG_PAUSE.min(self.limit - elapsed))
-        } else {
-            Next::TooLong
+        match self.agent_has_left() {
+            Duration::ZERO => Next::TooLong,
+            left => Next::Again(LONG_PAUSE.min(left)),
         }
+    }
+
+    fn agent_has_left(&self) -> Duration {
+        self.first
+            .map_or(Duration::ZERO, |agent| agent.left(self.limit))
     }
 
     /// The time until the window ends, or after that until the limit does.
     pub(crate) fn left(&self) -> Duration {
-        let elapsed = self.start.elapsed();
-        let end = if elapsed < self.window {
-            self.window
-        } else {
-            self.limit
-        };
-        end.saturating_sub(elapsed)
+        match self.window_ends.saturating_duration_since(Instant::now()) {
+            Duration::ZERO => self.agent_has_left(),
+            window => window,
+        }
     }
 
     /// The reason to give up after [`Next::TooLong`].
@@ -190,17 +257,19 @@ mod tests {
     const LONG: Duration = Duration::from_millis(400);
 
     fn process(pid: u32, restarts: u32) -> Option<Process> {
-        Process::with(pid, restarts)
+        Process::started_at(pid, restarts, Duration::from_secs(1))
     }
 
     #[test]
     fn systemd_names_the_process_only_of_an_active_unit() {
         let shown = |state: &str, pid: u32| {
             Process::parse(&format!(
-                "ActiveState={state}\nMainPID={pid}\nNRestarts=2\n"
+                "ActiveState={state}\nMainPID={pid}\nNRestarts=2\n\
+                 ExecMainStartTimestampMonotonic=1500000\n"
             ))
         };
-        assert_eq!(shown("active", 812), process(812, 2));
+        let started = Duration::from_millis(1500);
+        assert_eq!(shown("active", 812), Process::started_at(812, 2, started));
         // Between two tries of a crash loop, then failed, then stopped.
         assert_eq!(shown("activating", 0), None);
         assert_eq!(shown("failed", 0), None);
@@ -211,12 +280,24 @@ mod tests {
 
     #[test]
     fn the_same_process_gets_until_the_limit() {
-        let mut wait = Wait::new(SHORT, LONG, || process(812, 0));
+        let agent = Process::fresh(812, 0);
+        let mut wait = Wait::new(SHORT, LONG, || agent);
         assert_eq!(wait.next(), Next::Again(PAUSE));
         std::thread::sleep(SHORT);
         assert!(matches!(wait.next(), Next::Again(pause) if pause > PAUSE));
         assert!(wait.left() > SHORT);
         std::thread::sleep(LONG);
+        assert_eq!(wait.next(), Next::TooLong);
+    }
+
+    /// Waited for before: the next wait for it is not a long one again.
+    #[test]
+    fn an_agent_past_its_limit_gets_the_window_only() {
+        let agent = Process::started_at(812, 0, uptime().saturating_sub(LONG));
+        let mut wait = Wait::new(SHORT, LONG, || agent);
+        assert_eq!(wait.next(), Next::Again(PAUSE));
+        assert!(wait.left() <= SHORT);
+        std::thread::sleep(SHORT);
         assert_eq!(wait.next(), Next::TooLong);
     }
 

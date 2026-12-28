@@ -15,6 +15,14 @@
 }:
 let
   cfg = config.services.velstra;
+  # How long the boot verifier may take is the sum of its waits, so it stands
+  # next to them.
+  verifyLimitSec =
+    let
+      source = builtins.readFile ../src/boot_fallback.rs;
+      after = lib.last (lib.splitString "const VERIFY_LIMIT_SECS: u64 = " source);
+    in
+    lib.toInt (lib.head (lib.splitString ";" after));
 in
 {
   options.services.velstra = {
@@ -194,7 +202,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        TimeoutStartSec = 300;
+        TimeoutStartSec = verifyLimitSec;
         StandardError = "journal+console";
         ExecStart = "${cfg.sentinel}/bin/sentinel boot-verify --config /var/lib/sentinel/appliance.toml";
       };
