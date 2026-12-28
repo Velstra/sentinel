@@ -5285,7 +5285,7 @@ const EVPN_FIELDS: &[Cand] = &[
     ),
     (
         "additional-underlay-interface",
-        "an uplink in another zone that tunnel packets may arrive on: only a network between \
+        "a further uplink that tunnel packets may arrive on: only a network between \
          your own machines, as whoever sends from a peer's address there reaches every segment",
     ),
     ("encapsulation", "vxlan (RFC 7348) or geneve (RFC 8926)"),

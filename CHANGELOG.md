@@ -122,8 +122,8 @@
   it prints for one.
 
 - **Further links for EVPN tunnel packets** (`evpn additional-underlay-interface <if>`).
-  The box unwraps them on the `underlay-interface`, on the other interfaces of
-  its zone and on the ones named here, and drops them everywhere else. Name only
+  The box unwraps them on the `underlay-interface` and on the ones named here,
+  and drops them everywhere else, also in the zone of the underlay. Name only
   networks between your own machines: whoever can send from a peer's address
   there can put frames into any segment. `commit` warns when such a link has
   clients, and refuses the port of an instance and an interface without a zone.

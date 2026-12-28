@@ -1911,8 +1911,8 @@ pub struct Evpn {
         skip_serializing_if = "Option::is_none"
     )]
     pub underlay_interface: Option<String>,
-    /// Interfaces outside the zone of [`Evpn::underlay_interface`] on which
-    /// tunnel packets may arrive as well: see [`crate::evpn::underlays`].
+    /// Interfaces besides [`Evpn::underlay_interface`] on which tunnel packets
+    /// may arrive: see [`crate::evpn::underlays`].
     #[serde(
         default,
         rename = "additional-underlay-interface",
