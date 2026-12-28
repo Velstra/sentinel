@@ -91,32 +91,55 @@ fn serves_clients(appliance: &Appliance, interface: &Interface) -> Option<&'stat
     }
 }
 
-/// One warning for each link that takes tunnel packets and has clients.
+/// What a commit says about the links that take tunnel packets: all of them if
+/// there are several, an `underlay-interface` that takes none, and each one that
+/// has clients.
 pub(crate) fn underlay_warnings(appliance: &Appliance) -> Vec<String> {
     let underlays = underlays(appliance);
+    let several = (underlays.len() > 1).then(|| {
+        format!(
+            "evpn: the box takes tunnel packets on {}: the `underlay-interface`, the other \
+             interfaces of its zone, and each `additional-underlay-interface`. Whoever can send \
+             from a peer's address on one of these networks can put frames into any segment. \
+             Give an interface that leads to other machines than your own a zone of its own",
+            underlays.join(", ")
+        )
+    });
+    let leaves_by = appliance.evpn.underlay_interface.as_ref();
+    let unfiltered = leaves_by.filter(|name| zone_of(appliance, name).is_none());
+    let unfiltered = unfiltered.map(|name| {
+        format!(
+            "evpn: the `underlay-interface` {name:?} has no zone, so the firewall does not run \
+             on it and no tunnel packet is taken there. Set one with `set interface {name} zone \
+             <zone>`"
+        )
+    });
     let links = appliance.interfaces.iter();
     let links = links.filter(|i| underlays.contains(&i.name));
-    links
-        .filter_map(|i| {
-            let role = serves_clients(appliance, i)?;
-            let why = if appliance
-                .evpn
-                .additional_underlay_interfaces
-                .contains(&i.name)
-            {
-                "`additional-underlay-interface` names it"
-            } else if appliance.evpn.underlay_interface.as_ref() == Some(&i.name) {
-                "it is the `underlay-interface`"
-            } else {
-                "it is in the zone of the `underlay-interface`"
-            };
-            Some(format!(
-                "evpn: interface {:?} has {role}, and the box takes tunnel packets there, because \
+    let with_clients = links.filter_map(|i| {
+        let role = serves_clients(appliance, i)?;
+        let why = if appliance
+            .evpn
+            .additional_underlay_interfaces
+            .contains(&i.name)
+        {
+            "`additional-underlay-interface` names it"
+        } else if appliance.evpn.underlay_interface.as_ref() == Some(&i.name) {
+            "it is the `underlay-interface`"
+        } else {
+            "it is in the zone of the `underlay-interface`"
+        };
+        Some(format!(
+            "evpn: interface {:?} has {role}, and the box takes tunnel packets there, because \
                  {why}. Whoever can send from a peer's address on that network can put frames \
                  into any segment. Keep clients and guests on an interface that is no underlay",
-                i.name
-            ))
-        })
+            i.name
+        ))
+    });
+    several
+        .into_iter()
+        .chain(unfiltered)
+        .chain(with_clients)
         .collect()
 }
 
@@ -252,13 +275,34 @@ mod tests {
     }
 
     #[test]
-    fn an_underlay_with_clients_is_named_at_commit() {
-        let quiet = uplinks("\"eth2\"", "").unwrap();
-        assert_eq!(underlay_warnings(&quiet), [""; 0]);
+    fn a_commit_names_every_link_that_takes_tunnel_packets() {
+        let one = Appliance::from_toml(BOX).unwrap();
+        assert_eq!(underlay_warnings(&one), [""; 0]);
 
+        let said = underlay_warnings(&uplinks("\"eth2\"", "").unwrap());
+        let [all] = said.as_slice() else {
+            panic!("{said:?}");
+        };
+        assert!(all.contains("on eth0, eth1, eth2:"), "{all}");
+        assert!(all.contains("peer's address"), "{all}");
+    }
+
+    #[test]
+    fn an_underlay_interface_without_a_zone_is_said_to_take_nothing() {
+        let mut a = Appliance::from_toml(BOX).unwrap();
+        a.interfaces[0].zone = None;
+        let said = underlay_warnings(&a);
+        let [only] = said.as_slice() else {
+            panic!("{said:?}");
+        };
+        assert!(only.contains("\"eth0\" has no zone"), "{only}");
+    }
+
+    #[test]
+    fn an_underlay_with_clients_is_named_at_commit() {
         let portal = "[services.portal]\nzone = \"underlay\"\n";
         let said = underlay_warnings(&uplinks("", portal).unwrap());
-        let [first, second] = said.as_slice() else {
+        let [_, first, second] = said.as_slice() else {
             panic!("{said:?}");
         };
         assert!(first.contains("\"eth0\"") && first.contains("captive portal"));
@@ -269,7 +313,7 @@ mod tests {
             i.dhcp_server = (i.name == "eth2").then(Default::default);
         }
         let said = underlay_warnings(&dhcp);
-        let [only] = said.as_slice() else {
+        let [_, only] = said.as_slice() else {
             panic!("{said:?}");
         };
         assert!(only.contains("DHCP server") && only.contains("`additional-underlay-interface`"));
@@ -279,6 +323,6 @@ mod tests {
         for i in &mut elsewhere.interfaces {
             i.dhcp_server = (i.name == "eth2").then(Default::default);
         }
-        assert_eq!(underlay_warnings(&elsewhere), [""; 0]);
+        assert_eq!(underlay_warnings(&elsewhere).len(), 1);
     }
 }

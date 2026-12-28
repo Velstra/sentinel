@@ -303,13 +303,13 @@ set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 
 ### Links that take tunnel packets
 
-The box unwraps tunnel packets on the `underlay-interface` and on every other interface in its zone, except the ports of an `instance`. On any other interface they are dropped. If the packets of a peer can also arrive on an uplink in another zone, for example because the way back differs, name it. It needs a zone:
+The box unwraps tunnel packets on the `underlay-interface` and on every other interface in its zone, except the ports of an `instance`. A second internet uplink or a server VLAN in that zone takes them too; put it into a zone of its own if it should not. On any other interface they are dropped, and so they are on an `underlay-interface` without a zone. If the packets of a peer can also arrive on an uplink in another zone, for example because the way back differs, name it. It needs a zone:
 
 ```text
 set evpn additional-underlay-interface eth2
 ```
 
-> **Only networks between your own machines belong there.** Whoever can send from a peer's address on one of these links can put frames into any segment, whatever the firewall rules say. Keep guests and clients on an interface that is no underlay. `commit` warns when one of these links has a DHCP server or relay, router advertisements, the captive portal, the PPPoE server or a wireless network.
+> **Only networks between your own machines belong there.** Whoever can send from a peer's address on one of these links can put frames into any segment, whatever the firewall rules say. Keep guests and clients on an interface that is no underlay. `commit` names all of these links if there is more than one, and warns when one of them has a DHCP server or relay, router advertisements, the captive portal, the PPPoE server or a wireless network.
 
 If such packets are dropped, the journal of `velstra.service` has a warning that begins with `tunnel packets of a peer arrive on eth2 and are dropped as untrusted`. The `underlay_ifaces` it speaks of is the list that Sentinel writes from the two settings; do not edit it.
 
