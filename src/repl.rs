@@ -3073,7 +3073,7 @@ const OPENCONNECT_FIELDS: &[Cand] = &[
         "default-route",
         "full tunnel: push a default route (true|false)",
     ),
-    ("zone", "firewall zone for the server's tun interface"),
+    ("zone", "the firewall zone of the clients"),
     (
         "disabled",
         "administratively disable the server (true|false)",
@@ -3572,7 +3572,10 @@ const PPPOE_SERVER_FIELDS: &[Cand] = &[
         "this box's address inside every session (the subscriber's gateway)",
     ),
     ("pool-start", "the first address handed to a subscriber"),
-    ("max-sessions", "how many sessions may be up at once"),
+    (
+        "max-sessions",
+        "how many sessions may be up at once (default 64, at most 512)",
+    ),
     (
         "dns",
         "resolvers offered to subscribers (comma-separated IPv4)",
@@ -3583,6 +3586,7 @@ const PPPOE_SERVER_FIELDS: &[Cand] = &[
         "the access-concentrator name, and who this box authenticates as",
     ),
     ("mtu", "the MTU/MRU offered inside a session (default 1492)"),
+    ("zone", "the firewall zone of the subscribers"),
     ("user", "a subscriber this concentrator accepts, by login"),
 ];
 
@@ -6743,8 +6747,9 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
             "local-address" | "pool-start" | "dns",
         ] => own_cands(&[PH_IPV4]),
         ["set", "services", "pppoe-server", "max-sessions"] => {
-            own_cands(&[("<1-65535>", "how many sessions")])
+            own_cands(&[("<1-512>", "how many sessions")])
         }
+        ["set", "services", "pppoe-server", "zone"] => zones("zone"),
         ["set", "services", "pppoe-server", "mtu"] => own_cands(&[PH_MTU]),
         ["set", "services", "pppoe-server", "user", _name, "address"] => own_cands(&[PH_IPV4]),
         ["set", "services", "pppoe-server", "user", _name, "password"] => own_cands(&[PH_KEY]),

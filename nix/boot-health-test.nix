@@ -131,9 +131,13 @@ in pkgs.testers.runNixOSTest {
         selected = [link for link in attachments if link.get("type") == "xdp"
                     and link.get("prog_id") == links[0]["xdp"]["prog"]["id"]]
         assert len(selected) == 1, attachments
+        # Held still meanwhile: an agent may put a lost hook back within a second.
+        machine.succeed("systemctl kill -s STOP velstra.service")
         machine.succeed(f"bpftool link detach id {selected[0]['id']}")
         machine.succeed("systemctl is-active velstra.service")
-        machine.fail(verify)
+        said = machine.fail(verify + " 2>&1")
+        assert "XDP" in said, said
+        machine.succeed("systemctl kill -s CONT velstra.service")
         machine.succeed("systemctl restart velstra.service")
         machine.wait_until_succeeds(verify, timeout=30)
 

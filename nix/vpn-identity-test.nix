@@ -99,6 +99,8 @@ pkgs.testers.runNixOSTest {
         "set interface eth2 zone lan",
         "set firewall zone wan default-action accept",
         "set firewall zone lan default-action accept",
+        "set firewall zone vpn default-action accept",
+        "set vpn openconnect zone vpn",
         "set vpn openconnect certificate vpn-server",
         "set vpn openconnect pool 10.99.0.0/30",
         "set vpn openconnect routes 10.100.0.0/24",

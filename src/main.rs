@@ -95,6 +95,7 @@ mod safe_apply;
 mod secret_prompt;
 mod seed_refusal;
 mod session;
+mod session_links;
 mod spb;
 mod spb_cli;
 mod spb_dataplane;
@@ -775,6 +776,16 @@ enum Command {
     /// by pppd through `/etc/sentinel/pppoe-pre-up`, not by hand.
     #[command(hide = true)]
     AwaitHooks { link: String },
+    /// Wait until the data plane filters the link of a session that somebody
+    /// opened at this box. Run by the servers of the VPN and of PPPoE before
+    /// they let the session start, not by hand.
+    #[command(hide = true)]
+    AwaitSession {
+        link: String,
+        /// Read when no committed snapshot is available.
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
+    },
     /// Wait until the data plane is ready for a zoned link that the program
     /// after this one makes or raises. Run by that program's unit, not by hand.
     #[command(hide = true)]
@@ -1231,6 +1242,7 @@ async fn main() -> Result<()> {
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
         Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
+        Command::AwaitSession { link, config } => hook_wait::await_session(&link, &config),
         Command::CheckHooks { members, links } => hook_wait::check_hooks(&links, &members),
         Command::StillHooked { link } => hook_wait::still_hooked(&link),
         Command::RunHooked { link, command } => hook_wait::run_hooked(&link, &command),
@@ -2776,6 +2788,7 @@ fn show_zones() -> Result<()> {
     // optional and may name a zone no interface is in — that block simply has
     // no effect, and saying so is more useful than hiding it.
     let mut names: Vec<String> = a.interfaces.iter().filter_map(|i| i.zone.clone()).collect();
+    names.extend(session_links::zones(&a).map(str::to_owned));
     names.extend(a.firewall_zone_names());
     names.sort();
     names.dedup();
@@ -2802,11 +2815,15 @@ fn show_zones() -> Result<()> {
             ),
         };
         println!("zone {name}");
-        if members.is_empty() {
+        let sessions = session_links::members(&a, name);
+        if members.is_empty() && sessions.is_empty() {
             println!("    interfaces  (none — this zone has a posture but no members,");
             println!("                 so nothing is in it and no rule may name it)");
-        } else {
+        } else if !members.is_empty() {
             println!("    interfaces  {}", members.join(", "));
+        }
+        if !sessions.is_empty() {
+            println!("    sessions    {}", sessions.join(", "));
         }
         println!("    default     {action}  ({source})");
         println!(
@@ -4327,6 +4344,7 @@ fn config_cmd(action: ConfigAction) -> Result<()> {
         ConfigAction::Check { file, live, .. } => {
             let appliance = Appliance::load(&file)?;
             bfd::refuse_unusable_keys(&appliance)?;
+            session_links::refuse_unusable(&appliance)?;
             compile::check_capacity(&appliance)?;
             // The same verdict commit, save and the boot seed ask for.
             match agent_contract::check(&appliance)? {

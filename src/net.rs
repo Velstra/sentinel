@@ -2158,6 +2158,7 @@ fn managed_login_name(name: &str) -> bool {
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
         && !matches!(name, "root" | "nobody" | "sshd")
+        && name != crate::openconnect::WORKER_USER
         && !name.starts_with("systemd-")
 }
 
@@ -3157,6 +3158,11 @@ fn is_active_pppoe(iface: &Interface) -> bool {
 /// (`sentinel await-hooks`; installed by the image). The unit does not start a
 /// session whose script is missing: pppd would go on without a word.
 const PPPOE_PRE_UP: &str = "/etc/sentinel/pppoe-pre-up";
+/// The same for a subscriber's session (`sentinel await-session`), and the
+/// program the PPPoE server starts for each session in place of pppd. It names
+/// the link ([`crate::session_links`]) and starts none if the script is missing.
+const PPPOE_SESSION_PRE_UP: &str = "/etc/sentinel/pppoe-session-pre-up";
+const PPPOE_SESSION: &str = "/etc/sentinel/pppoe-session";
 
 fn pppoe_peer_body(iface: &Interface) -> String {
     let p = iface
@@ -3244,22 +3250,15 @@ fn server_name(bng: &PppoeServer) -> String {
     bng.ac_name.clone().unwrap_or_else(system::current_hostname)
 }
 
-/// What a commit says about the sessions of the subscribers.
-pub(crate) fn pppoe_server_warning(appliance: &Appliance) -> Option<String> {
-    appliance.services.pppoe_server.runnable().then(|| {
-        "services pppoe-server: zones and their default action do not apply to what the \
-         subscribers send. To close a port behind the appliance to them, use a drop rule with \
-         `direction out` on the zone they go to"
-            .into()
-    })
-}
-
 /// The pppd options every accepted session runs with.
 ///
 /// Addresses are **not** here: `pppoe-server` puts `<local>:<remote>` on each
 /// session's command line, and a second opinion in this file would be one that
 /// silently wins or silently loses depending on pppd's option order.
-fn pppoe_server_options_body(bng: &PppoeServer) -> String {
+///
+/// A `filtered` session waits for the firewall before it negotiates anything,
+/// and again before its link comes up, as in [`pppoe_peer_body`].
+fn pppoe_server_options_body(bng: &PppoeServer, filtered: bool) -> String {
     let mtu = bng.mtu.unwrap_or(1492);
     let mut body = String::from("# rendered by sentinel — PPPoE server session options\n");
     // `auth` and nothing weaker: a concentrator that accepts an unauthenticated
@@ -3273,9 +3272,17 @@ fn pppoe_server_options_body(bng: &PppoeServer) -> String {
     // A subscriber's link is not this box's way out: a default route learned
     // from a session would point the concentrator at one of its own customers.
     body.push_str("nodefaultroute\n");
+    // Subscribers get IPv4 only. With IPv6 negotiated the link would have a
+    // random link-local address, so each login would bring this box a new one
+    // ([`crate::session_links::server_addresses`]).
+    body.push_str("noipv6\n");
     // A dead session holds an address out of the pool until something notices,
     // so something notices.
     body.push_str("lcp-echo-interval 20\nlcp-echo-failure 3\n");
+    if filtered {
+        body.push_str(&format!("net-init-script {PPPOE_SESSION_PRE_UP}\n"));
+        body.push_str(&format!("net-pre-up-script {PPPOE_SESSION_PRE_UP}\n"));
+    }
     body
 }
 
@@ -3394,7 +3401,8 @@ fn apply_pppoe_server(appliance: &Appliance, secrets_changed: bool) -> Result<()
         return Ok(());
     }
 
-    let options = pppoe_server_options_body(bng);
+    let filtered = crate::session_links::is_filtered(appliance, "services pppoe-server");
+    let options = pppoe_server_options_body(bng, filtered);
     let args = pppoe_server_args_body(bng)?;
     let changed = file_changed(Path::new(PPPOE_SERVER_OPTIONS), &options)
         || file_changed(Path::new(PPPOE_SERVER_ARGS), &args)
@@ -3430,7 +3438,7 @@ fn pppoe_server_args_body(bng: &PppoeServer) -> Result<String> {
     let iface = bng.interface.as_deref().unwrap_or_default();
     let local = bng.local_address.as_deref().unwrap_or_default();
     let pool = bng.pool_start.as_deref().unwrap_or_default();
-    let max = bng.max_sessions.unwrap_or(64);
+    let max = bng.sessions();
     let name = server_name(bng);
     for (field, value) in [
         ("pppoe-server interface", iface),
@@ -3449,6 +3457,8 @@ fn pppoe_server_args_body(bng: &PppoeServer) -> Result<String> {
         args.push_str(&format!(" -S \"{sn}\""));
     }
     args.push_str(&format!(" -O {PPPOE_SERVER_OPTIONS}"));
+    // `-u` tells the program the number of the session, counted from 0.
+    args.push_str(&format!(" -u -q {PPPOE_SESSION}"));
     Ok(format!("PPPOE_SERVER_ARGS={args}\n"))
 }
 
@@ -5027,7 +5037,7 @@ fn look_at_hooks(appliance: &Appliance) -> Result<crate::hook_wait::Findings> {
         let enabled = appliance.interfaces.iter().filter(|i| !i.disabled);
         enabled.filter(|i| i.zone.is_some())
     };
-    let links: Vec<&str> = zoned().map(|i| i.name.as_str()).collect();
+    let mut links: Vec<&str> = zoned().map(|i| i.name.as_str()).collect();
     let ports = |upper: &Interface| -> Vec<String> {
         let own_zone = |port: &str| upper.is_bridge() && links.contains(&port);
         let ports = upper.members.iter().filter(|port| !own_zone(port));
@@ -5039,6 +5049,14 @@ fn look_at_hooks(appliance: &Appliance) -> Result<crate::hook_wait::Findings> {
         .chain(bridges.filter(|i| !i.disabled))
         .flat_map(ports)
         .collect();
+    // Of the links of sessions, those that exist.
+    let servers = crate::session_links::filtered(appliance);
+    let sessions: Vec<String> = servers
+        .iter()
+        .flat_map(|server| server.links(appliance))
+        .filter(|name| Path::new("/sys/class/net").join(name).exists())
+        .collect();
+    links.extend(sessions.iter().map(String::as_str));
     crate::hook_wait::look(&links, &members)
 }
 
@@ -7658,15 +7676,6 @@ end = "17:00"
         );
     }
 
-    #[test]
-    fn a_commit_names_the_rules_that_reach_the_subscribers() {
-        let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
-        assert_eq!(pppoe_server_warning(&appliance), None);
-        appliance.services.pppoe_server = bng(&[]);
-        let warning = pppoe_server_warning(&appliance).expect("a warning");
-        assert!(warning.contains("`direction out`"), "{warning}");
-    }
-
     fn bng(users: &[(&str, &str, Option<&str>)]) -> PppoeServer {
         PppoeServer {
             interface: Some("eth1".into()),
@@ -7746,13 +7755,25 @@ end = "17:00"
     fn the_session_options_carry_no_addresses() {
         // `pppoe-server` puts `<local>:<remote>` on each session's command line.
         // A second opinion here would silently win or lose on option order.
-        let body = pppoe_server_options_body(&bng(&[]));
+        let body = pppoe_server_options_body(&bng(&[]), true);
         assert!(!body.contains("10.90.0.1"), "{body}");
         assert!(
             body.contains("auth"),
             "an unauthenticated concentrator: {body}"
         );
         assert!(body.contains("nodefaultroute"), "{body}");
+        assert!(body.contains("\nnoipv6\n"), "{body}");
+    }
+
+    #[test]
+    fn a_filtered_session_waits_for_the_firewall_before_it_negotiates_and_comes_up() {
+        let script = "/etc/sentinel/pppoe-session-pre-up";
+        let body = pppoe_server_options_body(&bng(&[]), true);
+        for option in ["net-init-script", "net-pre-up-script"] {
+            let line = format!("{option} {script}");
+            assert!(body.lines().any(|l| l == line), "no {line:?} in {body}");
+        }
+        assert!(!pppoe_server_options_body(&bng(&[]), false).contains(script));
     }
 
     #[test]
@@ -7764,6 +7785,11 @@ end = "17:00"
         assert!(
             args.contains("-N 64"),
             "the default session ceiling is gone: {args}"
+        );
+        // The program that names the link of each session by its number.
+        assert!(
+            args.contains(" -u -q /etc/sentinel/pppoe-session\n"),
+            "{args}"
         );
     }
 

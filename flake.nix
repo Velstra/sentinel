@@ -91,6 +91,7 @@
         strongswan = prev.strongswan.overrideAttrs (old: {
           configureFlags = old.configureFlags ++ [ "--enable-ikev1" ];
         });
+        ocserv = final.callPackage ./nix/pkgs/ocserv.nix { };
       };
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so
@@ -978,10 +979,11 @@
               ExecStart = "${pkgs.writeShellScript "pppoe-session" ''
                 peer=/run/sentinel/ppp/peers/$1
                 if grep -q '^net-pre-up-script ' "$peer"; then
-                  # pppd goes on without a word when it cannot run a script.
+                  # pppd goes on without a script that it cannot run or that root
+                  # does not own.
                   for script in $(sed -n 's/^net-[a-z-]*-script //p' "$peer"); do
-                    if ! [ -x "$script" ]; then
-                      echo "<3>$1: $script is missing; the line stays down" >&2
+                    if ! [ -x "$script" -a -O "$script" ]; then
+                      echo "<3>$1: $script is missing or not owned by root; the line stays down" >&2
                       exit 1
                     fi
                   done
@@ -1003,6 +1005,7 @@
           # a HUP pppd dials again at once, after a TERM it exits and the unit dials
           # after a pause, which grows with every try. OBJECT_PID files the message
           # under the unit of pppd for `journalctl -u`.
+          environment.etc."sentinel/pppoe-pre-up".mode = "0555"; # a copy, owned by root
           environment.etc."sentinel/pppoe-pre-up".source = pkgs.writeShellScript "pppoe-pre-up" ''
             why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
             kill -TERM "$PPPD_PID"
@@ -1012,6 +1015,45 @@
             SYSLOG_IDENTIFIER=pppd
             OBJECT_PID=$PPPD_PID
             EOF
+          '';
+          # The same for a session of the PPPoE server: end it unless its link is
+          # filtered. The subscriber dials again by itself.
+          environment.etc."sentinel/pppoe-session-pre-up".mode = "0555"; # as above
+          environment.etc."sentinel/pppoe-session-pre-up".source =
+            pkgs.writeShellScript "pppoe-session-pre-up" ''
+              why=$(${sentinel}/bin/sentinel await-session "$1" 2>&1) && exit
+              kill -TERM "$PPPD_PID"
+              ${pkgs.util-linux}/bin/logger --journald <<EOF
+              MESSAGE=''${why#Error: }
+              PRIORITY=3
+              SYSLOG_IDENTIFIER=pppd
+              OBJECT_PID=$PPPD_PID
+              EOF
+            '';
+          # What `pppoe-server` starts for each session in place of pppd. The
+          # firewall knows the link of session <n> as `sub<n>`
+          # (src/session_links.rs), so `unit <n>` becomes that name.
+          environment.etc."sentinel/pppoe-session".source = pkgs.writeShellScript "pppoe-session-server" ''
+            # pppd goes on without a script that it cannot run or that root does
+            # not own.
+            script=/etc/sentinel/pppoe-session-pre-up
+            if ! [ -x "$script" -a -O "$script" ]; then
+              # `pppoe-server` closes stderr.
+              ${pkgs.util-linux}/bin/logger -t pppd -p daemon.err \
+                "session refused: $script is missing or not owned by root"
+              exit 1
+            fi
+            args=()
+            while [ $# -gt 0 ]; do
+              if [ "$1" = unit ] && [ $# -gt 1 ]; then
+                args+=(ifname "sub$2")
+                shift 2
+              else
+                args+=("$1")
+                shift
+              fi
+            done
+            exec ${pkgs.ppp}/bin/pppd "''${args[@]}"
           '';
           # PPPoE server (roadmap C17): the BNG role — this box terminating
           # subscriber sessions rather than dialling one. `pppoe-server` listens
@@ -2031,6 +2073,16 @@
             }
           '';
 
+          # The ocserv processes that talk to the clients run as a user of their own
+          # (src/openconnect.rs). They reach the security module through a socket
+          # in the runtime directory, which they may enter but not list.
+          users.users.sentinel-ocserv = {
+            isSystemUser = true;
+            group = "sentinel-ocserv";
+            description = "OpenConnect client connections";
+          };
+          users.groups.sentinel-ocserv = { };
+
           # OpenConnect (roadmap C17): ocserv terminates TLS road-warrior clients
           # from the rendered /run/sentinel/ocserv/ocserv.conf. Present but idle —
           # `wantedBy = []` so it does NOT auto-start at boot; Sentinel renders the
@@ -2051,6 +2103,8 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
+              RuntimeDirectory = "ocserv";
+              RuntimeDirectoryMode = "0711";
               ExecStart = "${pkgs.ocserv}/bin/ocserv --foreground --config /run/sentinel/ocserv/ocserv.conf";
               # Every session ended with the server, whether or not a disconnect
               # script ran for it: reconcile user groups. Queued, not waited for —
@@ -4930,6 +4984,10 @@
               "'set vpn openconnect certificate vpn-server' "
               "'set vpn openconnect pool 10.99.0.0/24' "
               "'set vpn openconnect routes 10.100.0.0/24' "
+              "'set vpn openconnect zone vpn' "
+              "'set firewall zone vpn default-action accept' "
+              "'set interface eth1 zone wan' "
+              "'set firewall zone wan default-action accept' "
               "'set vpn openconnect dns 10.99.0.1' "
               "'set vpn openconnect user vpnuser password vpnpass' "
               "commit save exit "
@@ -4984,6 +5042,14 @@
       # disconnect, never inherited by the next holder of an address, and
       # reconciled after missed events, an occtl failure and restarts.
       vpn-identity = import ./nix/vpn-identity-test.nix { inherit pkgs self; };
+
+      # VPN clients and PPPoE subscribers reach what their zone accepts and
+      # nothing else, from the first packet of a session on.
+      session-zones = import ./nix/session-zones-test.nix { inherit pkgs self; };
+
+      # What a VPN client talks to runs without privileges, and serves logins
+      # that way after a reload, a restart, a crash and a boot.
+      vpn-worker = import ./nix/vpn-worker-test.nix { inherit pkgs self; };
 
       # L7 reverse proxy / load balancer (roadmap C22): a Sentinel `fw` terminates
       # TLS on :443 (a leaf from the on-box PKI) and forwards to a `backend` node

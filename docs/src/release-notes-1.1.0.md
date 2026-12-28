@@ -8,6 +8,64 @@ says what an operator has to know **before** upgrading.
 
 ## Before you upgrade
 
+- **VPN clients and PPPoE subscribers are now filtered, and may reach nothing until you
+  allow it.** In 1.0 no zone and no default action applied to the clients of
+  `vpn openconnect` and the subscribers of `services pppoe-server`: whoever could log in
+  reached everything. Now the zone of the server applies, and without one the default
+  action of the firewall. If that is `drop`, they can still log in after the upgrade but
+  reach nothing, the appliance included.
+
+  To see whether this concerns you:
+
+  ```sh
+  sentinel show configuration commands \
+    | grep -E 'vpn openconnect (zone|pool|disabled)|services pppoe-server interface|global default-action'
+  ```
+
+  It does if one of the two servers is there. **Before you upgrade, make sure that you can
+  reach the box another way than through this VPN** (the LAN, a console). Prepare the rules
+  as far as 1.0.9 lets you, and set what is missing right after the upgrade.
+
+  For the VPN you can do it on 1.0.9. A zone needs an interface there, so give it a dummy
+  one, which you can delete after the upgrade:
+
+  ```text
+  set interface vpnzone type dummy
+  set interface vpnzone zone vpn
+  set vpn openconnect zone vpn
+  set firewall rule vpn-web from vpn
+  set firewall rule vpn-web proto tcp
+  set firewall rule vpn-web port 443
+  set firewall rule vpn-web action accept
+  commit
+  save
+  ```
+
+  The rules take effect with the upgrade. If `vpn openconnect zone` is set already, look at
+  the rules and the default action of that zone: they had no effect on the clients so far.
+
+  The PPPoE server has no `zone` in 1.0.9. Set it right after the upgrade, with its rules:
+
+  ```text
+  set services pppoe-server zone subscribers
+  set firewall zone subscribers default-action accept
+  commit
+  save
+  ```
+
+  That lets the subscribers reach everything, as before; rules are the better choice.
+  `commit` says when the people of one of the servers reach nothing, or everything.
+
+- **The PPPoE server takes at most 512 sessions, and their links have new names.**
+  `max-sessions` above 512 boots as 512 and is refused at the next `commit`. The links are
+  called `sub0`, `sub1` and so on instead of `ppp0`; change monitoring that names them. An
+  interface called `sub<number>` or `vpn0<number>` needs another name if the server that
+  uses these names runs.
+
+- **The PPPoE server no longer negotiates IPv6.** It never gave a subscriber more than a
+  link-local address, which reached the appliance and nothing behind it. If something on a
+  subscriber's side uses that address, such as monitoring, use `local-address` instead.
+
 - **Certificates without a subject alternative name need a new issue.** Sentinel no
   longer connects to a server whose certificate names its host only in the common
   name. This concerns HTTPS servers of your own that the box contacts: the fleet

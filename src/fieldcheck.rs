@@ -25,6 +25,19 @@ pub(crate) const SSH_LOG_LEVELS: [&str; 9] = [
     "QUIET", "FATAL", "ERROR", "INFO", "VERBOSE", "DEBUG", "DEBUG1", "DEBUG2", "DEBUG3",
 ];
 
+/// `max-sessions` of the PPPoE server: the firewall needs room for the link of
+/// each session.
+pub(crate) fn pppoe_sessions(sessions: u16) -> Result<()> {
+    let most = crate::session_links::MAX_SUBSCRIBERS;
+    if !(1..=most).contains(&sessions) {
+        bail!(
+            "services pppoe-server max-sessions {sessions}: must be 1 to {most}, the firewall has \
+             no room for more links"
+        );
+    }
+    Ok(())
+}
+
 /// networkd's `TransmitHashPolicy=` values.
 pub(crate) const BOND_HASH_POLICIES: [&str; 6] = [
     "layer2",
@@ -323,6 +336,15 @@ const RULES: &[Rule] = &[
                 .pppoe_server
                 .users
                 .retain(|u| pppoe_subscriber(u).is_ok());
+        },
+    },
+    Rule {
+        fallback: "the PPPoE server accepts as many sessions as the limit allows",
+        find: |a| errors(a.services.pppoe_server.max_sessions.map(pppoe_sessions)),
+        neutralise: |a| {
+            if let Some(sessions) = &mut a.services.pppoe_server.max_sessions {
+                *sessions = (*sessions).clamp(1, crate::session_links::MAX_SUBSCRIBERS);
+            }
         },
     },
     Rule {

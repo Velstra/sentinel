@@ -112,6 +112,29 @@ set interface ppp0 mtu 1492
 
 A PPPoE line with a zone is dialled once the firewall runs, and logs in at the provider only when the firewall is active on the new device. If that takes longer than 20 seconds, the session is ended without a login and dialled again after a pause: 5 seconds at first, twice as long after every further try, 5 minutes at most. A commit that changes the line, or a restart of its unit (`systemctl restart sentinel-pppoe@<interface>`), starts at once; after any other commit the pause runs out first. While `velstra.service` does not run, the line is not dialled and stays down. `show interfaces` names a line that waits. The journal says what a line waits for (`journalctl -u sentinel-pppoe@ppp0`). Setting or removing the zone dials the line again once.
 
+## PPPoE server (access concentrator)
+
+The appliance can also be the other end: subscribers dial in on one of its links, log in and get an address.
+
+```text
+set services pppoe-server interface eth3              # the link the subscribers are on
+set services pppoe-server local-address 10.90.0.1     # their gateway
+set services pppoe-server pool-start 10.90.0.100      # the first address given out
+set services pppoe-server max-sessions 100            # 64 if not set, at most 512
+set services pppoe-server zone subscribers
+set services pppoe-server user alice password <secret>
+```
+
+The subscribers are in the zone of the server, not in the zone of `eth3`, and rules with `from subscribers` say what they reach. The zone needs no interface of its own. A rule with `to subscribers` means the addresses from `pool-start` on, as many as `max-sessions`, and the fixed addresses of users.
+
+**Without `zone`, the default action of the firewall holds for the subscribers.** If it is `drop` or `reject`, they can log in but reach nothing, the appliance included. If it is `accept`, they reach everything. `commit` names both cases, and a zone that refuses by default while no rule accepts anything from it.
+
+A session starts only once the firewall is active on its link. If that takes longer than 20 seconds, or while `velstra.service` does not run, it is ended before the login, and the journal says why (`journalctl -t pppd`). Only on a box where no interface has a zone, so that no firewall runs at all, are the subscribers not filtered; `commit` says so.
+
+`sentinel trace --in sub0 tcp 10.90.0.100 10.0.0.5 443` says what the rules do with a subscriber's packet. The links are called `sub0`, `sub1` and so on; no interface may have one of these names.
+
+Subscribers get IPv4 only. The server does not negotiate IPv6, so the links have no IPv6 address either.
+
 ## IPv6 addressing & prefix delegation
 
 Request a delegated prefix upstream, carve a downstream subnet, and check the advertised prefix on a LAN client.

@@ -23,6 +23,10 @@
 //! its default must compile byte-identically once pinned to 1.0.0's 250/80, and
 //! nothing else may differ.
 //!
+//! The other one: since 1.1.0 the firewall filters the links of VPN clients and
+//! PPPoE subscribers ([`crate::session_links`]), which adds their names, and
+//! nothing else for a server without a zone. In 1.0 the zone had no effect.
+//!
 //! Regenerate the fixture only from a 1.0.0 tree:
 //! `SENTINEL_RECORD_CORPUS=<candidates.json>:<out.json> cargo test --bin sentinel upgrade_identity`.
 
@@ -52,12 +56,33 @@ fn booted(toml: &str) -> Result<String, String> {
 }
 
 fn booted_with(toml: &str, pin: bool) -> Result<String, String> {
-    let path = std::path::Path::new("appliance.toml");
-    let mut appliance = Appliance::saved_lenient(path, toml).map_err(|e| format!("{e:#}"))?;
+    let mut appliance = boot(toml)?;
     if pin {
         pin_1_0_0_witness_timing(&mut appliance);
     }
     digest(&appliance)
+}
+
+fn boot(toml: &str) -> Result<Appliance, String> {
+    let path = std::path::Path::new("appliance.toml");
+    Appliance::saved_lenient(path, toml).map_err(|e| format!("{e:#}"))
+}
+
+/// A difference is only the links of sessions when the configuration without
+/// their server compiles as before.
+fn only_session_links(appliance: &Appliance, want: &str) -> bool {
+    let mut without = appliance.clone();
+    without_session_servers(&mut without) && digest(&without).as_deref() == Ok(want)
+}
+
+/// The same configuration without the servers whose sessions are links. Returns
+/// whether there was one.
+fn without_session_servers(appliance: &mut Appliance) -> bool {
+    let had_one = !crate::session_links::filtered(appliance).is_empty()
+        || !crate::session_links::server_addresses(appliance).is_empty();
+    appliance.vpn.openconnect = None;
+    appliance.services.pppoe_server = Default::default();
+    had_one
 }
 
 fn digest(appliance: &Appliance) -> Result<String, String> {
@@ -116,12 +141,16 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
     let mut problems = Vec::new();
     let mut refused = Vec::new();
     let mut timing = Vec::new();
+    let mut sessions = Vec::new();
     for entry in &corpus {
         let want = entry.compiled.as_deref().unwrap();
         match booted(&entry.toml) {
             Ok(got) if got == want => {}
             Ok(_) if booted_with(&entry.toml, true).as_deref() == Ok(want) => {
                 timing.push(entry.source.clone())
+            }
+            Ok(_) if boot(&entry.toml).is_ok_and(|a| only_session_links(&a, want)) => {
+                sessions.push(entry.source.clone())
             }
             Ok(_) => problems.push(format!(
                 "{}: the boot compiles it differently",
@@ -132,7 +161,10 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
         match Appliance::from_toml(&entry.toml) {
             Ok(strict) => {
                 let got = sha256(&compile_with(&strict, Schedules::All).to_toml().unwrap());
-                if got != want && !only_witness_timing(&strict, want) {
+                if got != want
+                    && !only_witness_timing(&strict, want)
+                    && !only_session_links(&strict, want)
+                {
                     problems.push(format!(
                         "{}: still valid, compiles differently",
                         entry.source
@@ -152,6 +184,11 @@ fn every_1_0_0_configuration_compiles_byte_identically() {
         "{} differ only by the 1.0.1 witness lease defaults:\n{}",
         timing.len(),
         timing.join("\n")
+    );
+    eprintln!(
+        "{} differ only by the links of sessions:\n{}",
+        sessions.len(),
+        sessions.join("\n")
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

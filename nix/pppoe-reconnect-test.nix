@@ -360,7 +360,7 @@ pkgs.testers.runNixOSTest {
         fw.sleep(15)
         if logins() != already:
             problems.append("missing script: the line was dialled")
-        if not journal(fw, f"-u {SESSION}", "/etc/sentinel/gone is missing; the line stays down"):
+        if not journal(fw, f"-u {SESSION}", "/etc/sentinel/gone is missing or not owned by root; the line stays down"):
             problems.append("missing script: the journal does not say so")
         fw.succeed(f"cp -p /run/peer /run/sentinel/ppp/peers/ppp0; systemctl restart {SESSION}")
         dialled()

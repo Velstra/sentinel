@@ -670,5 +670,6 @@
 ["Zone","interfaces","interface <name> zone"],
 ["Zone","lb","load-balancer <name> zone"],
 ["Zone","nat","nat source <name> zone"],
-["Zone","openconnect","vpn openconnect zone"]
+["Zone","openconnect","vpn openconnect zone"],
+["Zone","services:addressing","services pppoe-server zone"]
 ]
