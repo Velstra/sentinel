@@ -1833,6 +1833,8 @@ await test("the interface form follows the kind of link being made", async () =>
 await test("what already exists is offered rather than typed", async () => {
   const offered = await page.evaluate(`(async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms || 350));
+    // Not with what an earlier test typed.
+    forgetForms();
     view = "interfaces"; panel = null; await refresh(); await wait();
     const t = document.getElementById("toggleiface");
     if (!/cancel/i.test(t.textContent)) t.click();
