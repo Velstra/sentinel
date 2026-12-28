@@ -64,9 +64,10 @@ says what an operator has to know **before** upgrading.
   `sentinel show ip bgp neighbors` counts the routes not taken as `policy-denied`.
 
 - **Routers that need to be upgraded together:** both ends of a BGP session with an
-  `ao-key`, of an iBGP session between loopback addresses with BFD, of an OSPF link
-  whose MTU is not 1500 and of an OSPFv3 link with authentication, and all wren routers
-  of an OSPF NSSA. The changelog of
+  `ao-key`, of one with both `add-path` and `extended-nexthop`, of an iBGP session
+  between loopback addresses with BFD, of an OSPF link whose MTU is not 1500 and of an
+  OSPFv3 link with authentication, all wren routers of an OSPF NSSA, and all routers
+  that speak Babel, from one end of the network to the other. The changelog of
   [wren 0.7.0](https://github.com/Velstra/wren/blob/main/CHANGELOG.md) has the order,
   and the networks that OSPF, RIP, Babel and IS-IS advertise differently.
 
