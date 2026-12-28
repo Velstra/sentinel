@@ -3,8 +3,10 @@
 #
 #   dnssec  `services dns dnssec yes`: the resolver runs with the trust anchor
 #           the image ships, a signed name resolves, an altered one does not.
+#           Answers are cached, those that say no included.
 #   secure  `services dns secure-upstream`: names resolve over DNS over TLS,
-#           and the proxy outlives a reverse lookup with an incomplete name.
+#           the proxy outlives a reverse lookup with an incomplete name, and
+#           DNSSEC validation works through it.
 #   clock   DNSSEC on a box that boots with a clock so old that no signature is
 #           valid yet: names resolve, altered ones do not, and the box finds
 #           its time server by a signed name and gets the right time from it.
@@ -119,6 +121,29 @@ pkgs.testers.runNixOSTest {
             client.sleep(1)
         raise AssertionError(f"{query}: {last}")
 
+    def kept(zone):
+        """Answers of every kind come from the cache once the upstream is gone."""
+        short = "dig +tries=1 +time=3 +noall +comments +answer @10.0.0.1"
+        kinds = {
+            f"www.{zone} A": ("NOERROR", "10.9.9.9"),
+            f"_sip._tcp.{zone} SRV": ("NOERROR", f"5060 www.{zone}."),
+            f"absent.{zone} A": ("NXDOMAIN", ""),
+            f"www.{zone} AAAA": ("NOERROR", ""),
+        }
+        def answers(query):
+            out = client.execute(f"{short} {query}")[1]
+            return f"status: {kinds[query][0]}," in out and kinds[query][1] in out
+        for query in kinds:
+            assert answers(query), f"{query} with the upstream there"
+        upstream.succeed("systemctl stop signed-root.service")
+        lost = [query for query in kinds if not answers(query)]
+        # The control: what nobody asked before has no answer now.
+        control = ask(f"unasked.{zone} A")
+        upstream.succeed("systemctl start signed-root.service")
+        assert lost == [], f"not cached: {lost}"
+        assert control[0] not in ("NOERROR", "NXDOMAIN"), control
+        expect(f"other.{zone} A", lambda r, f, a: r == "NXDOMAIN")
+
     def pid(unit):
         return fw.succeed(f"systemctl show -P MainPID {unit}").strip()
 
@@ -138,6 +163,9 @@ pkgs.testers.runNixOSTest {
     if MODE == "dnssec":
         # The control: nobody validates yet, so the altered address comes back.
         expect("www.bad A", lambda r, f, a: a == "10.6.6.6")
+
+        with subtest("answers are cached, the negative ones too"):
+            kept("good")
 
         with subtest("the resolver runs with validation on, at any cache size"):
             configure("set services dns dnssec yes", "set services dns cache-size 50")
@@ -161,6 +189,9 @@ pkgs.testers.runNixOSTest {
             expect("www.bad A +cd", lambda r, f, a: a == "10.6.6.6")
             expect("www.plain A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" not in f)
             expect("nope.good A +adflag", lambda r, f, a: r == "NXDOMAIN" and "ad" in f)
+
+        with subtest("validated answers are cached as well"):
+            kept("good")
     elif MODE == "clock":
         VALID_FROM = ${toString oldestClock} + 86400
 
@@ -220,5 +251,13 @@ pkgs.testers.runNixOSTest {
             fw.succeed("test \"$(systemctl show -P NRestarts sentinel-dnsproxy.service)\" = 0")
             assert answer[0] == "NXDOMAIN", answer
             assert ask("www.bad A")[2] == "10.6.6.6"
+
+        with subtest("DNSSEC validation works through the proxy"):
+            configure("set services dns dnssec yes")
+            fw.succeed(f"cp {ANCHOR} /run/sentinel/dnsmasq.d/test-root.conf")
+            fw.succeed("systemctl restart dnsmasq.service")
+            fw.succeed("grep -qx 'server=127.0.0.1#5353' /run/sentinel/dnsmasq.d/sentinel.conf")
+            expect("www.good A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" in f)
+            expect("www.bad A", lambda r, f, a: r == "SERVFAIL" and a is None)
   '';
 }

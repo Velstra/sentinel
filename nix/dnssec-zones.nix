@@ -16,6 +16,7 @@ let
   '';
   address = zone ''
     www IN A 10.9.9.9
+    _sip._tcp IN SRV 0 0 5060 www
     time IN A 10.0.0.99'';
   plain = zone ''
     www IN A 10.9.9.9
