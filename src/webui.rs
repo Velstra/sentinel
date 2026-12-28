@@ -6427,7 +6427,35 @@ function fieldLines(fields, widgets, path, before) {{
 // the browser is the one state the console must never look calm about.
 const dirty = new Set();
 
+// A page is drawn again whenever a slow read ends, also under somebody who is
+// typing. A form in use stays as it is then: one that holds what was typed and
+// not staged, or that has the cursor. It is drawn anew once it is for something
+// else (another object, another appliance), and after [`forgetForms`].
+function keepForm(box, path, typed) {{
+  const subject = target + " " + path;
+  const at = document.activeElement;
+  if (box.dataset.form === subject && !box.classList.contains("hidden")
+    && (typed || (box.contains(at) && at.matches("input,select,textarea")))) return true;
+  box.dataset.form = subject;
+  delete box.dataset.typed;
+  return false;
+}}
+// What was typed and not staged goes, when the page is asked to load again and
+// when the session ends.
+function forgetForms() {{
+  dirty.clear();
+  for (const form of document.querySelectorAll("[data-form]")) delete form.dataset.typed;
+}}
+// Capturing, as the controls made of several parts send events that do not bubble.
+for (const kind of ["input", "change"]) {{
+  document.addEventListener(kind, (event) => {{
+    const box = event.target.closest?.("[data-form]");
+    if (box) box.dataset.typed = "yes";
+  }}, true);
+}}
+
 function settingsPanel(boxId, fields, read, path, label, form) {{
+  if (keepForm($(boxId), path, dirty.has(boxId))) return;
   const current = readFields(fields, read);
   if (!configReadable && !Object.keys(current || {{}}).length) return unreadable(boxId);
   const box = $(boxId);
@@ -6647,6 +6675,13 @@ function objectCard(o, row, cols, span) {{
   const editrow = el("tr", {{ class: "editrow hidden" }});
   const cell = el("td", {{ colspan: String(span) }});
   editrow.append(cell);
+  const open = o.open?.get(path);
+  if (open) {{
+    cell.append(...open.parts);
+    editrow.dataset.form = target + " " + path;
+    editrow.dataset.typed = open.typed;
+    editrow.classList.remove("hidden");
+  }}
 
   const edit = el("button", {{
     class: "btn", text: "Edit",
@@ -6669,12 +6704,16 @@ function objectCard(o, row, cols, span) {{
             return;
           }}
           banner("");
+          // The list may have been drawn again around this editor.
+          delete stageit.closest("tr").dataset.typed;
           stage(`${{o.noun}} ${{row.name}}`, lines);
         }},
       }});
       const foot = el("div", {{ class: "maskfoot" }}, [stageit]);
       if (more) foot.append(more);
       cell.append(grid, foot);
+      editrow.dataset.form = target + " " + path;
+      delete editrow.dataset.typed;
       editrow.classList.remove("hidden");
     }},
   }});
@@ -6851,10 +6890,22 @@ function tableFilter(tbody, noun, total) {{
 function renderObjects(list) {{
   const o = {{ ...list, rows: list.rows.map((row) => readFields(list.fields, row)) }};
   if (!configReadable && !o.rows.length) {{
-    unavailableCreation(o, "Read the configuration successfully before creating an object.");
+    const panel = o.addId && $(o.addId);
+    if (!panel || !keepForm(panel, o.path("<n>"), panel.dataset.typed))
+      unavailableCreation(o, "Read the configuration successfully before creating an object.");
     return unreadable(o.listId);
   }}
   const host = $(o.listId);
+  // The editors in use move into the new list, with the cursor.
+  const cursor = host.contains(document.activeElement) ? document.activeElement : null;
+  o.open = new Map();
+  for (const row of o.rows) {{
+    const path = o.path(row.name);
+    const editor = [...host.querySelectorAll("tr.editrow")]
+      .find((tr) => tr.dataset.form === target + " " + path);
+    if (editor && keepForm(editor, path, editor.dataset.typed))
+      o.open.set(path, {{ parts: [...editor.firstElementChild.childNodes], typed: editor.dataset.typed || "" }});
+  }}
   host.textContent = "";
   if (!o.rows.length) {{
     host.append(emptyState({{
@@ -6882,6 +6933,7 @@ function renderObjects(list) {{
     host.append(el("div", {{ class: "tblwrap" }}, [
       el("table", {{ class: "otbl" }}, [el("thead", {{}}, [head]), tbody]),
     ]));
+    if (cursor?.isConnected) cursor.focus({{ preventScroll: true }});
   }}
 
   if (o.addId) {{
@@ -6950,6 +7002,7 @@ function renderAddPanel(o) {{
   // Rebuilt each refresh so its selects carry the vocabulary as it is now, not
   // as it was when the page loaded.
   const box = $(o.addId);
+  if (keepForm(box, o.path("<n>"), box.dataset.typed)) return;
   box.textContent = "";
   box.setAttribute("role", "region");
   box.setAttribute("aria-label", o.toggleLabel || "New " + o.noun.toLowerCase());
@@ -9527,23 +9580,11 @@ async function refreshEvpn() {{
 }}
 
 async function refreshHa() {{
-  await showInto("vrrpshow", "/api/v1/show/vrrp");
-  renderObjects({{
-    listId: "vrrplist", form: FORMS.vrrp, required: "virtual-address", toggleId: "togglevrrp", toggleLabel: "New", addId: "addvrrppanel", noun: "Group",
-    fields: VRRP, nameHint: "wan-vip",
-    path: (n) => `protocols vrrp ${{n}}`,
-    rows: entriesUnder(await leaves(), ["protocols", "vrrp"]),
-    // The priority is what decides who holds the address, so it is the badge —
-    // and a group without a virtual address holds nothing at all.
-    badge: (r) => r["virtual-address"]
-      ? {{ text: "prio " + (r.priority || "100") }}
-      : {{ text: "no address", cls: "warn" }},
-    empty: "No virtual router groups configured.",
-  }});
-
+  // The forms before the list of groups: rendering it makes its "New" live, and
+  // what is drawn above it afterwards would move the button from under the pointer.
+  const ls = await leaves();
   // The pair's own settings live under `system`, one level, so they are read
   // the same way BGP's router settings are rather than as objects with names.
-  const ls = await leaves();
   const under = (node) => fieldsOf(ls, node);
   settingsPanel("haform", HA, under("system ha"), "system ha", "HA", FORMS.ha);
   settingsPanel("hawitnessform", HA_WITNESS, under("system ha-witness"),
@@ -9556,6 +9597,19 @@ async function refreshHa() {{
     "conntracksyncform", CONNTRACK_SYNC, under("system conntrack-sync"),
     "system conntrack-sync", "Connection sync",
   );
+  renderObjects({{
+    listId: "vrrplist", form: FORMS.vrrp, required: "virtual-address", toggleId: "togglevrrp", toggleLabel: "New", addId: "addvrrppanel", noun: "Group",
+    fields: VRRP, nameHint: "wan-vip",
+    path: (n) => `protocols vrrp ${{n}}`,
+    rows: entriesUnder(ls, ["protocols", "vrrp"]),
+    // The priority is what decides who holds the address, so it is the badge —
+    // and a group without a virtual address holds nothing at all.
+    badge: (r) => r["virtual-address"]
+      ? {{ text: "prio " + (r.priority || "100") }}
+      : {{ text: "no address", cls: "warn" }},
+    empty: "No virtual router groups configured.",
+  }});
+  await showInto("vrrpshow", "/api/v1/show/vrrp");
 }}
 
 // The interface list comes from the config, so the picker offers the interfaces
@@ -10364,6 +10418,7 @@ function settingPlace(key) {{
 // instead of pretending to have found a field that is not on screen.
 async function gotoSetting(hit) {{
   focusDestination = false;
+  for (const last of document.querySelectorAll(".field.found")) last.classList.remove("found");
   const [v, tab] = String(hit[1]).split(":");
   view = v;
   if (tab) tabs[v] = tab;
@@ -11117,7 +11172,7 @@ function signOut(message) {{
   stagedOpen = false;
   setupSteps = [];
   renderSetup();
-  dirty.clear();
+  forgetForms();
   target = "";
   view = "dashboard";
   panel = null;
@@ -11306,7 +11361,7 @@ $("applystaged").onclick = () => applyStaged(["commit", "save"]);
 // every one of them and writes nothing, which is how you find out that a change
 // would be refused before it touches the box.
 $("validate").onclick = () => applyStaged([]);
-$("refresh").onclick = () => refresh();
+$("refresh").onclick = () => {{ forgetForms(); refresh(); }};
 $("allcounters").onchange = () => refreshDashboard();
 $("groupkind").onchange = () => refreshGroups();
 // Opening the details, or coming back to the tab, shows current numbers at

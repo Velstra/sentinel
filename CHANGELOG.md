@@ -178,6 +178,12 @@
 
 ### Fixed
 
+- **Console: "New" for a virtual router group no longer misses a click.** The HA
+  page made the button live before it had drawn the forms above it, which then
+  moved it. It now draws them first.
+- **Console: a form in use is no longer emptied when a page finishes loading**,
+  on any page. What was typed stays until it is staged; "Reload this page" at the
+  top brings the saved settings back.
 - **Console: settings with a name of several words were shown as unset** and
   could not be cleared: BGP confederation and RPKI, PIM, route filters, serial
   console and history, and on an interface the settings under `offload`,
