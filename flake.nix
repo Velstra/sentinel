@@ -2073,6 +2073,16 @@
             }
           '';
 
+          # The ocserv processes that talk to the clients run as a user of their own
+          # (src/openconnect.rs). They reach the security module through a socket
+          # in the runtime directory, which they may enter but not list.
+          users.users.sentinel-ocserv = {
+            isSystemUser = true;
+            group = "sentinel-ocserv";
+            description = "OpenConnect client connections";
+          };
+          users.groups.sentinel-ocserv = { };
+
           # OpenConnect (roadmap C17): ocserv terminates TLS road-warrior clients
           # from the rendered /run/sentinel/ocserv/ocserv.conf. Present but idle —
           # `wantedBy = []` so it does NOT auto-start at boot; Sentinel renders the
@@ -2093,6 +2103,8 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
+              RuntimeDirectory = "ocserv";
+              RuntimeDirectoryMode = "0711";
               ExecStart = "${pkgs.ocserv}/bin/ocserv --foreground --config /run/sentinel/ocserv/ocserv.conf";
               # Every session ended with the server, whether or not a disconnect
               # script ran for it: reconcile user groups. Queued, not waited for —
@@ -5034,6 +5046,10 @@
       # VPN clients and PPPoE subscribers reach what their zone accepts and
       # nothing else, from the first packet of a session on.
       session-zones = import ./nix/session-zones-test.nix { inherit pkgs self; };
+
+      # What a VPN client talks to runs without privileges, and serves logins
+      # that way after a reload, a restart, a crash and a boot.
+      vpn-worker = import ./nix/vpn-worker-test.nix { inherit pkgs self; };
 
       # L7 reverse proxy / load balancer (roadmap C22): a Sentinel `fw` terminates
       # TLS on :443 (a leaf from the on-box PKI) and forwards to a `backend` node

@@ -33,10 +33,15 @@ use crate::system;
 const OCSERV_RUNTIME_DIR: &str = "/run/sentinel/ocserv";
 /// The rendered `ocserv.conf`, read by the `ocserv` unit's `--config`.
 const OCSERV_CONF: &str = "/run/sentinel/ocserv/ocserv.conf";
-/// The rendered `ocpasswd` credential file (0600 root:root — `ocserv` runs as
-/// root, so the hashes never need to leave root). `auth = plain[passwd=…]` reads
-/// it.
+/// The rendered `ocpasswd` credential file (0600 root:root — only `ocserv`'s
+/// security module reads it, which stays root). `auth = plain[passwd=…]` names it.
 const OCPASSWD: &str = "/run/sentinel/ocserv/ocpasswd";
+/// The user and the group of the processes that talk to the clients, one per
+/// connection. Declared in `flake.nix`, and used for nothing else.
+pub(crate) const WORKER_USER: &str = "sentinel-ocserv";
+/// Where these processes reach the security module. In the unit's runtime
+/// directory, as they cannot enter [`OCSERV_RUNTIME_DIR`].
+const WORKER_SOCKET: &str = "/run/ocserv/ocserv.sock";
 /// The systemd unit that runs `ocserv` from the rendered config. Present but idle
 /// (`wantedBy = []`) until Sentinel (re)starts it here.
 const OCSERV_UNIT: &str = "ocserv.service";
@@ -95,17 +100,16 @@ fn ocserv_conf_body(oc: &OpenConnectServer) -> String {
     s.push_str(&format!("auth = \"plain[passwd={OCPASSWD}]\"\n"));
     s.push_str(&format!("tcp-port = {port}\n"));
     s.push_str(&format!("udp-port = {port}\n"));
-    // ocserv runs as root under systemd; it never needs to drop to another user for
-    // this appliance, and staying root keeps /dev/net/tun + the socket accessible
-    // in the CI sandbox.
-    s.push_str("run-as-user = root\n");
-    s.push_str("run-as-group = root\n");
-    s.push_str("socket-file = /run/sentinel/ocserv/ocserv.sock\n");
+    // For the processes that talk to the clients. The main process, which opens
+    // the tun devices and runs the scripts, and the security module, which holds
+    // the key and the password hashes, stay root.
+    s.push_str(&format!("run-as-user = {WORKER_USER}\n"));
+    s.push_str(&format!("run-as-group = {WORKER_USER}\n"));
+    s.push_str(&format!("socket-file = {WORKER_SOCKET}\n"));
     s.push_str(&format!("server-cert = {}\n", cert.display()));
     s.push_str(&format!("server-key = {}\n", key.display()));
-    // Don't seccomp-isolate the worker processes — the sandbox VM's restricted
-    // syscall surface otherwise trips the isolation and ocserv fails to serve.
-    s.push_str("isolate-workers = false\n");
+    // These processes may only make the system calls that serving a client takes.
+    s.push_str("isolate-workers = true\n");
     s.push_str(&format!(
         "max-clients = {}\n",
         crate::session_links::OPENCONNECT_CLIENTS
@@ -385,6 +389,21 @@ mod tests {
         // Split tunnel: one route line for the pushed CIDR, DNS not forced.
         assert!(body.contains("route = 10.100.0.0/24"), "{body}");
         assert!(body.contains("tunnel-all-dns = false"), "{body}");
+    }
+
+    /// Whoever reaches the port talks to a process that has neither root nor a
+    /// free choice of system calls. The VM check asks the kernel for both.
+    #[test]
+    fn conf_gives_the_clients_a_process_without_privileges() {
+        let body = ocserv_conf_body(&server());
+        for line in [
+            "run-as-user = sentinel-ocserv",
+            "run-as-group = sentinel-ocserv",
+            "isolate-workers = true",
+            "socket-file = /run/ocserv/ocserv.sock",
+        ] {
+            assert!(body.lines().any(|l| l == line), "no {line:?} in {body}");
+        }
     }
 
     /// Every session start and end reaches `sentinel identity-event` — the

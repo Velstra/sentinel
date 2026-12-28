@@ -11078,7 +11078,10 @@ impl Appliance {
         let mut seen_users = std::collections::BTreeSet::new();
         for login in &self.system.logins {
             let u = &login.username;
-            if matches!(u.as_str(), "root" | "nobody" | "sshd") || u.starts_with("systemd-") {
+            if matches!(u.as_str(), "root" | "nobody" | "sshd")
+                || u == crate::openconnect::WORKER_USER
+                || u.starts_with("systemd-")
+            {
                 bail!("system login {u:?}: reserved operating-system account");
             }
             if !seen_users.insert(u.as_str()) {

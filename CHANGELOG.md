@@ -141,6 +141,9 @@
   more than that link-local address.
 - **The OpenConnect server is ocserv 1.6.1**, from 1.4.1. A `pool` with a /31
   gives one client an address now; the server has the first of the two.
+- **What a VPN client talks to runs without privileges**: as the user
+  `sentinel-ocserv`, with no capability and only the system calls that serving
+  a client takes. No login may have that name.
 - **`commit` warns before the rules `to` a local zone fill the firewall's
   tables.** Each takes an entry for every address of the box. Too many are
   refused, as before; now a commit also says when fewer than eight more

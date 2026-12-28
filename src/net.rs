@@ -2158,6 +2158,7 @@ fn managed_login_name(name: &str) -> bool {
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
         && !matches!(name, "root" | "nobody" | "sshd")
+        && name != crate::openconnect::WORKER_USER
         && !name.starts_with("systemd-")
 }
 
