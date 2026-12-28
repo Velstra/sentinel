@@ -91,10 +91,7 @@
         strongswan = prev.strongswan.overrideAttrs (old: {
           configureFlags = old.configureFlags ++ [ "--enable-ikev1" ];
         });
-        # A login must not bring this box a new address (src/session_links.rs).
-        ocserv = prev.ocserv.overrideAttrs (old: {
-          patches = (old.patches or [ ]) ++ [ ./nix/pkgs/ocserv-no-link-local.patch ];
-        });
+        ocserv = final.callPackage ./nix/pkgs/ocserv.nix { };
       };
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so

@@ -139,6 +139,8 @@
   they have only the server's address, which the firewall knows before the first
   login. The PPPoE server no longer negotiates IPv6; it never gave a subscriber
   more than that link-local address.
+- **The OpenConnect server is ocserv 1.6.1**, from 1.4.1. A `pool` with a /31
+  gives one client an address now; the server has the first of the two.
 - **`commit` warns before the rules `to` a local zone fill the firewall's
   tables.** Each takes an entry for every address of the box. Too many are
   refused, as before; now a commit also says when fewer than eight more

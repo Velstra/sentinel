@@ -263,6 +263,8 @@ fn the_address_of_the_servers_is_known_before_the_first_login() {
     for (pool, address) in [
         ("10.99.3.77/22", "10.99.0.1"),
         ("10.99.0.66/28", "10.99.0.65"),
+        // Two addresses, and the client gets the second.
+        ("10.99.0.67/31", "10.99.0.66"),
     ] {
         let toml = openconnect("").replace("10.99.0.0/24", pool);
         assert_eq!(known(&toml), one(address), "{pool}");

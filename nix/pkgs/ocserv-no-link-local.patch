@@ -27,7 +27,7 @@ sessions get IPv6. If it does not apply to a new version, the build fails.
 +		return;
 +	if (fd == -1 || write(fd, "1", 1) != 1) {
 +		e = errno;
-+		mslog(s, NULL, LOG_WARNING, "%s: %s: %s\n",
++		mslog(s, NULL, LOG_WARNING, "%s: %s: %s",
 +		      proc->tun_lease.name, path, strerror(e));
 +	}
 +	if (fd != -1)
@@ -39,7 +39,7 @@ sessions get IPv6. If it does not apply to a new version, the build fails.
  	int tunfd, ret, e;
 @@ -690,6 +710,7 @@
  	memcpy(proc->tun_lease.name, ifr.ifr_name, IFNAMSIZ);
- 	mslog(s, proc, LOG_DEBUG, "assigning tun device %s\n",
+ 	mslog(s, proc, LOG_DEBUG, "assigning tun device %s",
  	      proc->tun_lease.name);
 +	os_no_link_local_addr(s, proc);
  

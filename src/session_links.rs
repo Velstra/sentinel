@@ -128,11 +128,13 @@ pub(crate) fn server_addresses(appliance: &Appliance) -> Vec<IpAddr> {
 }
 
 /// The address ocserv takes for itself: the network of the pool with the last
-/// bit set.
+/// bit set, or without it in a /31, where the client gets the other one.
 fn openconnect_address(pool: &str) -> Option<Ipv4Addr> {
     let network = crate::compile::network_of(pool)?;
-    let first: Ipv4Addr = network.split('/').next()?.parse().ok()?;
-    Some(Ipv4Addr::from(u32::from(first) | 1))
+    let (first, bits) = network.split_once('/')?;
+    let first: Ipv4Addr = first.parse().ok()?;
+    let last_bit = u32::from(bits != "31");
+    Some(Ipv4Addr::from(u32::from(first) | last_bit))
 }
 
 /// Whether the firewall filters the sessions of the server at `setting`.
