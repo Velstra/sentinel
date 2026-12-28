@@ -131,14 +131,15 @@
   upgrade until a zone and rules accept it.** `commit` says so; the
   [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade) say
   how to prepare. A session starts only once the firewall is active on its link,
-  and is refused while the firewall does not run.
+  and is refused while the firewall does not run. A client can send only from
+  the address of its session, whatever `source-validation` its zone has.
 - **The PPPoE server takes at most 512 sessions**, and their links are called
   `sub0`, `sub1` and so on instead of `ppp0`.
 - **A login brings the box no address of its own any more.** The links of VPN
   clients and PPPoE subscribers had a random link-local IPv6 address each. Now
   they have only the server's address, which the firewall knows before the first
-  login. The PPPoE server no longer negotiates IPv6; it never gave a subscriber
-  more than that link-local address.
+  login. IPv6 is off on them, and the PPPoE server no longer negotiates it;
+  neither server ever gave anybody an IPv6 address to use.
 - **The OpenConnect server is ocserv 1.6.1**, from 1.4.1. A `pool` with a /31
   gives one client an address now; the server has the first of the two.
 - **What a VPN client talks to runs without privileges**: as the user

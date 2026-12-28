@@ -66,9 +66,20 @@ says what an operator has to know **before** upgrading.
   interface called `sub<number>` or `vpn0<number>` needs another name if the server that
   uses these names runs.
 
-- **The PPPoE server no longer negotiates IPv6.** It never gave a subscriber more than a
-  link-local address, which reached the appliance and nothing behind it. If something on a
-  subscriber's side uses that address, such as monitoring, use `local-address` instead.
+- **A PPPoE server needs more CPU for the same traffic**, because its subscribers are filtered
+  now. Where the CPU is the limit, expect up to about two fifths less throughput (measured
+  on a virtual machine with one CPU; there is no number for real hardware).
+
+- **IPv6 is off on the links of VPN clients and PPPoE subscribers.** Neither server ever gave
+  anybody an IPv6 address to use, and the PPPoE server no longer negotiates IPv6. What was
+  there is the appliance's link-local address on each link, which reached nothing behind it.
+  If something on the other side uses that address, such as monitoring, use the server's IPv4
+  address instead: `local-address` for PPPoE, the first address of `pool` for the VPN.
+
+- **A VPN client or PPPoE subscriber can send only from the address of its session.** A
+  network behind one has to be translated to that address there. For a PPPoE subscriber a
+  static route `via` its fixed `address` does it too. Other packets are dropped and counted
+  as `dropped_spoofed` in `sentinel show firewall statistics`.
 
 - **Certificates without a subject alternative name need a new issue.** Sentinel no
   longer connects to a server whose certificate names its host only in the common

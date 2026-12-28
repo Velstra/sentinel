@@ -367,10 +367,12 @@ impl<'a> Walk<'a> {
 
     /// uRPF: is the source reachable back through the link it arrived on?
     fn source_validation(&mut self) -> Outcome {
-        let Some(policy) = self.policy() else {
-            return Outcome::Continue;
+        let own = |i: &crate::compile::Interface| i.strict_source && i.name == self.q.in_interface;
+        let mode = if self.cfg.interfaces.iter().any(own) {
+            "strict"
+        } else {
+            self.policy().map_or("disable", |p| p.source_validation)
         };
-        let mode = policy.source_validation;
         if mode == "disable" || mode.is_empty() {
             return Outcome::Continue;
         }
@@ -1257,6 +1259,12 @@ to = "10.9.0.10:80"
         assert_eq!(found.ingress_zone.as_deref(), Some("people"));
         let refused = ask(&zoned, "vpn00", "10.99.0.9", "10.0.0.5", 22).unwrap();
         assert_eq!(refused.verdict, "drop");
+        // Only from the addresses of its sessions, although the zone asks for nothing.
+        let forged = ask(&zoned, "vpn00", "10.0.0.7", "10.0.0.5", 443).unwrap();
+        assert_eq!(
+            (forged.verdict, &*forged.decided_by),
+            ("drop", "source validation")
+        );
         let back = ask(&zoned, "lan0", "10.0.0.5", "10.99.0.9", 80).unwrap();
         assert_eq!(back.egress_zone.as_deref(), Some("people"));
 

@@ -114,8 +114,8 @@ fn filtered_with(appliance: &Appliance, without_zone: bool) -> Vec<Server<'_>> {
 /// They count as addresses of the box also while nobody is logged in: a login
 /// that brought one would change every rule `to` a local zone, and for that the
 /// agent holds all traffic for a moment. The links have no other address, as
-/// neither server gives them a link-local one (`noipv6` for pppd,
-/// `nix/pkgs/ocserv-no-link-local.patch`).
+/// neither server lets them have IPv6 (`noipv6` for pppd,
+/// `nix/pkgs/ocserv-no-ipv6.patch`).
 pub(crate) fn server_addresses(appliance: &Appliance) -> Vec<IpAddr> {
     let mut servers = running(appliance);
     servers.retain(|_| firewall_runs(appliance));

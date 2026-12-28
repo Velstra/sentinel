@@ -706,6 +706,12 @@ pub(crate) struct Interface {
     pub(crate) bind_mac: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) bind_addresses: Vec<String>,
+    /// Drop what arrives here unless the route back to its source leads through
+    /// this link, whatever the policy says about source validation. For the link of
+    /// a session: its client may send only from the address it was given, which is
+    /// known only after the login. Omitted when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub(crate) strict_source: bool,
     /// The link is held down until the agent has hooked it, and the agent
     /// brings it up (see `net::held_until_attached`). Omitted when false.
     #[serde(skip_serializing_if = "is_false")]
@@ -1270,7 +1276,8 @@ fn compile_noted(
         server.links(appliance).map(move |name| Interface {
             name,
             policy,
-            vni: None,
+            // On no segment of the overlay. Left out it would be the policy's number.
+            vni: Some(0),
             mss: None,
             masquerade: masquerade.is_some(),
             dhcp_client: false,
@@ -1280,6 +1287,7 @@ fn compile_noted(
             ingress_limit: None,
             bind_mac: None,
             bind_addresses: Vec::new(),
+            strict_source: true,
             // The server raises them, once they are filtered.
             activate: false,
         })
@@ -1320,6 +1328,7 @@ fn compile_noted(
                 ingress_limit: i.ingress_limit,
                 bind_mac: i.bind_mac.clone(),
                 bind_addresses: i.bind_addresses.clone(),
+                strict_source: false,
                 activate: crate::net::held_until_attached(i),
             })
         })

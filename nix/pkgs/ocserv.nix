@@ -34,8 +34,9 @@ stdenv.mkDerivation (finalAttrs: {
     hash = "sha256-OthfOWjfPs/KLh6Tn04QgGq2ijiTl3unt4sBfFdlLnw=";
   };
 
-  # A login must not bring this box a new address (src/session_links.rs).
-  patches = [ ./ocserv-no-link-local.patch ];
+  # No session has IPv6, and a login must not bring this box a new address
+  # (src/session_links.rs).
+  patches = [ ./ocserv-no-ipv6.patch ];
 
   strictDeps = true;
   nativeBuildInputs = [

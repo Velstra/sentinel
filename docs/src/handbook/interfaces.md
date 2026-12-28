@@ -129,11 +129,25 @@ The subscribers are in the zone of the server, not in the zone of `eth3`, and ru
 
 **Without `zone`, the default action of the firewall holds for the subscribers.** If it is `drop` or `reject`, they can log in but reach nothing, the appliance included. If it is `accept`, they reach everything. `commit` names both cases, and a zone that refuses by default while no rule accepts anything from it.
 
-A session starts only once the firewall is active on its link. If that takes longer than 20 seconds, or while `velstra.service` does not run, it is ended before the login, and the journal says why (`journalctl -t pppd`). Only on a box where no interface has a zone, so that no firewall runs at all, are the subscribers not filtered; `commit` says so.
+A session starts only once the firewall is active on its link. Until then the subscriber's router shows the line as still dialling, usually for a second or two, and for up to about ten if many dial in at the same moment, for example after a power cut. If that takes longer than 20 seconds, or while `velstra.service` does not run, it is ended before the login, and the journal says why (`journalctl -t pppd`). Only on a box where no interface has a zone, so that no firewall runs at all, are the subscribers not filtered; `commit` says so.
 
 `sentinel trace --in sub0 tcp 10.90.0.100 10.0.0.5 443` says what the rules do with a subscriber's packet. The links are called `sub0`, `sub1` and so on; no interface may have one of these names.
 
-Subscribers get IPv4 only. The server does not negotiate IPv6, so the links have no IPv6 address either.
+Where the firewall runs, a subscriber can send only from the address of its session, whatever `source-validation` its zone has. What comes from any other source is dropped and counted as `dropped_spoofed`. This needs routing, which is on unless `system sysctl net.ipv4.ip_forward` switches it off.
+
+A network behind a subscriber has to be translated to that address there, or routed: give the subscriber a fixed `address`, and the network a static route to it. A rule for connections into that network names it with `destination`, because `to subscribers` covers only the addresses of the sessions:
+
+```text
+set services pppoe-server user alice address 10.90.0.50
+set protocols static 192.168.77.0/24 via 10.90.0.50
+set firewall rule to-alice from lan
+set firewall rule to-alice destination 192.168.77.0/24
+set firewall rule to-alice proto tcp
+set firewall rule to-alice port 443
+set firewall rule to-alice action accept
+```
+
+Subscribers get IPv4 only. The server does not negotiate IPv6 and the links have no IPv6 address. Where the firewall runs, IPv6 packets from a subscriber are dropped.
 
 ## IPv6 addressing & prefix delegation
 
