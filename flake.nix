@@ -955,6 +955,10 @@
               bind-dynamic = true;
               interface = "lo";
               conf-dir = "/run/sentinel/dnsmasq.d/,*.conf";
+              # The root's keys, as dnsmasq ships them. Only read with
+              # `dnssec`, which the drop-in adds for `services dns dnssec yes`;
+              # without them dnsmasq refuses to start then.
+              conf-file = "${pkgs.dnsmasq}/share/dnsmasq/trust-anchors.conf";
             };
           };
           # PPPoE client (roadmap C5): one templated `pppd` per `type = pppoe`
@@ -2376,6 +2380,9 @@
         install-boot = import ./nix/install-boot-test.nix { inherit pkgs self; };
         install-wizard-ssh-key = import ./nix/install-wizard-key-test.nix { inherit pkgs self; };
         dhcp-late-client = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; };
+        # DNSSEC validation in the LAN resolver, and encrypted upstreams.
+        dns-dnssec = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "dnssec"; };
+        dns-secure-upstream = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "secure"; };
         dhcp-late-client-stateless = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; stateful = false; };
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
         # Audit 2026-11-27 P0-2: `to <zone>` fails closed (commit refused, boot neutralised).

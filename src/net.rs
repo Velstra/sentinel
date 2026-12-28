@@ -867,6 +867,8 @@ fn resolved_dropin_body(dns: &Dns) -> Option<String> {
 /// forwarding, host-overrides and DNS blocklists, bound to the serving links.
 const DNSMASQ_CONFDIR: &str = "/run/sentinel/dnsmasq.d";
 const DNSMASQ_CONF: &str = "sentinel.conf";
+/// dnsmasq's own cache size (`CACHESIZ`), and the smallest it validates with.
+const DNSMASQ_DEFAULT_CACHE: u32 = 150;
 
 /// Reject a value that would break the line-oriented daemon config it is
 /// interpolated into. Control characters (newline/CR/NUL/tab) can splice an extra
@@ -1041,7 +1043,14 @@ fn dnsmasq_conf_body(dns: &Dns) -> Result<Option<String>> {
     // Cache sizing (dnsmasq default is 150) and the site's local domain: `local=`
     // answers the domain authoritatively (never forwarded) and `domain=` hands it
     // to clients as the DHCP/search suffix.
+    let validates = dns.dnssec.as_deref() == Some("yes");
     if let Some(n) = dns.cache_size {
+        // With `dnssec`, dnsmasq does not start on a cache below its default.
+        let n = if validates {
+            n.max(DNSMASQ_DEFAULT_CACHE)
+        } else {
+            n
+        };
         body.push_str(&format!("cache-size={n}\n"));
     }
     // Who may ask. `serve-on` decides where the resolver listens; this decides
@@ -1094,7 +1103,8 @@ fn dnsmasq_conf_body(dns: &Dns) -> Result<Option<String>> {
         body.push_str(&format!("local=/{name}/\n"));
         body.push_str(&format!("txt-record={name},\"{text}\"\n"));
     }
-    if dns.dnssec.as_deref() == Some("yes") {
+    // The trust anchor `dnssec` needs is in the image's base config (flake.nix).
+    if validates {
         body.push_str("dnssec\n");
     }
     Ok(Some(body))
@@ -6582,6 +6592,32 @@ end = "17:00"
         assert!(d.contains("cache-size=1000"), "got:\n{d}");
         assert!(d.contains("local=/lan.example/"), "got:\n{d}");
         assert!(d.contains("domain=lan.example"), "got:\n{d}");
+    }
+
+    #[test]
+    fn dnsmasq_validates_only_with_a_cache_it_accepts() {
+        let conf = |dnssec: Option<&str>, cache_size| {
+            let dns = Dns {
+                upstream: vec!["9.9.9.9".into()],
+                serve_on: vec!["lan0".into()],
+                dnssec: dnssec.map(Into::into),
+                cache_size,
+                ..Dns::default()
+            };
+            dnsmasq_conf_body(&dns).unwrap().unwrap()
+        };
+
+        let small = conf(Some("yes"), Some(50));
+        assert!(small.contains("\ndnssec\n"), "got:\n{small}");
+        assert!(small.contains("\ncache-size=150\n"), "got:\n{small}");
+        assert!(conf(Some("yes"), Some(1000)).contains("\ncache-size=1000\n"));
+        assert!(!conf(Some("yes"), None).contains("cache-size"));
+
+        for mode in [None, Some("no"), Some("allow-downgrade")] {
+            let d = conf(mode, Some(50));
+            assert!(!d.contains("dnssec"), "got:\n{d}");
+            assert!(d.contains("\ncache-size=50\n"), "got:\n{d}");
+        }
     }
 
     #[test]

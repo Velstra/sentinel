@@ -32,6 +32,17 @@ set services dns secure-upstream tls://dns.quad9.net
 set services dns secure-upstream https://dns.quad9.net/dns-query
 ```
 
+## DNSSEC
+
+```text
+set services dns dnssec yes
+```
+
+The resolver checks signed names and answers SERVFAIL for one that does not verify. The
+upstream has to pass DNSSEC records on, and the clock has to be right. With `yes` the cache
+holds at least 150 answers, whatever `cache-size` says. `allow-downgrade` concerns only the
+appliance's own lookups. The default is `no`.
+
 ## Who may ask, and what is never asked
 
 `allow-from` limits the clients; `dont-query` names domains never forwarded upstream.
