@@ -247,6 +247,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `carriers` | a trunk port and a bridge without a zone let no IPv6 in without a VLAN tag, neither to the box nor through it: from the boot on, after the port came back and after commits; with an address the port has IPv6 |
 | `vlan-strip` | on an emulated card that takes VLAN tags off, the zone of a VLAN judges its traffic and not the zone of the parent, and a connection from the LAN into the VLAN works: after the commit that adds the VLAN, after the card came back and after a boot |
 | `vlan-strip-bond` | the same with the zone on a bond, for its members and for one that joins later |
+| `vlan-priority-tags` | a tag with VLAN id 0 changes nothing for TCP over IPv4: the zone of the interface judges the packet behind it, to the firewall on a plain card, one that takes tags off, a VLAN and its parent, a bond and a bridge, and through it from the plain card |
 | `virtio-buffers` | on virtio cards whose host offers no mergeable receive buffers, the zone judges the traffic of the card, of a VLAN on it and of a bond that such a card joins: at the first boot, after it joined, and after a reboot |
 | `vti` | Brings up a route-based IPsec/VTI path. |
 | `wireless` | Verifies wireless configuration rendering; test radio behavior with actual hardware. |

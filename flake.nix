@@ -2375,6 +2375,8 @@
         # A trunk on a card that takes VLAN tags off in hardware.
         vlan-strip = import ./nix/vlan-strip-test.nix { inherit pkgs self; };
         vlan-strip-bond = import ./nix/vlan-strip-test.nix { inherit pkgs self; bond = true; };
+        # A tag with VLAN id 0 only carries a priority: the zone judges what is behind it.
+        vlan-priority-tags = import ./nix/vlan-priority-tags-test.nix { inherit pkgs self; };
         # Virtio cards on which the driver does not run a native XDP program.
         virtio-buffers = import ./nix/virtio-buffers-test.nix { inherit pkgs self; };
         # No commit succeeds with a zoned link that is up and not filtered.
