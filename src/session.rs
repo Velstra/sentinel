@@ -3124,6 +3124,13 @@ impl Session {
             .interfaces
             .iter()
             .filter_map(|(_, d)| d.zone.clone())
+            .chain(
+                self.draft
+                    .openconnect
+                    .iter()
+                    .filter_map(|oc| oc.zone.clone()),
+            )
+            .chain(self.draft.pppoe_server.zone.clone())
             .chain(self.draft.zones.keys().cloned())
             .collect();
         names.sort();
@@ -5111,9 +5118,7 @@ impl Session {
                 let n: u16 = v
                     .parse()
                     .with_context(|| format!("invalid max-sessions {v:?}"))?;
-                if n == 0 {
-                    anyhow::bail!("max-sessions of 0 would answer every subscriber and serve none");
-                }
+                crate::fieldcheck::pppoe_sessions(n)?;
                 self.draft.pppoe_server.max_sessions = Some(n);
             }
             ["services", "pppoe-server", "dns", v] => {
@@ -5127,6 +5132,9 @@ impl Session {
             }
             ["services", "pppoe-server", "ac-name", v] => {
                 self.draft.pppoe_server.ac_name = Some((*v).to_string());
+            }
+            ["services", "pppoe-server", "zone", v] => {
+                self.draft.pppoe_server.zone = Some((*v).to_string());
             }
             ["services", "pppoe-server", "mtu", v] => {
                 self.draft.pppoe_server.mtu =
@@ -7984,6 +7992,7 @@ impl Session {
                     "service-name" => p.service_name = None,
                     "ac-name" => p.ac_name = None,
                     "mtu" => p.mtu = None,
+                    "zone" => p.zone = None,
                     other => bail!("services pppoe-server has no field {other:?}"),
                 }
             }
@@ -12635,6 +12644,9 @@ fn render_draft_masked(
             }
             if let Some(m) = bng.mtu {
                 svc.push_str(&format!("        mtu {m}\n"));
+            }
+            if let Some(z) = &bng.zone {
+                svc.push_str(&format!("        zone {z}\n"));
             }
             for u in &bng.users {
                 svc.push_str(&format!("        user {} {{\n", u.name));

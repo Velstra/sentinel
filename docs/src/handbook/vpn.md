@@ -78,19 +78,33 @@ set vpn openconnect certificate vpn-cert
 set vpn openconnect pool 10.99.0.0/24
 set vpn openconnect dns 10.0.0.1
 set vpn openconnect routes 10.0.0.0/24
+set vpn openconnect zone vpn
 set vpn openconnect user alice password <secret>
 ```
 
-`zone` and the default action of the firewall do not apply to what the clients send; every commit says so. A rule with `direction out` on the zone they go to does apply. It closes the ports it names, not all others, and it does not cover the services of the appliance itself. This one closes SSH on the hosts of the LAN to the client pool:
+The clients are in the firewall zone `vpn` here, and rules with `from vpn` say what they reach. The zone needs no interface of its own. This lets them use HTTPS on the hosts of the LAN and resolve names at the appliance:
 
 ```text
-set firewall rule vpn-no-ssh from lan
-set firewall rule vpn-no-ssh direction out
-set firewall rule vpn-no-ssh source 10.99.0.0/24
-set firewall rule vpn-no-ssh proto tcp
-set firewall rule vpn-no-ssh port 22
-set firewall rule vpn-no-ssh action drop
+set firewall rule vpn-web from vpn
+set firewall rule vpn-web to lan
+set firewall rule vpn-web proto tcp
+set firewall rule vpn-web port 443
+set firewall rule vpn-web action accept
+set firewall rule vpn-dns from vpn
+set firewall rule vpn-dns to firewall
+set firewall rule vpn-dns proto udp
+set firewall rule vpn-dns port 53
+set firewall rule vpn-dns action accept
+set firewall zone firewall local true
 ```
+
+To allow one group of users more than the others, see [user groups](firewall.md). A rule with `to vpn` means the addresses of `pool`.
+
+**Without `zone`, the default action of the firewall holds for the clients.** If it is `drop` or `reject`, they can log in but reach nothing, the appliance included. If it is `accept`, they reach everything. `commit` names both cases, and a zone that refuses by default while no rule accepts anything from it.
+
+A client gets its tunnel only once the firewall is active on it, which can take a few seconds. While `velstra.service` does not run, or after 20 seconds without success, the login is refused, and `journalctl -u ocserv` says why. Only on a box where no interface has a zone, so that no firewall runs at all, are the clients not filtered; `commit` says so.
+
+At most 128 clients can be connected at once. Their links are called `vpn00` to `vpn0127`; no interface may have one of these names.
 
 ## PKI
 

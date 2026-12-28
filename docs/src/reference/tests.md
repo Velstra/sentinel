@@ -285,6 +285,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `ipsec` | an IKEv2 site-to-site tunnel establishes and carries traffic between protected subnets |
 | `openconnect` | a road-warrior client dials in and reaches a host behind the box |
 | `vpn-identity` | a user group admits a member on connect and revokes on disconnect without a commit, never passes a reused address to the next user, and recovers after missed events, occtl failure and restarts |
+| `session-zones` | clients of the OpenConnect server and subscribers of the PPPoE server reach what their zone accepts and nothing else: counters behind and on the appliance see no refused packet from the first one of a session on, with a second session, with a link name that is used again and over a restart of the firewall; no session starts while the firewall does not run or beyond the limit; without a zone the default action holds |
 
 ## Services
 

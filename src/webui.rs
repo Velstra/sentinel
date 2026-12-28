@@ -3584,6 +3584,9 @@ function zoneNames(ls) {{
   const zones = new Set();
   for (const l of ls) {{
     if (l.path[0] === "interface" && l.path[l.path.length - 1] === "zone") zones.add(l.value);
+    // The clients of a VPN or PPPoE server can be all there is in a zone.
+    if (["vpn openconnect", "services pppoe-server"].includes(l.node)
+        && l.path[l.path.length - 1] === "zone") zones.add(l.value);
     if (l.path[0] === "firewall" && l.path[1] === "zone") zones.add(l.path[2]);
   }}
   return [...zones].filter(Boolean).sort();
@@ -8494,7 +8497,7 @@ const SVC_PPPOE_SERVER = [
   ["pool-start", "First pool address"], ["max-sessions", "Max sessions"],
   ["dns", "Offer DNS", null, "list"],
   ["service-name", "Service name"], ["ac-name", "Concentrator name"],
-  ["mtu", "Session MTU"],
+  ["mtu", "Session MTU"], ["zone", "Zone"],
 ];
 // A subscriber of the concentrator above. `password` is a secret the appliance
 // redacts on read, so the field is write-only in the ordinary way.
@@ -10666,7 +10669,7 @@ const ABOUT = {{
   wan: "Which uplink carries new connections, and what happens when one fails.",
   ipsec: "Site-to-site IKEv2 tunnels.",
   wireguard: "Site-to-site WireGuard interfaces and their peers.",
-  openconnect: "Configure remote-access VPN accounts and the zone used by connected clients.",
+  openconnect: "Remote-access VPN accounts, and the firewall zone of the clients. Without a zone the firewall's default action holds for them.",
   pki: "Local certificate authorities.",
   certs: "Issued certificates and what they are used for.",
   ids: "Detection, and what an alert is allowed to do about it.",

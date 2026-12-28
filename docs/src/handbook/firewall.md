@@ -126,7 +126,7 @@ Any other destination zone binds its configured connected prefixes, not the even
 | The accept names `to <zone>` and… | Why it cannot be enforced | Write instead |
 |---|---|---|
 | `source` or `source-group` | the source takes the rule's one address end | keep one end: drop `source` (the whole `from` zone toward the zone's subnets), or drop `to` (that source toward every zone) |
-| the zone has no static address (DHCP, PPPoE, none) | there is no subnet to match | `destination`/`destination-group`, or drop `to` and add a drop rule for the same port per subnet that must stay closed (below) |
+| the zone has no static address (DHCP, PPPoE uplink, none) and no VPN clients or PPPoE subscribers | there is no subnet to match | `destination`/`destination-group`, or drop `to` and add a drop rule for the same port per subnet that must stay closed (below) |
 | no `proto` (a broad accept) | it sets the `from` zone's default, which applies toward every zone | drop `to`, or give the rule a proto and port |
 | `source-mac-group` (also `destination`) | a device verdict has no destination | remove them |
 
@@ -309,14 +309,14 @@ Members are authenticated users, not addresses.
 
 ```text
 set firewall group user-group admins user alice,bob
-set firewall rule admin-ssh from lan
+set firewall rule admin-ssh from vpn
 set firewall rule admin-ssh source-group admins
 set firewall rule admin-ssh proto tcp
 set firewall rule admin-ssh port 22
 set firewall rule admin-ssh action accept
 ```
 
-Members are OpenConnect users; the group holds the addresses their sessions have right now. Membership changes with every session, without a commit:
+Members are OpenConnect users; the group holds the addresses their sessions have right now. The rule is `from` the [zone of the clients](vpn.md#openconnect-road-warrior). Membership changes with every session, without a commit:
 
 - **Connect:** the session's address joins its user's groups and leaves every other user's before ocserv hands the client its tunnel. An address reused from a previous session never carries that session's grants. If the firewall cannot be updated, the connection is refused.
 - **Disconnect:** the address leaves the groups.

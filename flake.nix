@@ -1013,6 +1013,40 @@
             OBJECT_PID=$PPPD_PID
             EOF
           '';
+          # The same for a session of the PPPoE server: end it unless its link is
+          # filtered. The subscriber dials again by itself.
+          environment.etc."sentinel/pppoe-session-pre-up".source =
+            pkgs.writeShellScript "pppoe-session-pre-up" ''
+              why=$(${sentinel}/bin/sentinel await-session "$1" 2>&1) && exit
+              kill -TERM "$PPPD_PID"
+              ${pkgs.util-linux}/bin/logger --journald <<EOF
+              MESSAGE=''${why#Error: }
+              PRIORITY=3
+              SYSLOG_IDENTIFIER=pppd
+              OBJECT_PID=$PPPD_PID
+              EOF
+            '';
+          # What `pppoe-server` starts for each session in place of pppd. The
+          # firewall knows the link of session <n> as `sub<n>`
+          # (src/session_links.rs), so `unit <n>` becomes that name.
+          environment.etc."sentinel/pppoe-session".source = pkgs.writeShellScript "pppoe-session-server" ''
+            # pppd goes on without a word when it cannot run a script.
+            if ! [ -x /etc/sentinel/pppoe-session-pre-up ]; then
+              echo "<3>session refused: /etc/sentinel/pppoe-session-pre-up is missing" >&2
+              exit 1
+            fi
+            args=()
+            while [ $# -gt 0 ]; do
+              if [ "$1" = unit ] && [ $# -gt 1 ]; then
+                args+=(ifname "sub$2")
+                shift 2
+              else
+                args+=("$1")
+                shift
+              fi
+            done
+            exec ${pkgs.ppp}/bin/pppd "''${args[@]}"
+          '';
           # PPPoE server (roadmap C17): the BNG role — this box terminating
           # subscriber sessions rather than dialling one. `pppoe-server` listens
           # on the subscriber-facing link and hands each session it accepts to
@@ -4930,6 +4964,10 @@
               "'set vpn openconnect certificate vpn-server' "
               "'set vpn openconnect pool 10.99.0.0/24' "
               "'set vpn openconnect routes 10.100.0.0/24' "
+              "'set vpn openconnect zone vpn' "
+              "'set firewall zone vpn default-action accept' "
+              "'set interface eth1 zone wan' "
+              "'set firewall zone wan default-action accept' "
               "'set vpn openconnect dns 10.99.0.1' "
               "'set vpn openconnect user vpnuser password vpnpass' "
               "commit save exit "
@@ -4984,6 +5022,10 @@
       # disconnect, never inherited by the next holder of an address, and
       # reconciled after missed events, an occtl failure and restarts.
       vpn-identity = import ./nix/vpn-identity-test.nix { inherit pkgs self; };
+
+      # VPN clients and PPPoE subscribers reach what their zone accepts and
+      # nothing else, from the first packet of a session on.
+      session-zones = import ./nix/session-zones-test.nix { inherit pkgs self; };
 
       # L7 reverse proxy / load balancer (roadmap C22): a Sentinel `fw` terminates
       # TLS on :443 (a leaf from the on-box PKI) and forwards to a `backend` node

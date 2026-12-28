@@ -419,6 +419,11 @@ pub fn zone_policy_ids(appliance: &Appliance) -> BTreeMap<&str, u32> {
         .filter(|i| !i.disabled)
         .filter_map(|i| i.zone.as_deref())
         .collect();
+    zone_names.extend(
+        crate::session_links::filtered(appliance)
+            .iter()
+            .filter_map(|server| server.zone),
+    );
     zone_names.sort_unstable();
     zone_names.dedup();
     let mut taken = std::collections::BTreeSet::new();
@@ -441,8 +446,26 @@ pub(crate) fn is_local_zone(appliance: &Appliance, zone: &str) -> bool {
     appliance.zones.get(zone).is_some_and(|z| z.local)
 }
 
+/// What the zone does with a packet that no rule names: its own default action,
+/// else `pass` if a broad accept lets the zone initiate, else the default action
+/// of the firewall.
+pub(crate) fn zone_default_action(appliance: &Appliance, zone: &str) -> &'static str {
+    let initiates = || {
+        appliance
+            .rules
+            .iter()
+            .any(|r| !r.disabled && r.from == zone && r.is_broad() && r.action == Action::Accept)
+    };
+    match appliance.zone_posture(zone).default_action {
+        Some(action) => action_str(action),
+        None if initiates() => "pass",
+        None => action_str(appliance.firewall.default_action),
+    }
+}
+
 /// Static destination prefixes used by `to <zone>` rules for an ordinary
-/// (non-local) zone. This is deliberately not the set of destinations routed
+/// (non-local) zone, the addresses of VPN clients and PPPoE subscribers in it
+/// included. This is deliberately not the set of destinations routed
 /// through that zone: routing can change at runtime, and an ingress-address
 /// trie does not match an egress interface. A local zone yields nothing here;
 /// see [`is_local_zone`].
@@ -457,6 +480,7 @@ fn zone_destination_prefixes(appliance: &Appliance, zone: &str) -> Vec<String> {
         .flat_map(|i| [i.address.as_deref(), i.address6.as_deref()])
         .flatten()
         .filter_map(network_of)
+        .chain(crate::session_links::networks(appliance, zone))
         .collect()
 }
 
@@ -1083,22 +1107,7 @@ fn compile_noted(
         .iter()
         .map(|&zone| {
             let posture = appliance.zone_posture(zone);
-            // Default action: an explicit per-zone override wins; otherwise the
-            // posture comes from broad rules (pass if this zone may initiate),
-            // falling back to the global firewall default action.
-            let default_action = match posture.default_action {
-                Some(a) => action_str(a),
-                None => {
-                    let initiates = appliance.rules.iter().any(|r| {
-                        !r.disabled && r.from == zone && r.is_broad() && r.action == Action::Accept
-                    });
-                    if initiates {
-                        "pass"
-                    } else {
-                        action_str(fw.default_action)
-                    }
-                }
-            };
+            let default_action = zone_default_action(appliance, zone);
             // Specific proto/port rules become Velstra port rules on this policy.
             // A port *range* or a `port-group` expands to one data-plane rule per
             // port, and a `source-group` fans out over its member CIDRs — so a
@@ -1253,6 +1262,32 @@ fn compile_noted(
         })
         .collect();
 
+    // The links of VPN clients and PPPoE subscribers, by the names they will
+    // have. Without a zone they get policy 0, the firewall's own settings.
+    let session_servers = crate::session_links::filtered(appliance);
+    let session_links = session_servers.iter().flat_map(|server| {
+        let masquerade = server.zone.and_then(|zone| masq_zones.get(zone));
+        let source = |s: &&crate::config::NatSource| !s.disabled && Some(&*s.zone) == server.zone;
+        let snat_address = appliance.nat.source.iter().find(source);
+        let snat_address = snat_address.and_then(|s| s.to.clone());
+        let policy = server.zone.map_or(0, |zone| ids[zone]);
+        server.links(appliance).map(move |name| Interface {
+            name,
+            policy,
+            vni: None,
+            mss: None,
+            masquerade: masquerade.is_some(),
+            dhcp_client: false,
+            snat_address: snat_address.clone(),
+            cgnat_base_port: masquerade.map_or(0, |l| l.0),
+            cgnat_block_size: masquerade.map_or(0, |l| l.1),
+            ingress_limit: None,
+            bind_mac: None,
+            bind_addresses: Vec::new(),
+            // The server raises them, once they are filtered.
+            activate: false,
+        })
+    });
     let interfaces = appliance
         .interfaces
         .iter()
@@ -1292,6 +1327,7 @@ fn compile_noted(
                 activate: crate::net::held_until_attached(i),
             })
         })
+        .chain(session_links)
         .collect();
 
     // A zone's static IPv4 (the box's own address on that segment), taken from the

@@ -106,7 +106,10 @@ fn ocserv_conf_body(oc: &OpenConnectServer) -> String {
     // Don't seccomp-isolate the worker processes — the sandbox VM's restricted
     // syscall surface otherwise trips the isolation and ocserv fails to serve.
     s.push_str("isolate-workers = false\n");
-    s.push_str("max-clients = 128\n");
+    s.push_str(&format!(
+        "max-clients = {}\n",
+        crate::session_links::OPENCONNECT_CLIENTS
+    ));
     s.push_str("max-same-clients = 2\n");
     // Banning off: during a commit/boot the client may retry auth a few times while
     // the server settles; a ban would then lock it out for the rest of the window.
@@ -142,7 +145,10 @@ fn ocserv_conf_body(oc: &OpenConnectServer) -> String {
     s.push_str(&format!("connect-script = {IDENTITY_HOOK}\n"));
     s.push_str(&format!("disconnect-script = {IDENTITY_HOOK}\n"));
     s.push_str("pid-file = /run/sentinel/ocserv/ocserv.pid\n");
-    s.push_str("device = vpn0\n");
+    s.push_str(&format!(
+        "device = {}\n",
+        crate::session_links::OPENCONNECT_DEVICE
+    ));
     s.push_str("predictable-ips = true\n");
     s.push_str(&format!("ipv4-network = {network}\n"));
     s.push_str(&format!("ipv4-netmask = {netmask}\n"));
@@ -162,27 +168,27 @@ fn ocserv_conf_body(oc: &OpenConnectServer) -> String {
     s
 }
 
-/// What a commit says about the clients, with `zone` set or not.
-pub(crate) fn client_warning(appliance: &Appliance) -> Option<String> {
-    let server = appliance.vpn.openconnect.as_ref()?;
-    (!server.disabled).then(|| {
-        "vpn openconnect: `zone` and the default action of the firewall do not apply to what the \
-         clients send. To close a port behind the appliance to them, use a drop rule with \
-         `direction out` on the zone they go to"
-            .into()
-    })
-}
-
 /// The script ocserv runs for [`IDENTITY_HOOK`]: `sentinel identity-event`,
 /// through the package's wrapper so the pinned tool paths come with it.
-fn identity_hook_body(sentinel: &str) -> Result<String> {
+///
+/// ocserv gives a client its tunnel once this has ended well, and refuses it
+/// else. So a `filtered` session waits here for the firewall, before anything
+/// changes for its user.
+fn identity_hook_body(sentinel: &str, filtered: bool) -> Result<String> {
     ensure!(
         sentinel.starts_with('/') && !sentinel.bytes().any(|b| b == b'\'' || b.is_ascii_control()),
         "cannot name the sentinel executable in a script: {sentinel:?}"
     );
+    let wait = if filtered {
+        format!(
+            "if [ \"$REASON\" = connect ]; then '{sentinel}' await-session \"$DEVICE\" || exit 1; fi\n"
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
         "#!/bin/sh\n# rendered by sentinel — ocserv connect/disconnect script\n\
-         exec '{sentinel}' identity-event\n"
+         {wait}exec '{sentinel}' identity-event\n"
     ))
 }
 
@@ -305,7 +311,8 @@ pub fn apply(appliance: &Appliance) -> Result<()> {
     // The script before the config that names it. ocserv runs it afresh for
     // each session, so a changed script (a new image) needs no restart.
     let hook_path = Path::new(IDENTITY_HOOK);
-    let hook = identity_hook_body(&sentinel_entry_point()?)?;
+    let filtered = crate::session_links::is_filtered(appliance, "vpn openconnect");
+    let hook = identity_hook_body(&sentinel_entry_point()?, filtered)?;
     if system::read_owned_regular(hook_path, MAX_CREDENTIAL_FILE)?.as_deref() != Some(&hook) {
         system::install_executable(hook_path, &hook)?;
     }
@@ -348,29 +355,6 @@ mod tests {
                 password: "s3cr3t".into(),
             }],
         }
-    }
-
-    #[test]
-    fn a_commit_names_the_rules_that_reach_the_clients() {
-        let with = |zone: Option<&str>, disabled| {
-            let mut appliance = Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap();
-            appliance.vpn.openconnect = Some(OpenConnectServer {
-                disabled,
-                zone: zone.map(Into::into),
-                ..server()
-            });
-            client_warning(&appliance)
-        };
-        // A zone changes nothing about it, so it does not silence the warning.
-        for zone in [None, Some("vpn")] {
-            let warning = with(zone, false).expect("a warning");
-            assert!(warning.contains("`direction out`"), "{warning}");
-        }
-        assert_eq!(with(Some("vpn"), true), None);
-        assert_eq!(
-            client_warning(&Appliance::from_toml("[system]\nhostname = \"fw\"\n").unwrap()),
-            None
-        );
     }
 
     #[test]
@@ -421,8 +405,9 @@ mod tests {
 
     #[test]
     fn the_identity_script_execs_sentinel() {
-        let body = identity_hook_body("/nix/store/abc-sentinel/bin/sentinel").unwrap();
+        let body = identity_hook_body("/nix/store/abc-sentinel/bin/sentinel", false).unwrap();
         assert!(body.starts_with("#!/bin/sh\n"), "{body}");
+        assert!(!body.contains("await-session"), "{body}");
         assert!(
             body.ends_with("exec '/nix/store/abc-sentinel/bin/sentinel' identity-event\n"),
             "{body}"
@@ -430,8 +415,53 @@ mod tests {
         // Nothing that would end the quoting or the line, and no relative path
         // for ocserv to resolve against whatever its working directory is.
         for bad in ["sentinel", "/x/it's/sentinel", "/x/sen\ntinel"] {
-            assert!(identity_hook_body(bad).is_err(), "{bad:?}");
+            assert!(identity_hook_body(bad, true).is_err(), "{bad:?}");
         }
+    }
+
+    /// ocserv refuses the client when the script fails. The script here runs
+    /// with stand-ins for `sentinel`.
+    #[test]
+    fn a_client_gets_in_only_once_its_link_is_filtered() {
+        let outcome = |reason: &str, filtered: bool| {
+            let name = format!("sentinel-ocserv-{}-{reason}-{filtered}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let log = dir.join("log");
+            let sentinel = dir.join("sentinel");
+            let wait = if filtered { "true" } else { "false" };
+            let stand_in = format!(
+                "#!/bin/sh\necho \"$*\" >> {}\n[ \"$1\" != await-session ] || {wait}\n",
+                log.display()
+            );
+            std::fs::write(&sentinel, stand_in).unwrap();
+            let body = identity_hook_body(sentinel.to_str().unwrap(), true).unwrap();
+            // Through `sh`, so no file has to be executable right after a write.
+            let body = body
+                .replace("exec '", "exec sh '")
+                .replace("then '", "then sh '");
+            let status = std::process::Command::new("sh")
+                .args(["-c", &body])
+                .envs([("REASON", reason), ("DEVICE", "vpn07")])
+                .status()
+                .unwrap();
+            let log = std::fs::read_to_string(log).unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            let calls: Vec<String> = log.lines().map(str::to_owned).collect();
+            (status.success(), calls)
+        };
+        let calls = |calls: &[&str]| calls.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        let both = calls(&["await-session vpn07", "identity-event"]);
+        assert_eq!(outcome("connect", true), (true, both));
+        // Nothing changed for the user groups.
+        assert_eq!(
+            outcome("connect", false),
+            (false, calls(&["await-session vpn07"]))
+        );
+        assert_eq!(
+            outcome("disconnect", false),
+            (true, calls(&["identity-event"]))
+        );
     }
 
     #[test]

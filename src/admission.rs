@@ -107,6 +107,8 @@ pub(crate) fn check(previous: Option<&Appliance>, candidate: &Appliance) -> Resu
     // key is left out of what the routing daemon gets; no change is accepted
     // until it is fixed.
     crate::bfd::refuse_unusable_keys(&candidate)?;
+    // The same goes for an interface named like the link of a VPN client.
+    crate::session_links::refuse_unusable(&candidate)?;
     // P0-5a backstop: the redaction marker is a reader's placeholder, never a
     // secret. Every write door restores it first; one that reaches here came
     // through a door that does not, was typed as a value, or was stored by

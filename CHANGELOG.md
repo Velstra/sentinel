@@ -123,6 +123,17 @@
 
 ### Changed
 
+- **The firewall filters VPN clients and PPPoE subscribers.** The zone of
+  `vpn openconnect`, and the new `zone` of `services pppoe-server`, apply to
+  what the people send who log in there. The zone needs no interface of its
+  own, and a rule `to` it means their addresses. Without a zone the default
+  action of the firewall holds: **with `drop` they reach nothing after the
+  upgrade until a zone and rules accept it.** `commit` says so; the
+  [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade) say
+  how to prepare. A session starts only once the firewall is active on its link,
+  and is refused while the firewall does not run.
+- **The PPPoE server takes at most 512 sessions**, and their links are called
+  `sub0`, `sub1` and so on instead of `ppp0`.
 - **The handbook says which way a zone's default works.** `default-action` and
   `block-icmp` judge what arrives through the zone, not what other zones send
   to it.

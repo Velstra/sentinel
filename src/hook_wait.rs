@@ -161,16 +161,9 @@ fn firewall_ready(status: &Result<String>) -> Result<(), String> {
 /// An error means it is not, and the caller has to end the session. The error
 /// names the next try.
 pub fn await_hooks(link: &str) -> Result<()> {
-    let start = Instant::now();
-    let why = loop {
-        let Err(why) = filtered(link) else {
-            Note::clear(link);
-            return Ok(());
-        };
-        if start.elapsed() >= HOOK_WAIT {
-            break why;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    let Err(why) = filtered_within(link, HOOK_WAIT) else {
+        Note::clear(link);
+        return Ok(());
     };
     let tries = Note::read(link).tries.saturating_add(1);
     Note::write(link, tries, &why);
@@ -180,6 +173,33 @@ pub fn await_hooks(link: &str) -> Result<()> {
         HOOK_WAIT.as_secs(),
         pause(tries).as_secs()
     )
+}
+
+/// `sentinel await-session`, run for each client of the VPN and each PPPoE
+/// subscriber once the link of the session exists, before it carries anything
+/// ([`crate::session_links`]). An error means that the link is not filtered, and
+/// the caller has to refuse the session.
+pub fn await_session(link: &str) -> Result<()> {
+    filtered_within(link, HOOK_WAIT).map_err(|why| {
+        anyhow::anyhow!(
+            "{link}: session refused, the firewall is not active on its link after {} s ({why}). \
+             Check: systemctl status velstra",
+            HOOK_WAIT.as_secs()
+        )
+    })
+}
+
+/// Look at `link` until it is filtered, or give the reason why it is not after
+/// `patience`.
+fn filtered_within(link: &str, patience: Duration) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        let state = filtered(link);
+        if state.is_ok() || start.elapsed() >= patience {
+            return state;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// `sentinel await-firewall`, run in front of a program that makes or raises

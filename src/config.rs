@@ -4233,8 +4233,8 @@ pub struct OpenConnectServer {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub default_route: bool,
-    /// The firewall zone meant for the clients. It does not take effect yet, see
-    /// [`crate::openconnect::client_warning`].
+    /// The firewall zone of the clients. What holds without one is decided in
+    /// [`crate::session_links`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     /// The users allowed to connect (`[[vpn.openconnect.user]]`). Each is a
@@ -6825,7 +6825,7 @@ pub struct PppoeServer {
     )]
     pub pool_start: Option<String>,
     /// How many sessions may be up at once, which is also how many addresses the
-    /// pool holds. Unset ⇒ 64.
+    /// pool holds. Unset ⇒ [`crate::session_links::DEFAULT_SUBSCRIBERS`].
     #[serde(
         default,
         rename = "max-sessions",
@@ -6853,6 +6853,10 @@ pub struct PppoeServer {
     /// once PPPoE's 8 bytes come off a 1500-byte Ethernet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtu: Option<u16>,
+    /// The firewall zone of the subscribers. What holds without one is decided
+    /// in [`crate::session_links`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
     /// The subscribers this concentrator will accept.
     #[serde(default, rename = "user", skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<PppoeUser>,
@@ -6864,7 +6868,14 @@ impl PppoeServer {
         self.interface.is_none()
             && self.local_address.is_none()
             && self.pool_start.is_none()
+            && self.zone.is_none()
             && self.users.is_empty()
+    }
+
+    /// How many sessions the server accepts at once.
+    pub fn sessions(&self) -> u16 {
+        self.max_sessions
+            .unwrap_or(crate::session_links::DEFAULT_SUBSCRIBERS)
     }
 
     /// Whether this box should be running a concentrator at all. Deliberately
@@ -8995,12 +9006,14 @@ impl Appliance {
             }
         }
 
-        // Every rule's zones must be backed by at least one *assigned* interface,
+        // Every rule's zones must be backed by at least one *assigned* interface
+        // or by the sessions of a VPN or PPPoE server,
         // else the rule can never match — a common, silent misconfiguration.
         let zones_in_use: HashSet<&str> = self
             .interfaces
             .iter()
             .filter_map(|i| i.zone.as_deref())
+            .chain(crate::session_links::zones(self))
             .collect();
         // What a NIC is pinned to, and which offload switches it names.
         let mut vti_keys: HashSet<u32> = HashSet::new();
@@ -12005,11 +12018,6 @@ impl Appliance {
                     oc.certificate
                 );
             }
-            if let Some(z) = &oc.zone
-                && !zones_in_use.contains(z.as_str())
-            {
-                bail!("vpn openconnect: zone {z:?} has no interface");
-            }
             if oc.users.is_empty() {
                 bail!(
                     "vpn openconnect: at least one user is required (a server with no users \
@@ -12752,8 +12760,7 @@ impl Appliance {
         out.extend(crate::bfd::warnings(self));
         out.extend(crate::bgp_policy::warnings(self));
         out.extend(crate::evpn::warnings(self));
-        out.extend(crate::openconnect::client_warning(self));
-        out.extend(crate::net::pppoe_server_warning(self));
+        out.extend(crate::session_links::warnings(self));
         out.extend(self.compile_contract_warnings());
         // An encrypted upstream named by hostname cannot be reached until
         // something resolves that hostname, and that something has to be
@@ -12835,7 +12842,8 @@ impl Appliance {
                             && i.zone.as_deref() == Some(to.as_str())
                             && (i.address.as_deref().is_some_and(|a| a.contains('/'))
                                 || i.address6.as_deref().is_some_and(|a| a.contains('/')))
-                    });
+                    })
+                    || !crate::session_links::networks(self, to).is_empty();
                 if !addressed {
                     out.push(format!(
                         "rule {:?}: `to {to}` cannot be enforced — zone {to:?} has no \
