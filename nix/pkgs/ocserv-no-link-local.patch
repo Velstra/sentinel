@@ -1,7 +1,13 @@
 Give the tun device of a session no link-local address.
 
-The kernel gives a tun device a random one when it comes up. No session uses it,
-and the firewall would have to follow an address that is another one each time.
+The kernel gives a tun device a random one when it comes up, before any script
+of the server runs. No session uses it, and with it each login would bring this
+box an address that no rule of the firewall was written for
+(src/session_links.rs in sentinel). If the write fails, the session comes up
+with the address and the log says why.
+
+It can go when ocserv has a setting for this (it has none in 1.6.1), or when the
+sessions get IPv6. If it does not apply to a new version, the build fails.
 --- a/src/tun.c
 +++ b/src/tun.c
 @@ -651,6 +651,26 @@

@@ -282,6 +282,9 @@ pkgs.testers.runNixOSTest {
             reaches_what_its_zone_accepts(two, server)
             reaches_what_its_zone_accepts(one, server)
             nothing_refused_got_through()
+            for link in server.links:
+                held = json.loads(fw.succeed(f"ip -j addr show dev {link}"))[0]["addr_info"]
+                assert [a["local"] for a in held] == [server.box], held
 
         with subtest(f"{server.setting}: a new session on a link name that was used before"):
             hang_up(one, server)
