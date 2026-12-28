@@ -5,9 +5,21 @@
 #           the image ships, a signed name resolves, an altered one does not.
 #   secure  `services dns secure-upstream`: names resolve over DNS over TLS,
 #           and the proxy outlives a reverse lookup with an incomplete name.
+#   clock   DNSSEC on a box that boots with a clock so old that no signature is
+#           valid yet: names resolve, altered ones do not, and the box finds
+#           its time server by a signed name and gets the right time from it.
 { pkgs, self, mode }:
 let
-  zones = pkgs.callPackage ./dnssec-zones.nix { };
+  clock = mode == "clock";
+  # An old clock is what systemd raises to the date of its own release, until
+  # the kernel reads the hardware clock and sets it back. The signatures begin a
+  # day after that date, so they are not valid yet with either.
+  oldestClock = pkgs.lib.toInt (pkgs.lib.removePrefix "-Dtime-epoch=" (
+    pkgs.lib.findFirst (pkgs.lib.hasPrefix "-Dtime-epoch=") (throw "systemd has no time-epoch")
+      pkgs.systemd.mesonFlags));
+  zones = pkgs.callPackage ./dnssec-zones.nix (pkgs.lib.optionalAttrs clock {
+    notBefore = oldestClock;
+  });
   address = ip: {
     useDHCP = false;
     firewall.enable = false;
@@ -29,6 +41,16 @@ pkgs.testers.runNixOSTest {
         serviceConfig.PrivateTmp = true;
         serviceConfig.ExecStart = "${pkgs.bind}/bin/named -g -c ${zones}/named.conf";
       };
+      # The time server, started by the check.
+      services.chrony = {
+        enable = clock;
+        servers = [ ];
+        extraConfig = ''
+          local stratum 5
+          allow all
+        '';
+      };
+      systemd.services.chronyd.wantedBy = pkgs.lib.mkForce [ ];
     };
     fw = { lib, ... }: {
       # With the closure rewrite of the image, so the proxy is the shipped one.
@@ -39,6 +61,16 @@ pkgs.testers.runNixOSTest {
       virtualisation.memorySize = 2048;
       services.velstra.interface = lib.mkForce "eth1";
       security.pki.certificateFiles = [ "${zones}/tls.pem" ];
+      # An empty battery: the hardware clock says 2001 at every start. The
+      # kernel would take the host's time from KVM instead.
+      virtualisation.qemu.options = lib.optional clock "-rtc base=2001-01-01T00:00:00";
+      boot.kernelParams = lib.optional clock "no-kvmclock";
+      # Both resolvers of the box trust the check's own root from the start.
+      systemd.tmpfiles.rules = lib.optional clock
+        "L+ /run/sentinel/dnsmasq.d/test-root.conf - - - - ${zones}/anchor.conf";
+      environment.etc = lib.optionalAttrs clock {
+        "dnssec-trust-anchors.d/root.positive".source = "${zones}/root.positive";
+      };
     };
     client = {
       virtualisation.vlans = [ 1 ];
@@ -97,6 +129,8 @@ pkgs.testers.runNixOSTest {
         "set services dns upstream 10.0.0.99",
         "set services dns serve-on eth1",
     ]
+    if MODE == "clock":
+        BASE += ["set services dns dnssec yes", "set services ntp upstream time.good"]
     configure(*BASE)
     fw.wait_for_unit("dnsmasq.service")
     expect("www.plain A", lambda r, f, a: a == "10.9.9.9")
@@ -127,6 +161,46 @@ pkgs.testers.runNixOSTest {
             expect("www.bad A +cd", lambda r, f, a: a == "10.6.6.6")
             expect("www.plain A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" not in f)
             expect("nope.good A +adflag", lambda r, f, a: r == "NXDOMAIN" and "ad" in f)
+    elif MODE == "clock":
+        VALID_FROM = ${toString oldestClock} + 86400
+
+        def now(machine):
+            return int(machine.succeed("date +%s"))
+
+        fw.shutdown()
+        fw.start()
+        fw.wait_for_unit("multi-user.target")
+        fw.wait_for_unit("dnsmasq.service")
+        fw.wait_for_unit("chronyd.service")
+        print("clock after the boot:", fw.succeed("date -u"))
+        assert now(fw) < VALID_FROM < now(upstream)
+
+        with subtest("the box itself asks the configured upstream after a boot"):
+            # resolved starts before Sentinel has written the upstreams.
+            fw.wait_until_succeeds("resolvectl dns | grep -qx 'Global: 10.0.0.99'", timeout=30)
+
+        with subtest("names resolve while no signature is valid yet"):
+            expect("www.good A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" in f)
+            assert ask("www.bad A")[0] == "SERVFAIL"
+            assert ask("www.bad A")[2] is None
+            # Its signatures ended long ago: nobody looks at their dates yet.
+            expect("www.old A", lambda r, f, a: a == "10.9.9.9")
+            assert now(fw) < VALID_FROM
+
+        with subtest("the box finds its time server by a signed name"):
+            # The control: for everybody else the box's own resolver validates.
+            refused = fw.fail("resolvectl query --cache=no time.good 2>&1")
+            assert "DNSSEC validation failed" in refused, refused
+            upstream.succeed("systemctl start chronyd.service")
+            fw.wait_until_succeeds(f"test $(date +%s) -gt {VALID_FROM}", timeout=300)
+            assert abs(now(fw) - now(upstream)) < 5
+            fw.succeed("resolvectl query --cache=no time.good")
+
+        with subtest("with the right time the dates count"):
+            expect("www.old A", lambda r, f, a: r == "SERVFAIL" and a is None)
+            expect("www.good A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" in f)
+            assert ask("www.bad A")[0] == "SERVFAIL"
+            fw.succeed("journalctl -b -u dnsmasq.service | grep -q 'now checking DNSSEC signature timestamps'")
     else:
         with subtest("names resolve over DNS over TLS"):
             configure("set services dns secure-upstream tls://ns.plain")

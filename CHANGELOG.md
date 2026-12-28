@@ -187,7 +187,8 @@
 - **`services dns dnssec yes` can be committed with a LAN resolver.** dnsmasq had
   no trust anchor and refused to start, so every such commit failed and was
   rolled back. It now uses the root keys it ships. A `cache-size` below 150,
-  with which it does not start either, counts as 150 while DNSSEC is on.
+  with which it does not start either, counts as 150 while DNSSEC is on. A box
+  that boots with an old clock still resolves names and finds its time servers.
 - **The appliance's own DNS lookups use the configured upstreams after a reboot
   too.** Its resolver starts before the configuration is applied and was not told
   about it, so until the next commit that changed the DNS settings it asked the

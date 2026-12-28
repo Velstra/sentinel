@@ -39,9 +39,14 @@ set services dns dnssec yes
 ```
 
 The resolver checks signed names and answers SERVFAIL for one that does not verify. The
-upstream has to pass DNSSEC records on, and the clock has to be right. With `yes` the cache
-holds at least 150 answers, whatever `cache-size` says. `allow-downgrade` concerns only the
-appliance's own lookups. The default is `no`.
+upstream has to pass DNSSEC records on. With `yes` the cache holds at least 150 answers,
+whatever `cache-size` says. `allow-downgrade` concerns only the appliance's own lookups. The
+default is `no`.
+
+Signatures are valid for a limited time, so the clock matters. If it is older than the image,
+as after a boot with an empty battery, the resolver checks signatures but not their dates until
+the time is right. The appliance looks up its own time servers without DNSSEC, so it can correct
+the clock in any case.
 
 ## Who may ask, and what is never asked
 

@@ -959,7 +959,21 @@
               # `dnssec`, which the drop-in adds for `services dns dnssec yes`;
               # without them dnsmasq refuses to start then.
               conf-file = "${pkgs.dnsmasq}/share/dnsmasq/trust-anchors.conf";
+              # A box with an empty battery boots with an old clock, and no
+              # signature is valid then. Until the clock is past the time of
+              # this file, dnsmasq checks signatures but not their dates.
+              dnssec-timestamp = "/run/dnsmasq-clock/image";
             };
+          };
+          # The file carries the date of the image's nixpkgs: a clock before it
+          # is wrong. Made anew at every start and never kept, so a clock that
+          # once ran ahead leaves no date in the future behind.
+          systemd.services.dnsmasq = {
+            serviceConfig.RuntimeDirectory = "dnsmasq-clock";
+            preStart = lib.mkBefore ''
+              install -m 0644 -o dnsmasq /dev/null /run/dnsmasq-clock/image
+              touch -d @${toString nixpkgs.lastModified} /run/dnsmasq-clock/image
+            '';
           };
           # PPPoE client (roadmap C5): one templated `pppd` per `type = pppoe`
           # session. Sentinel renders the peer options to
@@ -2382,6 +2396,7 @@
         dhcp-late-client = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; };
         # DNSSEC validation in the LAN resolver, and encrypted upstreams.
         dns-dnssec = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "dnssec"; };
+        dns-dnssec-clock = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "clock"; };
         dns-secure-upstream = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "secure"; };
         dhcp-late-client-stateless = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; stateful = false; };
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
