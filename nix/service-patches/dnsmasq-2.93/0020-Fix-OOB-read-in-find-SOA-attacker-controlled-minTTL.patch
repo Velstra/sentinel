@@ -1,0 +1,19 @@
+Upstream commit: 035eaa22adff7ba28d2f2cbaf946eb86f2e5f880
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=035eaa22adff7ba28d2f2cbaf946eb86f2e5f880
+Author: Simon Kelley
+Subject: Fix OOB read in find SOA - attacker-controlled minTTL
+---
+diff --git a/src/rfc1035.c b/src/rfc1035.c
+index 015add1..040b921 100644
+--- a/src/rfc1035.c
++++ b/src/rfc1035.c
+@@ -574,7 +574,8 @@ static int find_soa(struct dns_header *header, size_t qlen, char *name, int *sub
+ 	      
+ 	      for (j = 0; j < 2; j++) /* MNAME, RNAME */
+ 		{
+-		  if (!extract_name(header, qlen, &p, daemon->workspacename, EXTR_NAME_EXTRACT, 0))
++		  if (!extract_name(header, qlen, &p, daemon->workspacename, EXTR_NAME_EXTRACT, 0) ||
++		      (p - psave > rdlen))
+ 		    {
+ 		      if (cache)
+ 			blockdata_free(addr.rrblock.rrdata);

@@ -1,0 +1,18 @@
+Upstream commit: 7719737f3687a2e8e98d8ede31e4f1a006f2deea
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=7719737f3687a2e8e98d8ede31e4f1a006f2deea
+Author: Simon Kelley
+Subject: Fix subdomain-test in find_soa()
+---
+diff --git a/src/rfc1035.c b/src/rfc1035.c
+index 633aa5b..d697896 100644
+--- a/src/rfc1035.c
++++ b/src/rfc1035.c
+@@ -560,7 +560,7 @@ static int find_soa(struct dns_header *header, size_t qlen, char *name, int *sub
+ 	  soa_len = strlen(daemon->workspacename);
+ 
+ 	  /* SOA must be for the name we're interested in. */
+-	  if (soa_len <= name_len && memcmp(daemon->workspacename, name + name_len - soa_len, soa_len) == 0)
++	  if (hostname_issubdomain(daemon->workspacename, name) != 0)
+ 	    {
+ 	      int prefix = name_len - soa_len;
+ 	      

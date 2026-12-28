@@ -5,12 +5,12 @@
   {
    "package": "linux",
    "minimum": "6.18.71",
-   "fixes": "linux-6.18.y stable fixes through 6.18.71 (nix/kernel.nix, over the pin's 6.18.70)"
+   "fixes": "linux-6.18.y stable fixes through 6.18.71 (nix/kernel.nix)"
   },
   {
    "package": "haproxy",
-   "minimum": "3.4.5",
-   "fixes": "CVE-2026-90678 HTTP/3; CVE-2026-55203, CVE-2026-55204 (flake.nix haproxyFor)"
+   "minimum": "3.5.2",
+   "fixes": "the crash in the HTTP/2 multiplexer (ae1818a68) and the HTX corruptions fixed in 3.5.2; CVE-2026-90678, CVE-2026-55203, CVE-2026-55204"
   },
   {
    "package": "glibc",
@@ -45,8 +45,13 @@
   },
   {
    "package": "suricata",
-   "minimum": "8.0.7",
-   "fixes": "the 8.0.3-8.0.6 advisories"
+   "minimum": "8.0.9",
+   "fixes": "the 8.0.3-8.0.9 advisories"
+  },
+  {
+   "package": "unbound",
+   "minimum": "1.26.3",
+   "fixes": "the eleven CVEs of the 2026-12-09 release"
   }
  ]
 }

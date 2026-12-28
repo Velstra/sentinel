@@ -1,0 +1,62 @@
+From 3f73ef91e4686e5b70a86657014dc260271699f4 Mon Sep 17 00:00:00 2001
+From: Vincent Bernat <vincent@bernat.ch>
+Date: Wed, 9 Dec 2026 15:58:30 +0100
+Subject: [PATCH] daemon: fix crash when VLAN's lower interface leave the
+ namespace
+
+Fix #837.
+---
+ src/daemon/netlink.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/src/daemon/netlink.c b/src/daemon/netlink.c
+index 379db12..e04f69a 100644
+--- a/src/daemon/netlink.c
++++ b/src/daemon/netlink.c
+@@ -577,7 +577,7 @@ netlink_recv(struct lldpd *cfg, int s, struct interfaces_device_list *ifs,
+ 				log_warnx("netlink",
+ 				    "should have received something, but didn't");
+ 				ret = 0;
+-				goto out;
++				goto end;
+ 			}
+ 			int rsize = cfg->g_netlink->nl_socket_recv_size;
+ 			if (errno == ENOBUFS && rsize > 0 &&
+@@ -605,11 +605,11 @@ netlink_recv(struct lldpd *cfg, int s, struct interfaces_device_list *ifs,
+ 			}
+ 			log_warn("netlink", "unable to receive netlink answer");
+ 			ret = -1;
+-			goto out;
++			goto end;
+ 		}
+ 		if (!len) {
+ 			ret = 0;
+-			goto out;
++			goto end;
+ 		}
+ 
+ 		if (iov.iov_len < len || (rtnl_reply.msg_flags & MSG_TRUNC)) {
+@@ -623,7 +623,7 @@ netlink_recv(struct lldpd *cfg, int s, struct interfaces_device_list *ifs,
+ 			if (!tmp) {
+ 				log_warn("netlink", "not enough memory");
+ 				ret = -1;
+-				goto out;
++				goto end;
+ 			}
+ 			log_debug("netlink", "enlarge message size to %zu bytes", len);
+ 			iov.iov_base = tmp;
+@@ -823,13 +823,13 @@ end:
+ 						break;
+ 					}
+ 				}
++				if (iface2 == NULL) iface1->lower = NULL;
+ 			} else {
+ 				iface1->lower = NULL;
+ 			}
+ 		}
+ 	}
+ 
+-out:
+ 	free(iov.iov_base);
+ 	return ret;
+ }

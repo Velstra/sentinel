@@ -1,0 +1,26 @@
+Upstream commit: baeb7430e26f9e1c0f08b763809305f1c54763f6
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=baeb7430e26f9e1c0f08b763809305f1c54763f6
+Author: Martin Vlach
+Subject: Don't bump arrsize in poll_listen() until the realloc has succeeded.
+---
+diff --git a/src/poll.c b/src/poll.c
+index d2d1fb9..5f0bf5a 100644
+--- a/src/poll.c
++++ b/src/poll.c
+@@ -100,13 +100,13 @@ void poll_listen(int fd, short event)
+ 	 {
+ 	   /* Array too small. Extend. */
+ 	   struct pollfd *new;
++	   nfds_t newsize = (arrsize == 0) ? 64 : arrsize * 2;
+ 
+-	   arrsize = (arrsize == 0) ? 64 : arrsize * 2;
+-
+-	   if (!(new = whine_realloc(pollfds, arrsize * sizeof(struct pollfd))))
++	   if (!(new = whine_realloc(pollfds, newsize * sizeof(struct pollfd))))
+ 	     return;
+ 
+ 	   pollfds = new;
++	   arrsize = newsize;
+ 	 }
+ 
+        memmove(&pollfds[i+1], &pollfds[i], (nfds - i) * sizeof(struct pollfd));

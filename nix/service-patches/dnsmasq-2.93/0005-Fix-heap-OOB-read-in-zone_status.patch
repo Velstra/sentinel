@@ -1,0 +1,18 @@
+Upstream commit: f90df6c532fdcb3d0f9ed2d60cd53fd85856f2d3
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=f90df6c532fdcb3d0f9ed2d60cd53fd85856f2d3
+Author: 朱耀辉
+Subject: Fix heap OOB read in zone_status()
+---
+diff --git a/src/dnssec.c b/src/dnssec.c
+index 54de836..f874b61 100644
+--- a/src/dnssec.c
++++ b/src/dnssec.c
+@@ -1934,7 +1934,7 @@ static int zone_status(char *name, int class, char *keyname, time_t now)
+ 	    return STAT_INSECURE;
+ 	}
+ 
+-      if (name_start == 0)
++      if (name_start <= 1)
+ 	break;
+ 
+       for (p = &name[name_start-2]; (*p != '.') && (p != name); p--);

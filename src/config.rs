@@ -1825,7 +1825,8 @@ pub struct Dns {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dnssec: Option<String>,
     /// Maximum number of cached DNS answers the LAN resolver (dnsmasq) keeps —
-    /// rendered as dnsmasq `cache-size=<n>`. Unset ⇒ dnsmasq's default (150).
+    /// rendered as dnsmasq `cache-size=<n>`. Unset ⇒ dnsmasq's default (150),
+    /// which is also the least it gets with `dnssec = "yes"`.
     #[serde(
         default,
         rename = "cache-size",

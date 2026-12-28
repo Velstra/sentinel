@@ -147,6 +147,13 @@ in
         ${cfg.sentinel}/bin/sentinel apply-boot \
           --config /var/lib/sentinel/appliance.toml \
           --out /run/sentinel/velstra.toml
+        # resolved runs since sysinit.target, before this unit, so it has not
+        # read the upstreams written above and asks its built-in public servers.
+        # Queued, not waited for: nothing here may wait for another service.
+        if [ -e /run/systemd/resolved.conf.d/10-sentinel-dns.conf ]; then
+          systemctl --no-block try-restart systemd-resolved.service \
+            || echo "<3>the box's own resolver does not use the configured upstreams"
+        fi
       '';
     };
 

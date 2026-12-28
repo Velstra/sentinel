@@ -81,7 +81,7 @@
       kernelOverlay = final: prev: {
         linuxPackages_6_18 = sentinelKernel prev;
         linux_6_18 = (sentinelKernel prev).kernel;
-      } // replaceOverlay final prev // compatOverlay final prev;
+      } // replaceOverlay final prev // compatOverlay final prev // serviceUpdates final prev;
       # Base-roll compatibility (nixos-26.11): what a saved 1.0 configuration
       # relies on stays as it was. lego 5 changed its CLI and state layout
       # (nix/pkgs/lego-4.nix); strongSwan 6.1 is built without IKEv1, which
@@ -93,6 +93,8 @@
         });
         ocserv = final.callPackage ./nix/pkgs/ocserv.nix { };
       };
+      # Network services newer than the pin.
+      serviceUpdates = import ./nix/service-updates.nix;
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so
       # no package rebuilds; nix/security-backports.nix requires it.
@@ -954,7 +956,25 @@
               bind-dynamic = true;
               interface = "lo";
               conf-dir = "/run/sentinel/dnsmasq.d/,*.conf";
+              # The root's keys, as dnsmasq ships them. Only read with
+              # `dnssec`, which the drop-in adds for `services dns dnssec yes`;
+              # without them dnsmasq refuses to start then.
+              conf-file = "${pkgs.dnsmasq}/share/dnsmasq/trust-anchors.conf";
+              # A box with an empty battery boots with an old clock, and no
+              # signature is valid then. Until the clock is past the time of
+              # this file, dnsmasq checks signatures but not their dates.
+              dnssec-timestamp = "/run/dnsmasq-clock/image";
             };
+          };
+          # The file carries the date of the image's nixpkgs: a clock before it
+          # is wrong. Made anew at every start and never kept, so a clock that
+          # once ran ahead leaves no date in the future behind.
+          systemd.services.dnsmasq = {
+            serviceConfig.RuntimeDirectory = "dnsmasq-clock";
+            preStart = lib.mkBefore ''
+              install -m 0644 -o dnsmasq /dev/null /run/dnsmasq-clock/image
+              touch -d @${toString nixpkgs.lastModified} /run/dnsmasq-clock/image
+            '';
           };
           # PPPoE client (roadmap C5): one templated `pppd` per `type = pppoe`
           # session. Sentinel renders the peer options to
@@ -2224,7 +2244,7 @@
           ./nix/security-backports.nix
           # The same backports inside the UKI's initrd.
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay serviceUpdates ]; }
           # The verity image build reads `config.nixpkgs.hostPlatform` (efiArch);
           # define it explicitly (this nixpkgs' `nixosSystem` doesn't set it from
           # the `system` arg).
@@ -2246,7 +2266,7 @@
           # pin's: 1.0.0's ISO shipped glibc 2.42-103 and Linux 6.18.63.
           ./nix/security-backports.nix
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay serviceUpdates ]; }
           { boot.kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages; }
           { nixpkgs.hostPlatform = system; }
         ];
@@ -2428,6 +2448,10 @@
         install-boot = import ./nix/install-boot-test.nix { inherit pkgs self; };
         install-wizard-ssh-key = import ./nix/install-wizard-key-test.nix { inherit pkgs self; };
         dhcp-late-client = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; };
+        # DNSSEC validation in the LAN resolver, and encrypted upstreams.
+        dns-dnssec = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "dnssec"; };
+        dns-dnssec-clock = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "clock"; };
+        dns-secure-upstream = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "secure"; };
         dhcp-late-client-stateless = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; stateful = false; };
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
         # Audit 2026-11-27 P0-2: `to <zone>` fails closed (commit refused, boot neutralised).

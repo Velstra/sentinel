@@ -1,0 +1,30 @@
+Upstream commit: 2463798e0322e1586d16970e7d5f60fd7a864f29
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=2463798e0322e1586d16970e7d5f60fd7a864f29
+Author: Mario Madersbacher
+Subject: Fix checks on TFTP filenames to avoid directory escape.
+---
+diff --git a/src/tftp.c b/src/tftp.c
+index f3e95f0..8e46149 100644
+--- a/src/tftp.c
++++ b/src/tftp.c
+@@ -547,10 +547,17 @@ static struct tftp_file *check_tftp_fileperm(char *packet, ssize_t *len, char *p
+   /* trick to ban moving out of the subtree */
+   if (prefix)
+     {
+-      char *suspect = strstr(namebuff, "/..");
++      char *suspect = namebuff;
+ 
+-      if (suspect && (suspect[3] == '/' || suspect[3] == 0))
+-        goto perm;
++      /* Every occurrence has to be checked: a harmless leading match
++         such as "/..data" otherwise hides a later "/../" from here. */
++      while ((suspect = strstr(suspect, "/..")))
++        {
++          if (suspect[3] == '/' || suspect[3] == 0)
++            goto perm;
++
++          suspect += 3;
++        }
+     }
+   
+   if ((fd = open(namebuff, O_RDONLY)) == -1)

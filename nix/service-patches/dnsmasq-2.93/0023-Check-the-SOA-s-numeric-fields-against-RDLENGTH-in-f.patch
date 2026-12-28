@@ -1,0 +1,19 @@
+Upstream commit: 1f203d273382f9fd00fa9911d5b56dba066bafd0
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=1f203d273382f9fd00fa9911d5b56dba066bafd0
+Author: DL6ER
+Subject: Check the SOA's numeric fields against RDLENGTH in find_soa().
+---
+diff --git a/src/rfc1035.c b/src/rfc1035.c
+index 040b921..6b503fb 100644
+--- a/src/rfc1035.c
++++ b/src/rfc1035.c
+@@ -592,7 +592,8 @@ static int find_soa(struct dns_header *header, size_t qlen, char *name, int *sub
+ 		    }
+ 		}
+ 
+-	      if (!CHECK_LEN(header, p, qlen, 20))
++	      if (!CHECK_LEN(header, p, qlen, 20) ||
++		  (p - psave + 20 > rdlen))
+ 		{
+ 		  if (cache)
+ 		    blockdata_free(addr.rrblock.rrdata);

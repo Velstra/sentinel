@@ -1,0 +1,23 @@
+Upstream commit: dba2f524de97fc616ed2323a5c8112056bcd3a34
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=dba2f524de97fc616ed2323a5c8112056bcd3a34
+Author: Özgün Kültekin
+Subject: Fix two byte heap OOB write in querystr.
+---
+diff --git a/src/cache.c b/src/cache.c
+index 4616696..2bda4f1 100644
+--- a/src/cache.c
++++ b/src/cache.c
+@@ -2251,11 +2251,9 @@ static char *querystr(char *desc, unsigned short type)
+ 	break;
+       }
+ 
++  len += 2; /* braces or angle brackets */
+   if (desc)
+-    {
+-       len += 2; /* braces */
+-       len += strlen(desc);
+-    }
++    len += strlen(desc);
+   len++; /* terminator */
+ 
+   if (!expand_buf(&buff, len))

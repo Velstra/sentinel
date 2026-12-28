@@ -215,6 +215,12 @@
   configuration that holds such a key: fix it on the member that sends it,
   best before the upgrade.
 
+- **Component updates.** nixpkgs moves to nixos-26.11 of 2026-12-27: HAProxy
+  3.5.2 and wpa_supplicant 2.12.2. Newer than nixpkgs: Suricata 8.0.9 and
+  Unbound 1.26.3. dnsmasq, tayga, lldpd, Net-SNMP and dnsproxy keep their
+  versions and get fixes upstream made after them. Linux stays at 6.18.71, the
+  newest 6.18 longterm release.
+
 ### Fixed
 
 - **Console: "New" for a virtual router group no longer misses a click.** The HA
@@ -223,6 +229,16 @@
 - **Console: a form in use is no longer emptied when a page finishes loading**,
   on any page. What was typed stays until it is staged; "Reload this page" at the
   top brings the saved settings back.
+- **`services dns dnssec yes` can be committed with a LAN resolver.** dnsmasq had
+  no trust anchor and refused to start, so every such commit failed and was
+  rolled back. It now uses the root keys it ships. A `cache-size` below 150,
+  with which it does not start either, counts as 150 while DNSSEC is on. A box
+  that boots with an old clock still resolves names and finds its time servers.
+- **The appliance's own DNS lookups use the configured upstreams after a reboot
+  too.** Its resolver starts before the configuration is applied and was not told
+  about it, so until the next commit that changed the DNS settings it asked the
+  public servers it has built in, without DNSSEC. Clients on the LAN were not
+  affected.
 - **Console: settings with a name of several words were shown as unset** and
   could not be cleared: BGP confederation and RPKI, PIM, route filters, serial
   console and history, and on an interface the settings under `offload`,
