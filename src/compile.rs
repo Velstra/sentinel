@@ -50,7 +50,7 @@ mod capacity;
 mod conflicts;
 pub(crate) mod destination_zone;
 
-pub(crate) use capacity::capacity_errors;
+pub(crate) use capacity::{capacity_errors, capacity_warnings};
 
 /// Refuse a configuration whose compiled policy would overflow a data-plane
 /// map, naming every map that does (see [`capacity_errors`]).

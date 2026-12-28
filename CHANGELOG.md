@@ -139,6 +139,10 @@
   they have only the server's address, which the firewall knows before the first
   login. The PPPoE server no longer negotiates IPv6; it never gave a subscriber
   more than that link-local address.
+- **`commit` warns before the rules `to` a local zone fill the firewall's
+  tables.** Each takes an entry for every address of the box. Too many are
+  refused, as before; now a commit also says when fewer than eight more
+  addresses would fit.
 - **The handbook says which way a zone's default works.** `default-action` and
   `block-icmp` judge what arrives through the zone, not what other zones send
   to it.

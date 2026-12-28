@@ -521,6 +521,48 @@ fn dp17_an_address_less_rule_counts_in_both_source_tries() {
     assert!(super::check_capacity(&Appliance::from_toml(&rules(5000, "")).unwrap()).is_ok());
 }
 
+/// Each rule `to` a local zone takes an entry for every address of the box, so a
+/// box that gets one more needs room for it. A commit says when there is little,
+/// and the number of VPN and PPPoE sessions makes no difference.
+#[test]
+fn a_commit_warns_before_the_next_addresses_fill_a_map() {
+    let sessions = "[[pki.ca]]\nname = \"ca\"\ncommon-name = \"ca\"\n\
+        [[pki.certificate]]\nname = \"vpn\"\nca = \"ca\"\ncommon-name = \"vpn\"\n\
+        [vpn.openconnect]\ncertificate = \"vpn\"\npool = \"10.99.0.0/24\"\n\
+        [[vpn.openconnect.user]]\nname = \"a\"\npassword = \"pw\"\n\
+        [services.pppoe-server]\ninterface = \"eth0\"\nlocal-address = \"10.90.0.1\"\n\
+        pool-start = \"10.90.0.100\"\nmax-sessions = 512\n";
+    let look = |ports: usize, more: &str| {
+        let mut text = with("[zone.firewall]\nlocal = true\n");
+        for (n, from) in (0..ports).step_by(1000).enumerate() {
+            let (first, last) = (1000 + from, 999 + ports.min(from + 1000));
+            text.push_str(&format!(
+                "[[rule]]\nname = \"in{n}\"\nfrom = \"wan\"\nto = \"firewall\"\nproto = \"tcp\"\n\
+                 port = \"{first}-{last}\"\naction = \"accept\"\nfamily = \"ipv6\"\n"
+            ));
+        }
+        text.push_str(more);
+        let appliance = Appliance::from_toml(&text).unwrap();
+        let warnings = super::capacity_warnings(&appliance);
+        (super::check_capacity(&appliance).is_ok(), warnings)
+    };
+    // Two links count for two IPv6 addresses each. The sessions add none: with a
+    // link-local address on each of the 640 there was room for a dozen ports.
+    for more in ["", sessions] {
+        assert_eq!(look(600, more), (true, vec![]));
+        let (fits, warnings) = look(700, more);
+        assert!(fits && warnings.len() == 1, "{warnings:?}");
+        let says = &warnings[0];
+        assert!(says.contains("DST_RULES6") && says.contains("room for 7 more"));
+        assert!(says.contains("takes 700 entries"), "{says}");
+        assert!(look(2048, more).0 && !look(2049, more).0);
+        assert!(look(2048, more).1[0].contains("room for 0 more"));
+    }
+    // A limited rule takes a slot for each address too.
+    let (fits, warnings) = look(30, "limit = 10\n");
+    assert!(fits && warnings[0].contains("RULE_LIMITS"), "{warnings:?}");
+}
+
 #[test]
 fn perf03_a_global_blocklist_is_counted_once_per_zone_policy() {
     // 70,000 × (2 zones + the default policy) = 210,000 fits; a third zone
