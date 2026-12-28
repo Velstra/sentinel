@@ -261,9 +261,11 @@ let
         now = time.monotonic(); maximum_gap=max(maximum_gap,now-last);last=now
         replies.append(round(time.time(), 4))
         count+=1
-        with open("/tmp/stream-status.next","w") as status:
+        # In memory: this loop also times the replies, and a rename on a disk
+        # can wait for a slow host, which would look like a stalled firewall.
+        with open("/run/stream-status.next","w") as status:
             json.dump({"count":count,"maximum_gap":maximum_gap,"times":list(replies)},status)
-        __import__("os").replace("/tmp/stream-status.next","/tmp/stream-status")
+        __import__("os").replace("/run/stream-status.next","/run/stream-status")
         time.sleep(0.02)
     assert count>50
     connection.close()
@@ -334,10 +336,10 @@ in pkgs.testers.runNixOSTest {
     def python_command(script):
         return "${pkgs.python3}/bin/python3 -c " + shlex.quote(script)
     def check_stream(label):
-        before=json.loads(client.succeed("cat /tmp/stream-status"))["count"]
+        before=json.loads(client.succeed("cat /run/stream-status"))["count"]
         until=time.monotonic()+3
         while time.monotonic()<until:
-            current=json.loads(client.succeed("cat /tmp/stream-status"))
+            current=json.loads(client.succeed("cat /run/stream-status"))
             code,_=client.execute("systemctl is-active --quiet ha-stream")
             if code==0 and current["count"]>before+3:
                 print(f"TCP checkpoint {label}: {current}")
@@ -375,7 +377,7 @@ in pkgs.testers.runNixOSTest {
         # HA_STREAM_SETTLE after it, so the poll may go on that much longer.
         polled_until = time.monotonic() + bound + ha_bound.HA_DRIVER_LATENCY_MAX + ha_bound.HA_STREAM_SETTLE
         while True:
-            times = json.loads(client.succeed("cat /tmp/stream-status"))["times"]
+            times = json.loads(client.succeed("cat /run/stream-status"))["times"]
             resumed = ha_bound.ha_resume(times, anchor, outage=outage)
             if resumed is not None:
                 elapsed = resumed - anchor
@@ -552,7 +554,7 @@ in pkgs.testers.runNixOSTest {
     client.succeed("wg show wg0 latest-handshakes | grep -v ' 0$'")
     ''}
     time.sleep(2)
-    before=json.loads(client.succeed("cat /tmp/stream-status"))["count"]
+    before=json.loads(client.succeed("cat /run/stream-status"))["count"]
     # No priority-zero advert, service shutdown or graceful address removal.
     ${pkgs.lib.optionalString leased ''
     vip_steady_start(backup)
@@ -598,7 +600,7 @@ in pkgs.testers.runNixOSTest {
     client.wait_until_succeeds("ping -6 -c1 -W1 fd42:2::100",timeout=int(handover_bound))
     ''}
     time.sleep(2)
-    after=json.loads(client.succeed("cat /tmp/stream-status"))
+    after=json.loads(client.succeed("cat /run/stream-status"))
     # The stream's gap backstop: a takeover within 3 R_min is answered by the
     # 3R retry (HA_GAP_MAX); the leased first fault's design is a lease long,
     # so the 7R retry may answer it (its fault-to-resume bound covers that).
@@ -658,7 +660,7 @@ in pkgs.testers.runNixOSTest {
     backup.wait_until_succeeds("ip -o address show eth2 | grep -q 10.2.0.100",timeout=10)
     master.wait_until_succeeds("! ip -o address show eth2 | grep -q 10.2.0.100",timeout=10)
     time.sleep(0.5)
-    assert json.loads(client.succeed("cat /tmp/stream-status"))["count"]>before+30
+    assert json.loads(client.succeed("cat /run/stream-status"))["count"]>before+30
     check_stream("control partition")
     master.succeed("tc qdisc del dev eth3 root")
     master.wait_until_succeeds("ip -o address show eth2 | grep -q 10.2.0.100",timeout=20)
