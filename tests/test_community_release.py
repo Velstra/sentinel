@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -462,6 +463,15 @@ class ReleaseTests(unittest.TestCase):
                     release.validate_checks(safety + receipts, safety_names + names, "a" * 40, "42-1")
         with patch.object(release.time, "time", return_value=186401), self.assertRaises(ValueError):
             release.validate_checks(safety + [receipt], safety_names + ["first"], "a" * 40, "42-1")
+
+    def test_host_checks_keeps_the_unit_checks_a_release_requires(self):
+        # `host-checks` is required as a whole, so the catalog says nothing
+        # about a member that is gone from the bundle and from the flake.
+        flake = (ROOT / "flake.nix").read_text()
+        members = re.search(r"^ +host-checks = \[([^\]]*)\];$", flake, re.MULTILINE)
+        self.assertIsNotNone(members)
+        members = re.findall(r'"([^"]+)"', members[1])
+        self.assertLessEqual({"image-gate-unit", "seed-image-unit"}, set(members))
 
     def test_verifier_checks_cover_exactly_the_supported_kernels(self):
         # 6.12 ships, 6.18 is the 1.1 target; 6.6 is no longer supported.
