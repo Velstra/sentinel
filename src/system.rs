@@ -367,24 +367,24 @@ pub fn unit_active(unit: &str) -> bool {
 /// `restart` (not reload) is used deliberately: adding/removing a
 /// `DNSStubListenerExtra=` listener requires resolved to re-bind its sockets,
 /// which a reload (SIGHUP) does not do. Callers gate this to `ApplyMode::Live`
-/// only — at boot the drop-in is written and resolved reads it on its own start
-/// (a restart from the pre-networkd sentinel-boot would deadlock).
+/// only: the pre-networkd sentinel-boot must not wait for a service, so its unit
+/// queues the restart of resolved, which runs before it, without waiting.
 pub fn reload_resolved() -> Result<()> {
     service_restart("systemd-resolved.service")
 }
 
 /// Restart chrony so a freshly written confdir drop-in takes effect. A restart
 /// (not reload) is used because chrony only reloads *sources* live; `server` /
-/// `allow` directives in a confdir file are applied on start. Live-mode only
-/// (see [`reload_resolved`]).
+/// `allow` directives in a confdir file are applied on start. Live-mode only: at
+/// boot chronyd starts after the drop-in is written.
 pub fn reload_chrony() -> Result<()> {
     service_restart("chronyd.service")
 }
 
 /// Restart dnsmasq so a freshly written conf-dir drop-in takes effect (new
 /// `interface=`/`server=`/`address=` lines need a re-read + re-bind, which a
-/// SIGHUP does not fully do for interface bindings). Live-mode only (see
-/// [`reload_resolved`]).
+/// SIGHUP does not fully do for interface bindings). Live-mode only: at boot
+/// dnsmasq starts after the drop-in is written.
 pub fn reload_dnsmasq() -> Result<()> {
     service_restart("dnsmasq.service")
 }
