@@ -22,8 +22,9 @@ says what an operator has to know **before** upgrading.
     | grep -E 'vpn openconnect (zone|pool|disabled)|services pppoe-server interface|global default-action'
   ```
 
-  It does if one of the two servers is there. **If you manage the box through this VPN,
-  prepare the rules first, or have another way in** (the LAN, a console).
+  It does if one of the two servers is there. **Before you upgrade, make sure that you can
+  reach the box another way than through this VPN** (the LAN, a console). Prepare the rules
+  as far as 1.0.9 lets you, and set what is missing right after the upgrade.
 
   For the VPN you can do it on 1.0.9. A zone needs an interface there, so give it a dummy
   one, which you can delete after the upgrade:
