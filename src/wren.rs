@@ -867,6 +867,11 @@ pub(crate) fn multiwan_default_warning(appliance: &Appliance) -> Option<String> 
     ))
 }
 
+/// Whether the routing daemon is given any static route.
+pub(crate) fn has_static_routes(appliance: &Appliance) -> bool {
+    !compile_wren(appliance).statics.is_empty()
+}
+
 /// Compile the appliance's routing config into a Wren config. The BGP router-id
 /// falls back to the global `[protocols] router-id` when unset.
 pub fn compile_wren(appliance: &Appliance) -> WrenConfig {

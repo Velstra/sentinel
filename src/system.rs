@@ -1727,6 +1727,14 @@ pub fn ignore_sigpipe() {
     }
 }
 
+/// Whether systemd reports the unit as active. Needs no privilege.
+pub(crate) fn service_active(unit: &str) -> bool {
+    Command::new(bin("systemctl"))
+        .args(["is-active", "--quiet", unit])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub fn service_restart(unit: &str) -> Result<()> {
     run_priv("systemctl", &["restart", unit])
 }
@@ -2058,6 +2066,9 @@ fn curl_request_with_header(
         "-f".into(),
         "--max-time".into(),
         timeout_secs.to_string(),
+        // An answer may take longer than it takes to see that nobody is there.
+        "--connect-timeout".into(),
+        timeout_secs.min(10).to_string(),
         "--max-filesize".into(),
         "8388608".into(),
         "-X".into(),
@@ -2278,8 +2289,25 @@ pub fn curl_get_plain(url: &str, timeout_secs: u32) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub fn curl_put_config(url: &str, token: &str, body_file: &Path, pin: Option<&str>) -> Result<()> {
-    curl_request(url, Some(token), "PUT", Some(body_file), 10, pin).map(|_| ())
+/// How long the receiver of a configuration may take to answer: it applies it first, and
+/// then waits a moment for static routes that are not in use yet.
+const CONFIG_ACK_SECS: u32 = 20;
+
+/// Send a configuration and return the receiver's answer.
+pub fn curl_put_config(
+    url: &str,
+    token: &str,
+    body_file: &Path,
+    pin: Option<&str>,
+) -> Result<String> {
+    curl_request(
+        url,
+        Some(token),
+        "PUT",
+        Some(body_file),
+        CONFIG_ACK_SECS,
+        pin,
+    )
 }
 
 /// Make systemd re-read unit files after Sentinel wrote/removed one under

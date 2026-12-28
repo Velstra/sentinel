@@ -1,17 +1,17 @@
-"""Installed Sentinel static-only adapter: acknowledged success and real failure.
+"""Installed Sentinel static-only adapter: success, a route without a path, real failure.
 
-No daemon/RPC mock or injected errno. A syntactically valid route through an
-off-link gateway reaches Wren's real kernel backend, remains pending, and must
-fail the Sentinel operation. Prior daemon restart is deliberately retained for
-rollback; a timed-out routing generation is not cancellation. Packets here are
-locally originated ICMP, not a substitute for transit/HA qualification.
+No daemon/RPC mock or injected errno. A route through a gateway that no link reaches
+goes to the real kernel: the commit stays, the operator is told which route is not in
+use, the OSPF neighbour does not hear of it, and it comes in by itself once the gateway
+is on a link. A reload that the daemon cannot be asked for fails the commit; rolling
+back then restarts the daemon. Packets here are locally originated ICMP, not a
+substitute for transit/HA qualification.
 """
 import hashlib
 import ipaddress
 import json
-import os
 from pathlib import Path
-import signal
+import re
 import socket
 import subprocess
 import time
@@ -28,6 +28,10 @@ PREFIXES = ("198.19.244.1/32", "198.19.244.129/32", "198.19.244.200/32")
 BAD = PREFIXES[2]
 GATEWAY = "10.10.0.2"
 OFFLINK = "192.0.2.254"
+# On the gateway's link: with it the route has a path.
+ONLINK = "192.0.2.1/24"
+# Where the neighbour hands out the external routes it holds.
+NEIGHBOUR = (GATEWAY, 9000)
 
 
 def run(*args, timeout=10, check=True):
@@ -97,22 +101,48 @@ def inventory():
 
 
 def validate_routes(observed, foreign, active):
+    """`active` maps each prefix that is in use to its gateway."""
     assert set(observed) == set(PREFIXES) and set(foreign) == set(PREFIXES)
-    assert active is None or active in PREFIXES[:2], active
+    assert set(active) <= set(PREFIXES), active
     for prefix in PREFIXES:
         routes = observed[prefix]
         assert [item for item in routes if item.get("protocol") != "static"] == foreign[prefix], (
             "foreign route identity changed", prefix, routes)
         owned = [item for item in routes if item.get("protocol") == "static"]
-        if prefix != active:
+        if prefix not in active:
             assert not owned, ("unexpected owned route", prefix, owned)
         else:
             assert len(owned) == 1, (prefix, owned)
             route = owned[0]
             assert (ipaddress.ip_network(route.get("dst", "0.0.0.0/0")) == ipaddress.ip_network(prefix)
-                    and route.get("gateway") == GATEWAY
+                    and route.get("gateway") == active[prefix]
                     and route.get("dev") == "eth1" and route.get("metric") == 10
                     and route.get("type", "unicast") == "unicast"), route
+
+
+def neighbour_routes():
+    """The external routes the OSPF neighbour holds and has not aged out."""
+    payload = bytearray()
+    with socket.create_connection(NEIGHBOUR, timeout=5) as connection:
+        while chunk := connection.recv(4096):
+            payload.extend(chunk)
+            assert len(payload) <= 65536, "neighbour output cap"
+    found = re.findall(r"LS age: (\d+).*?Link State ID: ([0-9.]+)", payload.decode(), re.DOTALL)
+    return {f"{address}/32" for age, address in found if int(age) < 3600}
+
+
+def heard(active):
+    """Wait until the neighbour holds exactly the routes in use, then watch that it stays so."""
+    deadline = time.monotonic() + 60
+    while (routes := neighbour_routes()) != set(active):
+        assert time.monotonic() < deadline, ("neighbour", routes, active)
+        time.sleep(0.5)
+    # An LSA may be held back for 5 seconds (RFC 2328, MinLSInterval).
+    watched = time.monotonic() + 7
+    while time.monotonic() < watched:
+        assert (routes := neighbour_routes()) == set(active), ("neighbour", routes, active)
+        time.sleep(0.5)
+    return sorted(routes)
 
 
 def observe(foreign, active):
@@ -120,15 +150,16 @@ def observe(foreign, active):
     # the receipt must already agree; this is not a cross-system atomic snapshot.
     routes = inventory()
     validate_routes(routes, foreign, active)
-    snapshot = monitor()
-    expected = [] if active is None else [f"+ {active} table 254 via {GATEWAY} dev eth1 proto static metric 10"]
-    assert snapshot == expected, ("monitor disagrees with exact FIB", snapshot, expected)
+    snapshot = [line for line in monitor() if line.split()[1] in PREFIXES]
+    expected = [f"+ {prefix} table 254 via {gateway} dev eth1 proto static metric 10"
+                for prefix, gateway in active.items()]
+    assert sorted(snapshot) == sorted(expected), ("monitor disagrees with exact FIB", snapshot, expected)
     packets = {}
     for prefix in PREFIXES:
         result = run("ping", "-c", "1", "-W", "1", prefix.split("/")[0], timeout=3, check=False)
-        assert (result.returncode == 0) == (prefix == active), (prefix, result.stdout, result.stderr)
+        assert (result.returncode == 0) == (prefix in active), (prefix, result.stdout, result.stderr)
         packets[prefix] = {"returncode": result.returncode, "stdout": result.stdout}
-    return {"routes": routes, "monitor": snapshot, "packets": packets}
+    return {"routes": routes, "monitor": snapshot, "packets": packets, "neighbour": heard(active)}
 
 
 def bytes_snapshot():
@@ -144,10 +175,14 @@ def command(actor):
     return (["sudo", "-u", "admin", "--"] if actor == "admin" else []) + ["sentinel", "configure"]
 
 
-def configure(lines, actor="root"):
+def attempt(lines, actor):
     result = subprocess.run(command(actor), input="\n".join([*lines, "exit", ""]),
                             capture_output=True, text=True, timeout=90)
-    output = result.stdout + result.stderr
+    return result, result.stdout + result.stderr
+
+
+def configure(lines, actor="root"):
+    result, output = attempt(lines, actor)
     assert result.returncode == 0 and "commit failed" not in output.lower(), output
     return output
 
@@ -166,10 +201,30 @@ def request(path, *, script=None, body=None):
         return json.loads(encoded)
 
 
+def submit(lines):
+    """Hand a commit to the API; its id and its outcome once it is applied or has failed."""
+    identity = request("configure", script="\n".join(lines) + "\n")["pending"]["id"]
+    deadline = time.monotonic() + 90
+    while True:
+        receipt = request("config/transaction")
+        pending, outcome = receipt["pending"], receipt.get("last_result") or {}
+        if pending is None and outcome.get("id") == identity:
+            return identity, receipt
+        assert pending is not None and pending["id"] == identity, receipt
+        if pending["ready"]:
+            return identity, receipt
+        assert time.monotonic() < deadline, receipt
+        time.sleep(0.1)
+
+
+def route_lines(prefix, gateway):
+    return [f"set protocols static {prefix} via {gateway}",
+            f"set protocols static {prefix} dev eth1", f"set protocols static {prefix} metric 10"]
+
+
 def lines_for(active, previous):
     lines = [] if previous is None else [f"delete protocols static {previous}"]
-    return [*lines, f"set protocols static {active} via {GATEWAY}",
-            f"set protocols static {active} dev eth1", f"set protocols static {active} metric 10", "commit"]
+    return [*lines, *route_lines(active, GATEWAY), "commit"]
 
 
 def validate_static_document(document, active, *, compiled):
@@ -185,29 +240,20 @@ def success_case(actor, active, previous, foreign):
     assert before_status["state"] == "converged", before_status
     lines = lines_for(active, previous)
     if actor == "API":
-        admitted = request("configure", script="\n".join(lines) + "\n")
-        identity = admitted["pending"]["id"]
-        deadline = time.monotonic() + 60
-        while True:
-            receipt = request("config/transaction")
-            pending = receipt["pending"]
-            assert pending is not None and pending["id"] == identity, receipt
-            if pending["ready"]:
-                break
-            assert time.monotonic() < deadline, receipt
-            time.sleep(0.1)
+        identity, receipt = submit(lines)
+        assert receipt["pending"] is not None and receipt["pending"]["warnings"] == [], receipt
     else:
         receipt = {"output": configure([*lines, "save"], actor)}
     current = status()
     assert current["state"] == "converged" and current["generation"] == before_status["generation"] + 1, current
     assert pid() == before_pid, "static-only success restarted the daemon"
-    proof = observe(foreign, active)
     if actor == "API":
         confirmed = request("config/confirm", body={"id": identity})
         assert confirmed["confirmed"] is True, confirmed
-        assert confirmed["revision"] == admitted["pending"]["revision"], confirmed
+        assert confirmed["revision"] == receipt["pending"]["revision"], confirmed
         assert request("config/transaction")["pending"] is None
         receipt["confirmation"] = confirmed
+    proof = observe(foreign, {active: GATEWAY})
     for path in (FILES[0], FILES[2], FILES[3]):
         validate_static_document(tomllib.loads(path.read_text()), active, compiled=path == FILES[0])
     return {"actor": actor, "operation": "static-success", "passed": True,
@@ -215,92 +261,79 @@ def success_case(actor, active, previous, foreign):
             "confirmed_file_hashes": hashes(bytes_snapshot()), **proof}
 
 
-def pending_evidence(baseline, baseline_pid, generation):
+def unused_case(actor, active, foreign):
+    before_pid, before_status = pid(), status()
+    assert before_status["state"] == "converged", before_status
+    lines = [*route_lines(BAD, OFFLINK), "commit"]
+    if actor == "API":
+        identity, receipt = submit(lines)
+        assert receipt["pending"] is not None, receipt
+        told = "\n".join(receipt["pending"]["warnings"])
+        assert request("config/confirm", body={"id": identity})["confirmed"] is True
+    else:
+        told = configure(lines, actor)
+        receipt = {"output": told}
+    assert f"static route {BAD} via {OFFLINK}" in told and "is not in use" in told, told
+    assert active not in told, told
+    journal = run("journalctl", "-t", "sentinel-commit", "-p", "warning", "--no-pager", "-n", "20").stdout
+    assert f"static route {BAD} via {OFFLINK}" in journal, journal
     current = status()
-    if current["generation"] == generation and current["state"] == "converged":
-        return None
-    assert current["generation"] == generation + 1 and current["state"] == "pending", current
-    assert current["pending-prefixes"] > 0 and pid() == baseline_pid, current
-    # Only the operator's off-link route may be refused, and only as static.
-    assert all(route == (254, BAD, "static") for route in current["failed-routes"]), current
-    assert "failed-routes-omitted" not in current, current
-    old = tomllib.loads(baseline[str(FILES[0])].decode())
-    candidate = tomllib.loads(FILES[0].read_text())
-    old_static, new_static = old.pop("static", []), candidate.pop("static", [])
-    assert old == candidate, "candidate unexpectedly widened beyond static-only reload"
-    added = [item for item in new_static if item not in old_static]
-    assert len(added) == 1 and added[0]["prefix"] == BAD and added[0]["via"] == OFFLINK, added
-    assert added[0]["dev"] == "eth1" and added[0]["metric"] == 10, added
-    assert all(item in new_static for item in old_static), "prior static routes removed by setup"
-    checked = run("wren", "--config", str(FILES[0]), "check")
-    return {"generation": current, "pid": baseline_pid, "candidate_sha256": hashes(bytes_snapshot())[str(FILES[0])],
-            "candidate_static": new_static, "check_returncode": checked.returncode}
+    assert current["state"] == "degraded" and current["generation"] == before_status["generation"] + 1, current
+    assert current["failed-routes"] == [(254, BAD, "static")], current
+    assert pid() == before_pid, "a route without a path restarted the daemon"
+    configured = tomllib.loads(FILES[0].read_text())["static"]
+    assert {(route["prefix"], route["via"]) for route in configured} == {
+        (active, GATEWAY), (BAD, OFFLINK)}, configured
+    without = observe(foreign, {active: GATEWAY})
+
+    run("ip", "address", "add", ONLINK, "dev", "eth1")
+    deadline = time.monotonic() + 30
+    while status()["state"] != "converged":
+        assert time.monotonic() < deadline, status()
+        time.sleep(0.2)
+    with_path = observe(foreign, {active: GATEWAY, BAD: OFFLINK})
+    assert pid() == before_pid and status()["generation"] == current["generation"], status()
+
+    configure([f"delete protocols static {BAD}", "commit"])
+    run("ip", "address", "del", ONLINK, "dev", "eth1", check=False)
+    after = observe(foreign, {active: GATEWAY})
+    return {"actor": actor, "operation": "route-without-a-path", "passed": True, "pid": before_pid,
+            "generation": current, "receipt": receipt, "without_path": without,
+            "with_path": with_path, "after": after}
 
 
 def failure_case(actor, active, foreign):
+    """The daemon answers nobody any more: its control socket is gone."""
     baseline, before_pid, before_status = bytes_snapshot(), pid(), status()
     assert before_status["state"] == "converged", before_status
-    lines = [f"set protocols static {BAD} via {OFFLINK}", f"set protocols static {BAD} dev eth1",
-             f"set protocols static {BAD} metric 10", "commit"]
-    process = None
-    evidence = None
-    output_path = ROOT / (actor.lower() + "-failed-configure.log")
-    deadline = time.monotonic() + 90
-    try:
-        if actor == "API":
-            admitted = request("configure", script="\n".join(lines) + "\n")
-            identity = admitted["pending"]["id"]
-        else:
-            with output_path.open("wb") as output:
-                process = subprocess.Popen(command(actor), stdin=subprocess.PIPE,
-                    stdout=output, stderr=output, text=True, start_new_session=True)
-            assert process.stdin is not None
-            process.stdin.write("\n".join([*lines, "exit", ""]))
-            process.stdin.close()
-        while True:
-            if actor == "API":
-                receipt = request("config/transaction")
-                outcome = receipt.get("last_result") or {}
-                if receipt["pending"] is None and outcome.get("id") == identity:
-                    assert outcome["outcome"] == "apply-failed", receipt
-                    break
-            else:
-                assert process is not None
-                if process.poll() is not None:
-                    assert process.returncode != 0, "uninstallable route was acknowledged successfully"
-                    assert output_path.stat().st_size <= 262144, "CLI output cap"
-                    output = output_path.read_text()
-                    # Routing now follows network reconciliation, so recovery
-                    # must attest the broad last-good reconcile as well.
-                    assert "ROLLED BACK to the last-good running configuration" in output, output
-                    assert "ROLLBACK INCOMPLETE" not in output, output
-                    assert "MIXED STATE" not in output, output
-                    receipt = {"returncode": process.returncode, "output": output}
-                    break
-            if evidence is None:
-                evidence = pending_evidence(baseline, before_pid, before_status["generation"])
-            assert time.monotonic() < deadline, "candidate outcome deadline"
-            time.sleep(0.1)
-        assert evidence is not None, "no actual pending off-link generation was observed"
-        assert bytes_snapshot() == baseline, "automatic rollback did not restore exact prior files"
-        restored_pid = pid()
-        assert restored_pid != before_pid, "timed-out generation not terminated by rollback restart"
-        restored_status = status()
-        assert restored_status == {"scope": "routing", "generation": 0,
-                                   "state": "converged", "pending-prefixes": 0,
-                                   "failed-routes": []}, restored_status
-        assert run("sentinel", "service-readiness", "wren.service").stdout.strip() == "ready"
-        assert run("sentinel", "service-readiness", "velstra.service").stdout.strip() == "ready"
-        proof = observe(foreign, active)
-        return {"actor": actor, "operation": "real-offlink-failure", "passed": True,
-                "before_pid": before_pid, "restored_pid": restored_pid,
-                "baseline_hashes": hashes(baseline), "pending_evidence": evidence,
-                "receipt": receipt, "restored_generation": restored_status, **proof}
-    finally:
-        # Only the owned CLI process group; no daemon or unrelated process kill.
-        if process is not None and process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=5)
+    # Nothing is wrong with the route itself.
+    lines = [*route_lines(BAD, GATEWAY), "commit"]
+    Path(SOCKET).unlink()
+    if actor == "API":
+        _, receipt = submit(lines)
+        assert receipt["pending"] is None, receipt
+        assert receipt["last_result"]["outcome"] == "apply-failed", receipt
+    else:
+        result, output = attempt(lines, actor)
+        assert result.returncode != 0, "a failed reload was acknowledged successfully"
+        assert "ROLLED BACK to the last-good running configuration" in output, output
+        assert "ROLLBACK INCOMPLETE" not in output and "MIXED STATE" not in output, output
+        assert "reloading wren.service failed, restarting it" in output, output
+        receipt = {"returncode": result.returncode, "output": output}
+    assert bytes_snapshot() == baseline, "automatic rollback did not restore exact prior files"
+    restored_pid = pid()
+    assert restored_pid != before_pid, "a daemon that nobody can ask was left running"
+    restored_status = status()
+    assert restored_status == {"scope": "routing", "generation": 0,
+                               "state": "converged", "pending-prefixes": 0,
+                               "failed-routes": []}, restored_status
+    assert run("sentinel", "service-readiness", "wren.service").stdout.strip() == "ready"
+    assert run("sentinel", "service-readiness", "velstra.service").stdout.strip() == "ready"
+    proof = observe(foreign, {active: GATEWAY})
+    return {"actor": actor, "operation": "failed-reload", "passed": True,
+            "before_pid": before_pid, "restored_pid": restored_pid,
+            "baseline_hashes": hashes(baseline), "receipt": receipt,
+            "restored_generation": restored_status, **proof}
 
 
 def validate_adapter(unit):
@@ -331,7 +364,10 @@ def main():
         configure([
             "set firewall global default-action accept", "set interface eth1 zone wan",
             "set interface eth1 address 10.10.0.1/24", "set system hostname fw-adapter",
-            "set protocols router-id 192.0.2.1", "set services web enable true",
+            "set protocols router-id 10.10.0.1",
+            "set protocols ospf area 0.0.0.0", "set protocols ospf interface eth1 area 0.0.0.0",
+            "set protocols ospf network-type point-to-point",
+            "set protocols ospf redistribute static", "set services web enable true",
             "set services web tls false", "set services web listen-address 127.0.0.1",
             "commit", "save"])
         validate_topology(json.loads(run("ip", "-j", "address", "show", "dev", "eth1").stdout))
@@ -340,11 +376,13 @@ def main():
         foreign = inventory()
         assert all(len(value) == 1 and value[0].get("protocol") == "boot"
                    and value[0].get("type") == "unreachable" for value in foreign.values()), foreign
-        report["initial_negative"] = observe(foreign, None)
+        report["initial_negative"] = observe(foreign, {})
         previous = None
         for actor, active in (("root", PREFIXES[0]), ("admin", PREFIXES[1]), ("API", PREFIXES[0])):
             report["active_case"] = actor + "/success"
             report["cases"].append(success_case(actor, active, previous, foreign))
+            report["active_case"] = actor + "/route-without-a-path"
+            report["cases"].append(unused_case(actor, active, foreign))
             report["active_case"] = actor + "/failure"
             report["cases"].append(failure_case(actor, active, foreign))
             previous = active

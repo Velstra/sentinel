@@ -1559,6 +1559,7 @@ pub fn pair(
             Path::new(crate::session::Session::RUNNING),
             &plan.appliance.to_toml()?,
         )?;
+        crate::repl::warn_of_pending_routes(&plan.appliance);
     }
     system::remove_file(plan_path)?;
     match plan.appliance.system.ha.as_ref().expect("paired HA").mode {

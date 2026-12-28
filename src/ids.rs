@@ -610,7 +610,7 @@ const IP_OUTPUT_LIMIT: u64 = 8 << 20;
 /// Run `command` and return its stdout, killing it if it has not exited
 /// within `limit`. stdout is drained by a thread meanwhile, so a large answer
 /// cannot fill the pipe and stall the child.
-fn output_within(mut command: Command, limit: std::time::Duration) -> Result<String> {
+pub(crate) fn output_within(mut command: Command, limit: std::time::Duration) -> Result<String> {
     use std::io::Read;
     let mut child = command
         .stdin(std::process::Stdio::null())

@@ -164,6 +164,20 @@
   `export` policy for EVPN, FlowSpec, SR Policy and BGP-LS as well.** Without
   one, no route of these families passes in that direction. `commit` names the
   neighbours. See the [1.1.0 release notes](docs/src/release-notes-1.1.0.md#before-you-upgrade).
+- **A commit with a static route that cannot be used is kept, and names the route.**
+  With an uplink out of order, a commit that added or changed a static route over
+  it waited 30 seconds and was rolled back. Now the CLI prints a warning with the
+  route and the reason, and the console shows it next to "Keep change". The route
+  is added as soon as its next hop can be reached. A mistyped next hop gives the
+  same warning. While a static route is missing it is not redistributed, and a
+  learned route for the same destination is used. The warning is also in the
+  journal, and a peer that receives the configuration by config-sync reports its own
+  missing routes to the sender's journal.
+- **A rolled-back commit keeps routing sessions where it can.** If nothing but static
+  routes differs, the rollback reloads the routing daemon. If other routing settings
+  or interfaces differ, it restarts it. If the reload fails, it restarts it once and
+  says so; the same holds when `commit-confirm` reverts. If the routing daemon is not
+  running after a rollback, the error message says so.
 - Contributions now use the Developer Certificate of Origin (DCO) instead of
   a CLA: sign off each commit with `git commit -s`. The draft `CLA.md` and its
   workflow are removed; a `DCO` check verifies sign-offs on pull requests.

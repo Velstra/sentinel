@@ -115,6 +115,7 @@ pkgs.testers.runNixOSTest {
     def configure(*lines):
         status, output = try_configure(*lines)
         assert status == 0 and "commit ok" in output, output
+        return output
 
     def reaches(*targets, timeout=30):
         for target in targets:
@@ -184,13 +185,13 @@ pkgs.testers.runNixOSTest {
         cable(False)
         cable_out_checks(["203.0.114.1"], "203.0.115.0/24", "203.0.115.1")
         with subtest("a new route over the dead uplink"):
-            # wren waits 30 s for the kernel to take a new route. The commit is
-            # refused after that and must leave the box as it was.
-            status, output = try_configure("set protocols static 203.0.118.0/24 via 192.0.2.1")
-            assert status != 0 and "ROLLED BACK" in output, output
-            wren_stays_up()
+            # The commit is kept and names the route that has to wait.
+            before = main_pid()
+            output = configure("set protocols static 203.0.118.0/24 via 192.0.2.1")
+            assert "static route 203.0.118.0/24 via 192.0.2.1 is not in use" in output, output
+            assert before == main_pid()
             reaches("203.0.114.1", "203.0.115.1")
-            fw.fail("grep -F 203.0.118.0/24 /run/sentinel/wren.toml")
+            fw.succeed("grep -F 203.0.118.0/24 /run/sentinel/wren.toml")
             # Still there and waiting for the cable.
             fw.succeed("grep -F 203.0.113.0/24 /run/sentinel/wren.toml")
         with subtest("commit-confirm goes back to a route over the dead uplink"):
@@ -202,14 +203,12 @@ pkgs.testers.runNixOSTest {
             ]) + "\n"
             fw.succeed("printf %s " + shlex.quote(script) + " | sentinel configure 2>&1")
             fw.succeed("ip route show 203.0.113.0/24 | grep -F 198.51.100.1")
-            assert before == main_pid()
-            # The kernel refuses the old route now, so the reload fails after 30 s.
+            # The route has to wait for the cable again. That is a reload, not a restart.
             fw.execute("sentinel confirm-rollback")
             fw.wait_until_succeeds("grep -F 192.0.2.1 /run/sentinel/wren.toml"
                 " && ! systemctl is-active --quiet sentinel-confirm.service", timeout=120)
             fw.fail("systemctl is-failed --quiet sentinel-confirm.service")
-            assert before != main_pid(), "the daemon was restarted"
-            wren_stays_up()
+            assert before == main_pid()
             fw.fail("ip route show 203.0.113.0/24 | grep -F 198.51.100.1")
             reaches("203.0.114.1", "203.0.115.1")
         with subtest("cold boot without the cable"):
@@ -219,6 +218,38 @@ pkgs.testers.runNixOSTest {
         with subtest("cable back"):
             cable(True)
             reaches("203.0.113.1", "203.0.114.1", timeout=PASS + 15)
+            fw.succeed("ip route show 203.0.118.0/24 | grep -F 192.0.2.1")
+
+    with subtest("a refused route is rolled back without a restart"):
+        # Runs after the daemon has taken the route, and makes the reload fail.
+        fw.succeed(
+            "mkdir -p /run/systemd/system/wren.service.d",
+            "printf '[Service]\\nExecReload=/bin/sh -c \"! grep -qF 203.0.119.0/24 /run/sentinel/wren.toml\"\\n' > /run/systemd/system/wren.service.d/refuse.conf",
+            "systemctl daemon-reload",
+        )
+        before = main_pid()
+        status, output = try_configure("set protocols static 203.0.119.0/24 via 192.0.2.1")
+        assert status != 0 and "ROLLED BACK" in output, output
+        assert before == main_pid()
+        fw.fail("grep -F 203.0.119.0/24 /run/sentinel/wren.toml")
+        reaches("203.0.113.1", "203.0.114.1")
+
+    with subtest("a rollback that also puts an interface back restarts the daemon once"):
+        # Protocols read their interfaces when they start.
+        starts = "journalctl --no-pager -o cat -u wren.service | grep -c '^Started '"
+        count = int(fw.succeed(starts))
+        before = main_pid()
+        status, output = try_configure(
+            "set interface eth2 mtu 1400",
+            "set protocols static 203.0.119.0/24 via 192.0.2.1",
+        )
+        assert status != 0 and "ROLLED BACK" in output, output
+        assert "ROLLBACK INCOMPLETE" not in output, output
+        assert before != main_pid()
+        assert int(fw.succeed(starts)) == count + 1
+        fw.fail("ip link show eth2 | grep -F 'mtu 1400'")
+        reaches("203.0.113.1", "203.0.114.1")
+        fw.succeed("rm /run/systemd/system/wren.service.d/refuse.conf", "systemctl daemon-reload")
 
     with subtest("static IPv6 routes"):
         configure(
