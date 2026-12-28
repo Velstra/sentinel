@@ -62,6 +62,10 @@ says what an operator has to know **before** upgrading.
   interface called `sub<number>` or `vpn0<number>` needs another name if the server that
   uses these names runs.
 
+- **A PPPoE server needs more CPU for the same traffic**, because its subscribers are filtered
+  now. Where the CPU is the limit, expect about a quarter to two fifths less throughput
+  (measured on a virtual machine with one CPU; there is no number for real hardware).
+
 - **IPv6 is off on the links of VPN clients and PPPoE subscribers.** Neither server ever gave
   anybody an IPv6 address to use, and the PPPoE server no longer negotiates IPv6. What was
   there is the appliance's link-local address on each link, which reached nothing behind it.
