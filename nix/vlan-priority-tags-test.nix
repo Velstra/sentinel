@@ -3,10 +3,10 @@
 # it judges one that came without a tag, whatever the card does with tags.
 #
 # Every interface has a zone of its own that drops by default and accepts one port.
-# A host outside asks for that port and for SSH, on the firewall and on a host
-# behind it, without a tag and with up to three such tags, 802.1Q and 802.1ad. SSH
-# has to stay closed with all of them. The accepted port has to answer with up to
-# two; a frame with more may be dropped.
+# A host outside asks for that port and for SSH over IPv4, on every interface of the
+# firewall and, from wan0, on a host behind it, without a tag and with up to three
+# such tags, 802.1Q and 802.1ad. SSH has to stay closed with all of them. The
+# accepted port has to answer with up to two; a frame with more may be dropped.
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -140,6 +140,13 @@ pkgs.testers.runNixOSTest {
             if tags in allowed and not greeter:
                 problems.append(f"{what}, tags {name}: the accepted port does not answer")
 
+    def sshd_answers(when):
+        """Each host asks itself, which no rule judges: closed is not a missing sshd."""
+        with subtest(f"sshd answers at every address, {when}"):
+            for address in (*(address for _, address in LINKS.values()), "10.20.0.1"):
+                fw.succeed(f"${python} ${asker} {address} 22")
+            lan.succeed("${python} ${asker} 10.1.0.2 22")
+
     start_all()
     for machine in (fw, lan, outside):
         machine.wait_for_unit("multi-user.target")
@@ -183,6 +190,7 @@ pkgs.testers.runNixOSTest {
             outside.wait_until_succeeds(f"${python} ${asker} {address} 7000", timeout=60)
         outside.wait_until_succeeds("${python} ${asker} 10.1.0.2 7000", timeout=60)
 
+    sshd_answers("before")
     with subtest("to the firewall"):
         for link, (cable, address) in LINKS.items():
             judge(link, address, cable, TAGS, JUDGED)
@@ -191,6 +199,7 @@ pkgs.testers.runNixOSTest {
         judge("trunk0.20", "10.20.0.1", "trunk0", [*IN_VLAN, ((Q, 0),)], IN_VLAN)
     with subtest("through the firewall"):
         judge("wan0 to the LAN", "10.1.0.2", "wan0", TAGS, JUDGED)
+    sshd_answers("after")
 
     print("\n".join(problems))
     assert not problems, problems
