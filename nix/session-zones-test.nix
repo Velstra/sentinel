@@ -13,6 +13,8 @@ let
   lib = pkgs.lib;
   accepted = "5354";
   refused = "5353";
+  # Accepted from `two` only.
+  staff = "5355";
   # Bound to the session's link, so it needs no route and sends as soon as the
   # link is up.
   sender = pkgs.writeText "sender.py" ''
@@ -29,10 +31,38 @@ let
                     pass
         time.sleep(0.01)
   '';
+  # One datagram from `source`, which need not be an address of this host.
+  forge = pkgs.writeText "forge.py" ''
+    import socket, struct, sys
+    link, source, target, port = sys.argv[1:]
+    data = b"forged"
+    udp = struct.pack("!HHHH", 40000, int(port), 8 + len(data), 0) + data
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 0, 0, 0, 64, 17, 0,
+                     socket.inet_aton(source), socket.inet_aton(target))
+    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, link.encode())
+        s.sendto(ip + udp, (target, 0))
+  '';
+  # The same over IPv6, without an address of its own on the link.
+  forge6 = pkgs.writeText "forge6.py" ''
+    import socket, struct, sys
+    link, source, target, port = sys.argv[1:]
+    data = b"forged"
+    ends = [socket.inet_pton(socket.AF_INET6, a) for a in (source, target)]
+    head = struct.pack("!HHH", 40000, int(port), 8 + len(data))
+    total = sum(struct.unpack("!16H", b"".join(ends))) + 8 + len(data) + 17
+    total += sum(struct.unpack("!3H", head)) + sum(struct.unpack("!3H", data))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    udp = head + struct.pack("!H", ~total & 0xFFFF) + data
+    ip = struct.pack("!IHBB", 6 << 28, len(udp), 17, 64) + b"".join(ends)
+    with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x86DD)) as s:
+        s.sendto(ip + udp, (link, 0x86DD))
+  '';
   tunnelScript = pkgs.writeShellScript "session-zones-tunnel" ''
     if [ "$reason" = connect ]; then
       ${pkgs.iproute2}/bin/ip addr add "$INTERNAL_IP4_ADDRESS/32" dev "$TUNDEV"
-      ${pkgs.iproute2}/bin/ip link set dev "$TUNDEV" up
+      ${pkgs.iproute2}/bin/ip link set dev "$TUNDEV" mtu "$INTERNAL_IP4_MTU" up
     fi
   '';
   web = port: {
@@ -56,10 +86,22 @@ let
           table ip sessions {
             counter accepted { }
             counter refused { }
+            counter forged { }
             chain input {
+              type filter hook input priority filter;
+              udp sport 40000 udp dport { ${accepted}, ${staff} } counter name forged
+            }
+            chain sessions {
               type filter hook input priority filter;
               ip saddr { 10.90.0.0/24, 10.99.0.0/24 } udp dport ${accepted} counter name accepted
               ip saddr { 10.90.0.0/24, 10.99.0.0/24 } udp dport ${refused} counter name refused
+            }
+          }
+          table ip6 sessions {
+            counter forged { }
+            chain input {
+              type filter hook prerouting priority raw;
+              iifname { "vpn0*", "sub*" } counter name forged
             }
           }
         ''}
@@ -73,7 +115,7 @@ let
     networking.interfaces.eth1.ipv4.addresses = [{ address = "10.0.0.${host}"; prefixLength = 24; }];
     networking.interfaces.eth2.ipv4.addresses = lib.mkForce [ ];
     boot.kernelModules = [ "tun" "pppoe" ];
-    environment.systemPackages = [ pkgs.openconnect pkgs.curl pkgs.procps pkgs.ppp pkgs.python3 ];
+    environment.systemPackages = [ pkgs.openconnect pkgs.curl pkgs.procps pkgs.ppp pkgs.python3 pkgs.iperf3 ];
     systemd.services = web 7000 // web 7001;
   };
 in
@@ -110,7 +152,13 @@ pkgs.testers.runNixOSTest {
       networking.interfaces.eth1.ipv4.addresses = [{ address = "10.100.0.2"; prefixLength = 24; }];
       networking.defaultGateway = { address = "10.100.0.1"; interface = "eth1"; };
       environment.systemPackages = [ pkgs.nftables pkgs.curl ];
-      systemd.services = web 8080 // web 8081 // counters;
+      systemd.services = web 8080 // web 8081 // counters // {
+        iperf3 = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig.ExecStart = "${pkgs.iperf3}/bin/iperf3 -s";
+        };
+      };
     };
   };
   testScript = ''
@@ -141,7 +189,7 @@ pkgs.testers.runNixOSTest {
         return output
 
     def rule(name, **fields):
-        return [f"set firewall rule {name} {field.strip('_')} {value}" for field, value in fields.items()]
+        return [f"set firewall rule {name} {field.strip('_').replace('_', '-')} {value}" for field, value in fields.items()]
 
     configure(
         "set pki ca vpn-ca common-name vpn-ca",
@@ -155,6 +203,10 @@ pkgs.testers.runNixOSTest {
         *rule("people-web", from_="people", proto="tcp", port="8080", action="accept"),
         *rule("people-box", from_="people", proto="tcp", port="9090", action="accept"),
         *rule("people-udp", from_="people", proto="udp", port="${accepted}", action="accept"),
+        *rule("people-iperf", from_="people", proto="tcp", port="5201", action="accept"),
+        "set firewall group user-group staff user two",
+        *rule("staff-vpn", from_="people", source_group="staff", proto="udp", port="${staff}", action="accept"),
+        *rule("staff-pppoe", from_="people", source="10.90.0.50/32", proto="udp", port="${staff}", action="accept"),
         *rule("to-people", from_="lan", to="people", proto="tcp", port="7000", action="accept"),
         "set vpn openconnect certificate vpn-server",
         "set vpn openconnect pool 10.99.0.0/24",
@@ -168,6 +220,7 @@ pkgs.testers.runNixOSTest {
         "set services pppoe-server zone people",
         "set services pppoe-server user one password secret",
         "set services pppoe-server user two password secret",
+        "set services pppoe-server user two address 10.90.0.50",
         "set services pppoe-server user three password secret",
     )
     fw.wait_for_unit("ocserv.service")
@@ -255,6 +308,22 @@ pkgs.testers.runNixOSTest {
     def get(host, port):
         return f"curl -fsS --interface session --connect-timeout 3 --max-time 5 http://{host}:{port}/"
 
+    def spoofed():
+        said = fw.wait_until_succeeds("sentinel show firewall statistics | grep dropped_spoofed", timeout=60)
+        return int(said.split()[-1])
+
+    def forge(person, server, source):
+        for target in ("10.100.0.2", server.box):
+            for port in ("${accepted}", "${staff}"):
+                person.succeed(f"for i in 1 2 3; do python3 ${forge} session {source} {target} {port}; done")
+
+    def forged():
+        return {m.name: counted(m, "forged") for m in (fw, lanhost)}
+
+    def megabits(person, *options):
+        said = person.succeed("iperf3 -J -t 5 -c 10.100.0.2 --bind-dev session " + " ".join(options), timeout=60)
+        return json.loads(said)["end"]["sum_received"]["bits_per_second"] / 1e6
+
     def reaches_what_its_zone_accepts(person, server):
         person.wait_until_succeeds(get("10.100.0.2", 8080), timeout=30)
         person.succeed(get(server.box, 9090))
@@ -285,6 +354,53 @@ pkgs.testers.runNixOSTest {
             for link in server.links:
                 held = json.loads(fw.succeed(f"ip -j addr show dev {link}"))[0]["addr_info"]
                 assert [a["local"] for a in held] == [server.box], held
+
+        with subtest(f"{server.setting}: a session sends from its own address only"):
+            held = {p.name: up(p, server) for p in (one, two)}
+            before, refused = forged(), spoofed()
+            # Of the other session, of the LAN, of the appliance, of nobody.
+            sources = (held["two"], "10.100.0.7", server.box, "192.0.2.7")
+            for source in sources:
+                forge(one, server, source)
+            fw.wait_until_succeeds(
+                "test $(sentinel show firewall statistics | awk '/dropped_spoofed/ {print $NF}') "
+                f"-ge {refused + 12 * len(sources)}",
+                timeout=30,
+            )
+            assert forged() == before, f"{before}, then {forged()}"
+            # The same packets are accepted from the session that has the address.
+            forge(two, server, held["two"])
+            for machine in (fw, lanhost):
+                machine.wait_until_succeeds(
+                    f"nft list counter ip sessions forged | grep -q 'packets {before[machine.name] + 6} '",
+                    timeout=20,
+                )
+
+        with subtest(f"{server.setting}: no IPv6 from a session"):
+            # Else the kernel does not answer the question where a source is.
+            for family in ("ipv4", "ipv6"):
+                assert fw.succeed(f"cat /proc/sys/net/{family}/conf/{first}/forwarding").strip() == "1"
+            fw.succeed("ip -6 addr replace fd00:90::1/64 dev eth2 nodad")
+            refused = spoofed()
+            # The firewall does not look at the source of link-local ones.
+            for source in ("fd00:90::7", "fe80::7"):
+                one.succeed(f"for i in 1 2 3; do python3 ${forge6} session {source} fd00:90::1 ${accepted}; done")
+            fw.wait_until_succeeds(
+                "test $(sentinel show firewall statistics | awk '/dropped_spoofed/ {print $NF}') "
+                f"-ge {refused + 3}",
+                timeout=30,
+            )
+            assert fw.succeed(f"cat /proc/sys/net/ipv6/conf/{first}/disable_ipv6").strip() == "1"
+            fw.succeed("nft list counter ip6 sessions forged | grep -q 'packets 0 '")
+            fw.succeed("ip -6 addr del fd00:90::1/64 dev eth2")
+
+        with subtest(f"{server.setting}: every packet of a transfer passes that check"):
+            refused = spoofed()
+            speed = {"up": megabits(one), "down": megabits(one, "-R")}
+            print(f"SPEED {server.setting}: {speed}")
+            # Not a measurement: a stalled transfer shows as next to nothing.
+            assert min(speed.values()) > 2, speed
+            assert spoofed() == refused, "packets of the transfer count as forged"
 
         with subtest(f"{server.setting}: a new session on a link name that was used before"):
             hang_up(one, server)
@@ -353,6 +469,31 @@ pkgs.testers.runNixOSTest {
                 seen.setdefault(found[1], set()).add(found[2])
         openconnect, pppoe = {"10.99.0.1"}, {"10.90.0.1"}
         assert seen == {"vpn00": openconnect, "vpn01": openconnect, "sub0": pppoe, "sub1": pppoe}, seen
+
+    with subtest("on a box with EVPN, also without a zone"):
+        configure(
+            "delete vpn openconnect zone",
+            "set protocols router-id 10.100.0.1",
+            "set protocols bgp local-as 65001",
+            "set evpn vtep-ip 10.100.0.1",
+            "set evpn underlay-interface eth2",
+            "set evpn encapsulation vxlan",
+            "set evpn instance tenant evi 100",
+            "set evpn instance tenant vni 10100",
+            "set evpn instance tenant rt-import rt:65001:100",
+            "set evpn instance tenant rt-export rt:65001:100",
+        )
+        server = OpenConnect()
+        dial(one, server)
+        fw.succeed(f"sentinel await-session {server.links[0]}")
+        # Nothing a client sends is a packet of the tunnel between the boxes.
+        for source in ("10.100.0.2", up(one, server)):
+            one.succeed(f"for i in 1 2 3; do python3 ${forge} session {source} 10.100.0.1 4789; done")
+        statistics = fw.succeed("sentinel show firewall statistics")
+        assert re.search(r"overlay_decap\s+0\b", statistics), statistics
+        hang_up(one, server)
+        gone(server.links[0])
+        configure("delete evpn", "delete protocols bgp", "set vpn openconnect zone people")
 
     with subtest("no PPPoE session if pppd would skip the script that waits"):
         script = "/etc/sentinel/pppoe-session-pre-up"

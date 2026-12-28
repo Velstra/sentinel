@@ -79,6 +79,40 @@ fn every_possible_session_gets_the_policy_of_its_zone() {
     }
 }
 
+/// A client sends only from the address of its session, whatever its zone says about
+/// source validation, and the interfaces next to it in the zone are left alone.
+#[test]
+fn only_the_links_of_sessions_check_every_source() {
+    let shared = "zone = \"lan\"";
+    for toml in [
+        openconnect(shared),
+        openconnect(""),
+        pppoe(shared),
+        pppoe(""),
+    ] {
+        let appliance = appliance(&format!(
+            "{toml}[zone.lan]\nsource-validation = \"disable\"\n"
+        ));
+        let compiled = compile_with(&appliance, Schedules::All);
+        assert!(compiled.interfaces.len() > 1);
+        for link in &compiled.interfaces {
+            assert_eq!(link.strict_source, link.name != "eth0", "{}", link.name);
+            assert_eq!(link.vni, (link.name != "eth0").then_some(0));
+        }
+        let policies = compiled.policies.iter();
+        assert!(
+            policies
+                .map(|p| p.source_validation)
+                .all(|m| m == "disable")
+        );
+        // The agent refuses a key that it does not know, so it is named only there.
+        let written = toml::to_string(&compiled).unwrap();
+        let count = written.matches("strict_source = true").count();
+        assert_eq!(count, compiled.interfaces.len() - 1);
+        assert!(!written.contains("strict_source = false"));
+    }
+}
+
 #[test]
 fn without_a_zone_the_default_action_of_the_firewall_holds() {
     for toml in [openconnect(""), pppoe("")] {

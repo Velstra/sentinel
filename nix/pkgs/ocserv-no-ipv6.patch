@@ -1,10 +1,10 @@
-Give the tun device of a session no link-local address.
+Switch IPv6 off on the tun device of a session.
 
-The kernel gives a tun device a random one when it comes up, before any script
-of the server runs. No session uses it, and with it each login would bring this
-box an address that no rule of the firewall was written for
-(src/session_links.rs in sentinel). If the write fails, the session comes up
-with the address and the log says why.
+No session has IPv6. The kernel would give the device a random link-local address
+when it comes up, before any script of the server runs, and with it each login
+would bring this box an address that no rule of the firewall was written for
+(src/session_links.rs in sentinel). The kernel would also take IPv6 packets from a
+client. If the write fails, the session comes up with IPv6 and the log says why.
 
 It can go when ocserv has a setting for this (it has none in 1.6.1), or when the
 sessions get IPv6. If it does not apply to a new version, the build fails.
@@ -14,15 +14,15 @@ sessions get IPv6. If it does not apply to a new version, the build fails.
  }
  #elif defined(__linux__)
  /* Linux version */
-+static void os_no_link_local_addr(main_server_st *s, struct proc_st *proc)
++static void os_no_ipv6(main_server_st *s, struct proc_st *proc)
 +{
 +	char path[64 + IFNAMSIZ];
 +	int fd, e;
 +
-+	snprintf(path, sizeof(path), "/proc/sys/net/ipv6/conf/%s/addr_gen_mode",
++	snprintf(path, sizeof(path), "/proc/sys/net/ipv6/conf/%s/disable_ipv6",
 +		 proc->tun_lease.name);
 +	fd = open(path, O_WRONLY | O_CLOEXEC);
-+	/* Without IPv6 there is no such file and no such address. */
++	/* Without IPv6 there is no such file. */
 +	if (fd == -1 && errno == ENOENT)
 +		return;
 +	if (fd == -1 || write(fd, "1", 1) != 1) {
@@ -41,7 +41,7 @@ sessions get IPv6. If it does not apply to a new version, the build fails.
  	memcpy(proc->tun_lease.name, ifr.ifr_name, IFNAMSIZ);
  	mslog(s, proc, LOG_DEBUG, "assigning tun device %s",
  	      proc->tun_lease.name);
-+	os_no_link_local_addr(s, proc);
++	os_no_ipv6(s, proc);
  
  	/* we no longer use persistent tun */
  	if (ioctl(tunfd, TUNSETPERSIST, (void *)0) < 0) {

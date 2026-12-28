@@ -176,6 +176,8 @@ pub fn await_session(link: &str, config: &Path) -> Result<()> {
     let appliance = Appliance::load_active(config)
         .with_context(|| format!("{link}: session refused, whose link it is is not known"))?;
     crate::session_links::refuse_taken(&appliance, link)?;
+    switch_ipv6_off(link)
+        .with_context(|| format!("{link}: session refused, IPv6 cannot be switched off on it"))?;
     filtered_within(link, HOOK_WAIT).map_err(|why| {
         anyhow::anyhow!(
             "{link}: session refused, the firewall is not active on its link after {} s ({why}). \
@@ -183,6 +185,16 @@ pub fn await_session(link: &str, config: &Path) -> Result<()> {
             HOOK_WAIT.as_secs()
         )
     })
+}
+
+/// No session has IPv6. A client can send it all the same: `noipv6` only keeps pppd
+/// from negotiating it, and the kernel takes what comes.
+fn switch_ipv6_off(link: &str) -> std::io::Result<()> {
+    match std::fs::write(format!("/proc/sys/net/ipv6/conf/{link}/disable_ipv6"), "1") {
+        // The kernel has no IPv6, or the link is gone.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
 }
 
 /// Look at `link` until it is filtered, or give the reason why it is not after
