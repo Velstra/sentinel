@@ -48,10 +48,11 @@ REQUIRED_SAFETY_CHECKS = frozenset({
     "nat", "hairpin", "reject", "commit", "ntp", "bootfallback", "boothealth",
     "ipsec", "vti",
     "ha-pair", "ha-two-node", "ha-two-node-flow", "ha-napt-mixed-version",
-    # Audit 8b6181: the seeded first boot, the shipped closure, the CVE gate's
-    # own tests and imported legacy password hashes.
-    "image-first-boot", "image-first-boot-mke2fs", "image-closure", "image-gate-unit",
-    "seed-image-unit", "legacy-hash-login",
+    # Audit 8b6181: the seeded first boot, the shipped closure and imported
+    # legacy password hashes. The CVE gate's own tests and those of the seed
+    # image are members of host-checks.
+    "image-first-boot", "image-first-boot-mke2fs", "image-closure", "host-checks",
+    "legacy-hash-login",
     # The unseeded image's console setup: the only way into the release QCOW2
     # without a seed, and what keeps the factory image from offering a login.
     "console-setup", "console-setup-dhcp",

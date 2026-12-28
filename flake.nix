@@ -2281,10 +2281,11 @@
       # A check that needs no VM belongs in the list below rather than in the
       # catalog: a release has one job per exported check and at most 256 jobs.
       checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } [
-        "apps-evaluate" "boothealth-unit" "console-harness-unit" "contract"
-        "fabric-napt-unit" "ha-bound-unit" "legacy-filter-unit" "management-tls"
-        "react-ui" "source-cohort" "source-patches-unit" "state-growth-unit"
-        "test-registry" "uplink-ready-unit"
+        "apps-evaluate" "boothealth-unit" "console-ha-mode" "console-harness-unit"
+        "console-health" "console-layout" "contract" "fabric-napt-unit"
+        "ha-bound-unit" "image-gate-unit" "legacy-filter-unit" "management-tls"
+        "react-ui" "seed-image-unit" "source-cohort" "source-patches-unit"
+        "state-growth-unit" "test-registry" "uplink-ready-unit"
       ] {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
