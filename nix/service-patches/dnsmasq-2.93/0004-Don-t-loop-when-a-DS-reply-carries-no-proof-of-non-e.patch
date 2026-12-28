@@ -1,35 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: DL6ER <dl6er@dl6er.de>
-Date: Wed, 5 Aug 2026 19:18:07 +0200
-Subject: [PATCH] Don't loop when a DS reply carries no proof of non-existence
-
-A DS query answered with an unsigned NXDOMAIN which contains neither NSEC
-nor NSEC3 records leaves `dnssec_validate_reply()` without a proof of
-non-existence, so it falls back to `zone_status()` to find out whether the
-zone is unsigned. For a DS query, that returns `STAT_NEED_DS` for the very
-name whose DS we are resolving. The frec dependency graph then contains a
-cycle, the loop detection in `dnssec_validate()` catches it, and the query
-ends up `ABANDONED` without any log message explaining why.
-
-Treat this self-referential answer as insecure instead. It carries no
-information either way, and the existing handling of insecure DS replies
-already makes the right decision about it: unsigned is assumed for RFC-1918
-reverse names when `--bogus-priv` is set, and for domains served by a
-`--server=/domain/...` directive, everything else stays BOGUS.
-
-This is what breaks reverse lookups when a private range is delegated with
-`--rev-server` and DNSSEC is enabled. Validating the answer walks the chain
-of trust down to `10.in-addr.arpa`, which is above the delegated zone and
-therefore goes to the public upstream, and the public resolvers serve the
-RFC 6303 empty reverse zones locally, without any DNSSEC records to prove
-that they are unsigned. The existing `--bogus-priv` workaround for exactly
-this behavior was never reached because validation was abandoned first.
-
-Signed-off-by: DL6ER <dl6er@dl6er.de>
+Upstream commit: f031f5b4b3d2995d1fd990b34f11bb59cfa79d19
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=f031f5b4b3d2995d1fd990b34f11bb59cfa79d19
+Author: DL6ER
+Subject: Don't loop when a DS reply carries no proof of non-existence
 ---
- src/dnssec.c | 7 +++++++
- 1 file changed, 7 insertions(+)
-
 diff --git a/src/dnssec.c b/src/dnssec.c
 index 71c9bac..54de836 100644
 --- a/src/dnssec.c

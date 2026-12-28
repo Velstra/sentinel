@@ -1,21 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Fri, 4 Dec 2026 20:51:21 +0000
-Subject: [PATCH] Fix possible infinite loop to dhcpv6 tag-handling.
-
-It was possible for the same --dhcp-vendorclass or --dhcp-userclass option
-to match more than once and thus create a loop in the linked-list
-used to respresent the set of active tags, and put the code that read that
-into an infinite loop.
-
-Code to avoid this was in place, but the check got missed in a couple of
-places.
-
-Thanks to Dickson Wu <dickson.wu@certik.com> for spotting this.
+Upstream commit: 7d58e5dee570494b34e03b7f739cd12bdd6fb3b1
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=7d58e5dee570494b34e03b7f739cd12bdd6fb3b1
+Author: Simon Kelley
+Subject: Fix possible infinite loop to dhcpv6 tag-handling.
 ---
- src/rfc3315.c | 10 ++++++----
- 1 file changed, 6 insertions(+), 4 deletions(-)
-
 diff --git a/src/rfc3315.c b/src/rfc3315.c
 index 418c7fc..5e8b201 100644
 --- a/src/rfc3315.c

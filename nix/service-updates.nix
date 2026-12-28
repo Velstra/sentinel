@@ -46,10 +46,10 @@ in
 
   # 2.93 is the newest release; its fixes are only in upstream's git. This is
   # every commit there up to 952fc4a (2026-12-12) that repairs memory handling
-  # or DNSSEC validation, in upstream's order, as `git format-patch` wrote them,
-  # without the CHANGELOG hunks. Left out: features, speed, portability and
-  # smaller bugs, and cc32bce (connected sockets to the upstream servers) with
-  # its follow-ups 6aee2a4, d1bf2bf and 457b402.
+  # or DNSSEC validation, in upstream's order and without the CHANGELOG hunks.
+  # Each file names its commit; the full message is there. Left out: features,
+  # speed, portability and smaller bugs, and cc32bce (connected sockets to the
+  # upstream servers) with its follow-ups 6aee2a4, d1bf2bf and 457b402.
   # The whole set goes with the first release that contains 952fc4a.
   dnsmasq = assert pinned "dnsmasq" "2.93";
     prev.dnsmasq.overrideAttrs (old: {

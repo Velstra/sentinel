@@ -1,15 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Fri, 16 Oct 2026 23:04:00 +0100
-Subject: [PATCH] Fix off-by-one bounds check in DHCPv6 FQDN option.
-
-Thanks to Lucas Celant <lcelant@redhat.com> for spotting this.
-
-CVE-2026-93009 may apply.
+Upstream commit: a627a7847ffa50eefedfe8cf842522a2c12e36c4
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=a627a7847ffa50eefedfe8cf842522a2c12e36c4
+Author: Simon Kelley
+Subject: Fix off-by-one bounds check in DHCPv6 FQDN option.
 ---
- src/rfc3315.c | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
-
 diff --git a/src/rfc3315.c b/src/rfc3315.c
 index 2ac6f86..119be52 100644
 --- a/src/rfc3315.c

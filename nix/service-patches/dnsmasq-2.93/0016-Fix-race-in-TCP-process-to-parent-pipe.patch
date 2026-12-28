@@ -1,35 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Mon, 23 Nov 2026 16:29:17 +0000
-Subject: [PATCH] Fix race in TCP-process to parent pipe.
-
-The pipe from a TCP handler process to the main dnsmasq process
-is used to return information back to the main process, normally
-RRsets for caching, but other messages too. This all normally happens
-synchronously, but there's one situation where this is not true.
-
-If the TCP handler process last for too long, it is reaped by ALARM
-signal, and if the TCP handler process is working on DNSSEC
-validation which started in UDP mode, but got promoted to TCP,
-then a report of that fact gets sent to the main process so that
-the blocked UDP query can be released to fail. By it's nature this
-happens asynchronously and if the alarm signal interrupts whilst
-another message is being send down the pipe, the two messages get
-interleaved and garbage results. If this happens by accident
-the usual result to a crash, but it could be manipulated by an
-attacker to poison the cache or overwrite random memory.
-
-The fix is to block the alarm signals whilst other processes
-are sending messages down the pipe.
-
-Thanks to Daniel Wade for finding and analysing this problem.
+Upstream commit: 295d5467055ecdbad118748fde788c13d2966887
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=295d5467055ecdbad118748fde788c13d2966887
+Author: Simon Kelley
+Subject: Fix race in TCP-process to parent pipe.
 ---
- src/cache.c   |  2 ++
- src/dnsmasq.c | 23 +++++++++++++++++++++--
- src/dnsmasq.h |  1 +
- src/rfc1035.c | 12 ++++++++++--
- 4 files changed, 34 insertions(+), 4 deletions(-)
-
 diff --git a/src/cache.c b/src/cache.c
 index 6846cc7..4616696 100644
 --- a/src/cache.c

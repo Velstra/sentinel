@@ -1,25 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Tue, 20 Oct 2026 23:19:11 +0100
-Subject: [PATCH] Fix OOB heap write in blockdata_read()
-
-A flaw in the blockdata_read() function allows an attacker to overflow
-heap buffers. If memory allocation fails whilst reading data from
-an IPC pipe, some data is left unread in the pipe. This has the effect of
-desynchronising further reads from the pipe and allows an attacker
-to overflow a heap buffer.
-
-Note that the attack depends on running the dnsmasq process out of memory
-so that calls to malloc() begin to fail. This is difficult to do on
-most platforms, unless a small ulimit is set on the size of the
-dnsmasq process. This makes practical attacks somewhat difficult.
-
-Thanks to Michel Belleau for finding and characterising this vulnerability.
+Upstream commit: 738c0499881fdd046f4793ec99fdc945298cd152
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=738c0499881fdd046f4793ec99fdc945298cd152
+Author: Simon Kelley
+Subject: Fix OOB heap write in blockdata_read()
 ---
- src/blockdata.c | 87 +++++++++++++++++++++++++++++++------------------
- src/cache.c     | 15 +++++++--
- 2 files changed, 68 insertions(+), 34 deletions(-)
-
 diff --git a/src/blockdata.c b/src/blockdata.c
 index 79d30bf..a7ffadb 100644
 --- a/src/blockdata.c

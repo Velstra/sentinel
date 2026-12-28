@@ -1,17 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Dickson Wu <dickson.wu@certik.com>
-Date: Fri, 4 Dec 2026 21:04:42 +0000
-Subject: [PATCH] Fix 1-byte OOB read in edns0.c
-
-In edns0.c:482, check_source reads one byte beyond the allocated
-packet when a malformed upstream ECS reply reaches the
-buffer end under --add-subnet.
-
-Credit to Dickson Wu for the find and the patch.
+Upstream commit: c936b17bc7517863160722dd87b6ea046c3575b2
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=c936b17bc7517863160722dd87b6ea046c3575b2
+Author: Dickson Wu
+Subject: Fix 1-byte OOB read in edns0.c
 ---
- src/edns0.c | 9 ++++++---
- 1 file changed, 6 insertions(+), 3 deletions(-)
-
 diff --git a/src/edns0.c b/src/edns0.c
 index 94881c2..2a57751 100644
 --- a/src/edns0.c

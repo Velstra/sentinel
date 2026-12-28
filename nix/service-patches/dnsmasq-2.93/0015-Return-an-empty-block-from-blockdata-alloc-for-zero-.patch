@@ -1,23 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: DL6ER <dl6er@dl6er.de>
-Date: Mon, 26 Oct 2026 19:52:32 +0100
-Subject: [PATCH] Return an empty block from blockdata_alloc() for zero length.
-
-738c049 turned the allocation loop in blockdata_alloc_real() from
-do/while into for, so a zero length now returns NULL. find_soa() and
-extract_addresses() start the chain for an RR with
-blockdata_alloc(NULL, 0) and fill it with blockdata_expand(), so they
-now fail on every SOA and every RR that is not an address, e.g., MX,
-SRV, or SVCB, and those answers are no longer cached. A zero-length
-RR also no longer survives cache_recv_insert().
-
-Allocate one empty block for zero length, as before.
-
-Signed-off-by: DL6ER <dl6er@dl6er.de>
+Upstream commit: 10fbc39cf57220eb93f61ce282d7561750f8d29d
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=10fbc39cf57220eb93f61ce282d7561750f8d29d
+Author: DL6ER
+Subject: Return an empty block from blockdata_alloc() for zero length.
 ---
- src/blockdata.c | 12 ++++++++----
- 1 file changed, 8 insertions(+), 4 deletions(-)
-
 diff --git a/src/blockdata.c b/src/blockdata.c
 index a7ffadb..0414bf0 100644
 --- a/src/blockdata.c

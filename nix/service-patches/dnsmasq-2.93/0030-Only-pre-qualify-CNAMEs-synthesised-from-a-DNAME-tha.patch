@@ -1,31 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Oliver Zimmermann <mail@ozimmermann.com>
-Date: Mon, 7 Dec 2026 09:19:52 +0100
-Subject: [PATCH] Only pre-qualify CNAMEs synthesised from a DNAME that
- validated.
-
-dnssec_validate_reply() marked any CNAME that could have been
-synthesised from a DNAME in the answer section as validated, before
-and whether or not the DNAME itself validated. In a DS reply an
-unsigned RRset only makes the reply INSECURE, so a forged, unsigned
-"<parent> DNAME <unsigned zone>" plus a matching CNAME at the DS name
-was accepted as proof that the DS does not exist. A signed zone was
-then treated as unsigned and forged records for it were accepted,
-cached and returned. In ordinary replies the unauthenticated CNAME
-was cached as validated.
-
-Validate the DNAME RRsets in the answer section first, then
-pre-qualify only CNAMEs synthesised from a DNAME that validated as
-SECURE, limited to the DNAME's signature TTL, then validate the rest.
-Also reject a CNAME RRset with more than one RR when one of them is
-pre-qualified (RFC 2181 10.1), since the second one would otherwise
-inherit the pre-qualified status.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Upstream commit: cc7c34d791857fa7bde1773ff232bec6cda15fa4
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=cc7c34d791857fa7bde1773ff232bec6cda15fa4
+Author: Oliver Zimmermann
+Subject: Only pre-qualify CNAMEs synthesised from a DNAME that validated.
 ---
- src/dnssec.c | 235 +++++++++++++++++++++++++++++++--------------------
- 1 file changed, 145 insertions(+), 90 deletions(-)
-
 diff --git a/src/dnssec.c b/src/dnssec.c
 index 5e07137..1a8408f 100644
 --- a/src/dnssec.c

@@ -1,23 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Sat, 12 Dec 2026 16:59:08 +0000
-Subject: [PATCH] Fix DNSSEC validation for next_closest_encloser with opt-out
- bit set.
-
-RFC 5155 says:
-
-   The AD bit, as defined by [RFC4035], MUST NOT be set when returning a
-   response containing a closest (provable) encloser proof in which the
-   NSEC3 RR that covers the "next closer" name has the Opt-Out bit set.
-
-Implement this requirement.
-
-Thanks to Oliver Zimmermann for spotting the problem.
+Upstream commit: 952fc4af7793a7fdab7daaa24fa80d260c3dded0
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=952fc4af7793a7fdab7daaa24fa80d260c3dded0
+Author: Simon Kelley
+Subject: Fix DNSSEC validation for next_closest_encloser with opt-out bit set.
 ---
- src/dnsmasq.h |  1 +
- src/dnssec.c  | 41 +++++++++++++++++++++++++++++------------
- 2 files changed, 30 insertions(+), 12 deletions(-)
-
 diff --git a/src/dnsmasq.h b/src/dnsmasq.h
 index c4bcc82..73c0429 100644
 --- a/src/dnsmasq.h

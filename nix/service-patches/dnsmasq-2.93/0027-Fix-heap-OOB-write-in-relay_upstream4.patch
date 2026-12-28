@@ -1,20 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Wed, 9 Dec 2026 22:39:07 +0000
-Subject: [PATCH] Fix heap OOB write in relay_upstream4()
-
-With two --dhcp-split-relay=<iface-ip>,<server>,<uplink>
-entries sharing the local address, if the code fails to
-add the relay agent option whilst processing the first relay
-because the bugger is too small, it goes onto to write
-the relay agent option anyway whilst processing the second
-relay, thus overwriting the oacket buffer.
-
-Thanks to Copperfault LLC for finding this.
+Upstream commit: e243c6a6a33a5b1697a767967a807340b3c0b655
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=e243c6a6a33a5b1697a767967a807340b3c0b655
+Author: Simon Kelley
+Subject: Fix heap OOB write in relay_upstream4()
 ---
- src/rfc2131.c | 5 ++++-
- 1 file changed, 4 insertions(+), 1 deletion(-)
-
 diff --git a/src/rfc2131.c b/src/rfc2131.c
 index 9be11aa..5f9c775 100644
 --- a/src/rfc2131.c

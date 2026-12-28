@@ -1,17 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Fri, 16 Oct 2026 15:22:23 +0100
-Subject: [PATCH] Fix subdomain-test in find_soa()
-
-Do correct subdomain test, rather than a substring match.
-
-Thanks to Lucas Celant <lcelant@redhat.com> for spotting this.
-
-CVE-2026-93008 may apply.
+Upstream commit: 7719737f3687a2e8e98d8ede31e4f1a006f2deea
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=7719737f3687a2e8e98d8ede31e4f1a006f2deea
+Author: Simon Kelley
+Subject: Fix subdomain-test in find_soa()
 ---
- src/rfc1035.c | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
-
 diff --git a/src/rfc1035.c b/src/rfc1035.c
 index 633aa5b..d697896 100644
 --- a/src/rfc1035.c

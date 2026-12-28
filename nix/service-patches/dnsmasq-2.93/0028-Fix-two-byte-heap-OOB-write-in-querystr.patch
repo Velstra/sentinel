@@ -1,12 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: =?UTF-8?q?=C3=96zg=C3=BCn=20K=C3=BCltekin?= <ozgun@wakefield.co>
-Date: Sat, 12 Dec 2026 20:24:53 +0000
-Subject: [PATCH] Fix two byte heap OOB write in querystr.
-
+Upstream commit: dba2f524de97fc616ed2323a5c8112056bcd3a34
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=dba2f524de97fc616ed2323a5c8112056bcd3a34
+Author: Özgün Kültekin
+Subject: Fix two byte heap OOB write in querystr.
 ---
- src/cache.c | 6 ++----
- 1 file changed, 2 insertions(+), 4 deletions(-)
-
 diff --git a/src/cache.c b/src/cache.c
 index 4616696..2bda4f1 100644
 --- a/src/cache.c

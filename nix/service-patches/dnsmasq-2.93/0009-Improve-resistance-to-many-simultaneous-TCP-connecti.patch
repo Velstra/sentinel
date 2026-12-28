@@ -1,31 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Fri, 16 Oct 2026 20:58:00 +0100
-Subject: [PATCH] Improve resistance to many simultaneous TCP connections.
-
-Dnsmasq limits the number of simultaneous TCP connections,
-to avoid resource-exhaustion attacks. Once the limit if reached,
-dnsmasq stops accepting TCP connections from the kernel.
-
-When doing dnssec validation, the same resources are used to
-handle internally generated queries with large answers
-needed to validate incoming queries which can still arrive via UDP.
-If a dnsmasq daemon has reached the limit on incoming
-TCP connections then these queries will fail to validate needlessly.
-
-Bump the number of TCP-process resources by 50% when dnssec validation
-is enabled, and reserve the extra 50% only for internally-generated
-dnssec validation queries. This allows validation to continue even
-when dnsmasq is ignoring new TCP requests.
-
-Thanks to Lucas Celant <lcelant@redhat.com> for spotting this.
-
-CVE-2026-93007 may apply.
+Upstream commit: 11493fe2186f837aeda74e8bf7fae8b92773a498
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=11493fe2186f837aeda74e8bf7fae8b92773a498
+Author: Simon Kelley
+Subject: Improve resistance to many simultaneous TCP connections.
 ---
- src/dnsmasq.c | 33 ++++++++++++++++++++++++---------
- src/dnsmasq.h |  3 ++-
- 2 files changed, 26 insertions(+), 10 deletions(-)
-
 diff --git a/src/dnsmasq.c b/src/dnsmasq.c
 index adaa692..3337e01 100644
 --- a/src/dnsmasq.c

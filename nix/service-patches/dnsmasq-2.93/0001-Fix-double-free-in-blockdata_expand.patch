@@ -1,19 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Tue, 9 Jun 2026 22:11:21 +0100
-Subject: [PATCH] Fix double-free in blockdata_expand().
-
-If blockdata_expand() fails, it frees the existing block chain
-and returns zero. Each call to blockdata_expand() checks for the zero return,
-and calls blockdata_free() as part of its clean-up, resulting in
-a double-free and crash.
-
-Thanks to fallrig for finding this.
+Upstream commit: c310853907a09050fd9aaa71d459dda190d113e1
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=c310853907a09050fd9aaa71d459dda190d113e1
+Author: Simon Kelley
+Subject: Fix double-free in blockdata_expand().
 ---
- src/blockdata.c |  2 +-
- src/rfc1035.c   | 34 ++++++++++------------------------
- 2 files changed, 11 insertions(+), 25 deletions(-)
-
 diff --git a/src/blockdata.c b/src/blockdata.c
 index ebaa82f..79d30bf 100644
 --- a/src/blockdata.c

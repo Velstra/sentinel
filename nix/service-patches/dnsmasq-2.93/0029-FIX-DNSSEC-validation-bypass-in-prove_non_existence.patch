@@ -1,23 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Wed, 2 Dec 2026 15:59:34 +0000
-Subject: [PATCH] FIX DNSSEC validation bypass in prove_non_existence()
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-Fix DNSSEC validation bypass caused by failure to check the signer
-of RRSIG records for NSEC and NSEC3 records. This allows an attacker
-to downgrade any zone to insecure and thus bypass DNSSEC checks for
-any zone.
-
-Thanks to Dickson Wu, Özgün Kültekin, Oliver Zimmermann and Lin Ao for
-reporting this and for much assistance in authoring and testing
-the fix.
+Upstream commit: 644c709be0342282c8181b4a18f6c4bff69a1ac5
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=644c709be0342282c8181b4a18f6c4bff69a1ac5
+Author: Simon Kelley
+Subject: FIX DNSSEC validation bypass in prove_non_existence()
 ---
- src/dnssec.c | 246 +++++++++++++++++++++++++++++++++++----------------
- 1 file changed, 171 insertions(+), 75 deletions(-)
-
 diff --git a/src/dnssec.c b/src/dnssec.c
 index 29300f9..5e07137 100644
 --- a/src/dnssec.c

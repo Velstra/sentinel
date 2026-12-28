@@ -1,27 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simon Kelley <simon@thekelleys.org.uk>
-Date: Sat, 17 Oct 2026 01:05:16 +0100
-Subject: [PATCH] Fix DNS name buffer overflow.
-
-There are a couple of instances in the DNSSEC validation code where
-the code steps along a DNS name to remove some number if left-hand
-labels and replace them with * to make a wildcard. The name then
-gets passed to to_wire() to translate it in-place to the wire format.
-
-If external parameters dictate that all the labels are removed, and the name
-is of exactly the maximum size, then this causes to_wire() to overwrite the
-buffer by one byte.
-
-Having created the wildcard, move it to the start of the buffer to avoid
-this problem.
-
-Thanks to Lucas Celant <lcelant@redhat.com> for spotting this.
-
-CVE-2026-93011 may apply.
+Upstream commit: 145abca7f62a7744fb9aa742ac71e1c10af4cda7
+Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=145abca7f62a7744fb9aa742ac71e1c10af4cda7
+Author: Simon Kelley
+Subject: Fix DNS name buffer overflow.
 ---
- src/dnssec.c | 21 ++++++++++++---------
- 1 file changed, 12 insertions(+), 9 deletions(-)
-
 diff --git a/src/dnssec.c b/src/dnssec.c
 index 01b18b9..8b70aa4 100644
 --- a/src/dnssec.c
