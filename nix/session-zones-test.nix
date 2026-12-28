@@ -213,6 +213,8 @@ pkgs.testers.runNixOSTest {
             print(person.execute(f"cat /tmp/{link}.log")[1])
             print(fw.execute("journalctl -b -u ocserv -u sentinel-pppoe-server -t pppd --no-pager | tail -n 80")[1])
             raise
+        # For the answers to connections from the other side.
+        person.succeed(f"ip route replace 10.100.0.0/24 dev {link}")
         line = person.succeed(f"ip -4 -o addr show dev {link}")
         return line.split("inet ")[1].split()[0].split("/")[0]
 
@@ -333,6 +335,15 @@ pkgs.testers.runNixOSTest {
             gone(first)
             said = configure(f"set {server.setting} zone people")
             assert "it has no zone" not in said, said
+
+    with subtest("no PPPoE session if pppd would skip the script that waits"):
+        script = "/etc/sentinel/pppoe-session-pre-up"
+        fw.succeed(f"chown nobody {script}")
+        start(one, Pppoe())
+        fw.wait_until_succeeds(f"journalctl -b --no-pager | grep -qF '{script} is missing or not owned by root'", timeout=60)
+        hang_up(one, Pppoe())
+        fw.fail("ip -o link | grep -E ' sub[0-9]+:'")
+        fw.succeed(f"chown root {script}")
 
     with subtest("the counters would have seen a packet that gets through"):
         configure(*rule("people-udp-too", from_="people", proto="udp", port="${refused}", action="accept"))

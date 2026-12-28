@@ -978,10 +978,11 @@
               ExecStart = "${pkgs.writeShellScript "pppoe-session" ''
                 peer=/run/sentinel/ppp/peers/$1
                 if grep -q '^net-pre-up-script ' "$peer"; then
-                  # pppd goes on without a word when it cannot run a script.
+                  # pppd goes on without a script that it cannot run or that root
+                  # does not own.
                   for script in $(sed -n 's/^net-[a-z-]*-script //p' "$peer"); do
-                    if ! [ -x "$script" ]; then
-                      echo "<3>$1: $script is missing; the line stays down" >&2
+                    if ! [ -x "$script" -a -O "$script" ]; then
+                      echo "<3>$1: $script is missing or not owned by root; the line stays down" >&2
                       exit 1
                     fi
                   done
@@ -1003,6 +1004,7 @@
           # a HUP pppd dials again at once, after a TERM it exits and the unit dials
           # after a pause, which grows with every try. OBJECT_PID files the message
           # under the unit of pppd for `journalctl -u`.
+          environment.etc."sentinel/pppoe-pre-up".mode = "0555"; # a copy, owned by root
           environment.etc."sentinel/pppoe-pre-up".source = pkgs.writeShellScript "pppoe-pre-up" ''
             why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
             kill -TERM "$PPPD_PID"
@@ -1015,6 +1017,7 @@
           '';
           # The same for a session of the PPPoE server: end it unless its link is
           # filtered. The subscriber dials again by itself.
+          environment.etc."sentinel/pppoe-session-pre-up".mode = "0555"; # as above
           environment.etc."sentinel/pppoe-session-pre-up".source =
             pkgs.writeShellScript "pppoe-session-pre-up" ''
               why=$(${sentinel}/bin/sentinel await-session "$1" 2>&1) && exit
@@ -1030,9 +1033,13 @@
           # firewall knows the link of session <n> as `sub<n>`
           # (src/session_links.rs), so `unit <n>` becomes that name.
           environment.etc."sentinel/pppoe-session".source = pkgs.writeShellScript "pppoe-session-server" ''
-            # pppd goes on without a word when it cannot run a script.
-            if ! [ -x /etc/sentinel/pppoe-session-pre-up ]; then
-              echo "<3>session refused: /etc/sentinel/pppoe-session-pre-up is missing" >&2
+            # pppd goes on without a script that it cannot run or that root does
+            # not own.
+            script=/etc/sentinel/pppoe-session-pre-up
+            if ! [ -x "$script" -a -O "$script" ]; then
+              # `pppoe-server` closes stderr.
+              ${pkgs.util-linux}/bin/logger -t pppd -p daemon.err \
+                "session refused: $script is missing or not owned by root"
               exit 1
             fi
             args=()
