@@ -2456,6 +2456,7 @@
         dns-dnssec = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "dnssec"; };
         dns-dnssec-clock = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "clock"; };
         dns-secure-upstream = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "secure"; };
+        dns-secure-upstream-clock = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "secure-clock"; };
         dhcp-late-client-stateless = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; stateful = false; };
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
         # Audit 2026-11-27 P0-2: `to <zone>` fails closed (commit refused, boot neutralised).

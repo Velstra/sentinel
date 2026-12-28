@@ -1,5 +1,5 @@
 Upstream commit: 7d58e5dee570494b34e03b7f739cd12bdd6fb3b1
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=7d58e5dee570494b34e03b7f739cd12bdd6fb3b1
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix possible infinite loop to dhcpv6 tag-handling.
 ---

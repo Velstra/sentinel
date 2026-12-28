@@ -1,5 +1,5 @@
 Upstream commit: 644c709be0342282c8181b4a18f6c4bff69a1ac5
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=644c709be0342282c8181b4a18f6c4bff69a1ac5
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: FIX DNSSEC validation bypass in prove_non_existence()
 ---

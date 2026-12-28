@@ -5,7 +5,7 @@
 # stale, and from the day after `notBefore` (seconds since 1970) on.
 # `anchor.conf` names the root's key the way dnsmasq wants it, `root.positive`
 # the way systemd-resolved does. The same server answers DNS over TLS as `ns.plain`,
-# with the certificate `tls.pem`. The keys protect nothing outside the checks.
+# with the certificate `tls.pem`, valid as long as the signatures. The keys protect nothing outside the checks.
 { runCommand, bind, openssl, writeText, notBefore ? 1767139200 }:
 let
   zone = name: writeText "zone" ''
@@ -51,7 +51,7 @@ runCommand "dnssec-check-zones" { nativeBuildInputs = [ bind openssl ]; } ''
   test "$(wc -l < $out/anchor.conf)" = 1
   cp dsset-. $out/root.positive
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-    -days 20000 -subj /CN=ns.plain -addext subjectAltName=DNS:ns.plain \
+    -not_before "''${from}Z" -not_after 20900101000000Z -subj /CN=ns.plain -addext subjectAltName=DNS:ns.plain \
     -keyout $out/tls.key -out $out/tls.pem 2>/dev/null
   cat > $out/named.conf <<EOF
   tls local { cert-file "$out/tls.pem"; key-file "$out/tls.key"; };

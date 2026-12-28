@@ -1,5 +1,5 @@
 Upstream commit: baeb7430e26f9e1c0f08b763809305f1c54763f6
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=baeb7430e26f9e1c0f08b763809305f1c54763f6
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Martin Vlach
 Subject: Don't bump arrsize in poll_listen() until the realloc has succeeded.
 ---

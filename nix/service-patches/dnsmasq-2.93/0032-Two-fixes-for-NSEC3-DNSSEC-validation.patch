@@ -1,5 +1,5 @@
 Upstream commit: 212956a16a2a2336811af04591c0f0f06ec0af67
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=212956a16a2a2336811af04591c0f0f06ec0af67
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Oliver Zimmermann
 Subject: Two fixes for NSEC3 DNSSEC validation.
 ---

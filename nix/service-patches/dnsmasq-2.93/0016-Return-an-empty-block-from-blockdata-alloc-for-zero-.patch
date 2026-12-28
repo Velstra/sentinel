@@ -1,5 +1,5 @@
 Upstream commit: 10fbc39cf57220eb93f61ce282d7561750f8d29d
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=10fbc39cf57220eb93f61ce282d7561750f8d29d
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: DL6ER
 Subject: Return an empty block from blockdata_alloc() for zero length.
 ---

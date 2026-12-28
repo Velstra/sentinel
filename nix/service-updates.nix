@@ -49,7 +49,9 @@ in
   # or DNSSEC validation, in upstream's order and without the CHANGELOG hunks.
   # Each file names its commit; the full message is there. Left out: features,
   # speed, portability and smaller bugs, and cc32bce (connected sockets to the
-  # upstream servers) with its follow-ups 6aee2a4, d1bf2bf and 457b402.
+  # upstream servers) with its follow-ups 6aee2a4, d1bf2bf and 457b402. Also
+  # 91a02a1, which drops the root key 20326: IANA's root-anchors.xml, read on
+  # 2026-12-28, lists 20326 and 38696 as valid, neither with an end date.
   # The whole set goes with the first release that contains 952fc4a.
   dnsmasq = assert pinned "dnsmasq" "2.93";
     prev.dnsmasq.overrideAttrs (old: {

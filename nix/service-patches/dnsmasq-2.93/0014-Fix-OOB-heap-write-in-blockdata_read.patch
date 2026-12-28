@@ -1,5 +1,5 @@
 Upstream commit: 738c0499881fdd046f4793ec99fdc945298cd152
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=738c0499881fdd046f4793ec99fdc945298cd152
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix OOB heap write in blockdata_read()
 ---

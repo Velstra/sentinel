@@ -1,5 +1,5 @@
 Upstream commit: c310853907a09050fd9aaa71d459dda190d113e1
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=c310853907a09050fd9aaa71d459dda190d113e1
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix double-free in blockdata_expand().
 ---

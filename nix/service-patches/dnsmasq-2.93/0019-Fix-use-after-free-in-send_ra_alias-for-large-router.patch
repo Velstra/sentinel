@@ -1,5 +1,5 @@
 Upstream commit: 34b9f9117fcf4b16f206898624e7decb950182d1
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=34b9f9117fcf4b16f206898624e7decb950182d1
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Georgi Steffenhagen
 Subject: Fix use-after-free in send_ra_alias() for large router advertisements.
 ---

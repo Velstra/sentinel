@@ -1,5 +1,5 @@
 Upstream commit: c936b17bc7517863160722dd87b6ea046c3575b2
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=c936b17bc7517863160722dd87b6ea046c3575b2
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Dickson Wu
 Subject: Fix 1-byte OOB read in edns0.c
 ---

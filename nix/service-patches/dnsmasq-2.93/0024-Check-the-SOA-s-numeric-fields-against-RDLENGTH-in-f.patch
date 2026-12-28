@@ -1,5 +1,5 @@
 Upstream commit: 1f203d273382f9fd00fa9911d5b56dba066bafd0
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=1f203d273382f9fd00fa9911d5b56dba066bafd0
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: DL6ER
 Subject: Check the SOA's numeric fields against RDLENGTH in find_soa().
 ---

@@ -1,5 +1,5 @@
 Upstream commit: cc7c34d791857fa7bde1773ff232bec6cda15fa4
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=cc7c34d791857fa7bde1773ff232bec6cda15fa4
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Oliver Zimmermann
 Subject: Only pre-qualify CNAMEs synthesised from a DNAME that validated.
 ---

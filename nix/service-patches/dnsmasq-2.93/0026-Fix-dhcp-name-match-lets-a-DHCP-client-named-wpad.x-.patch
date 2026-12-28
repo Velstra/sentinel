@@ -1,5 +1,5 @@
 Upstream commit: 4f4c6e234006363cb2b721ea5afd1916a6c9fabb
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=4f4c6e234006363cb2b721ea5afd1916a6c9fabb
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Özgün Kültekin
 Subject: Fix dhcp-name-match lets a DHCP client named "wpad.x" register wpad.
 ---

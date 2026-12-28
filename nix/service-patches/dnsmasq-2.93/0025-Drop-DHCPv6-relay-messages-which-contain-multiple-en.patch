@@ -1,5 +1,5 @@
 Upstream commit: 8c43e4da4c92fab144c04d9805d76cd95bc18fab
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=8c43e4da4c92fab144c04d9805d76cd95bc18fab
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Drop DHCPv6 relay messages which contain multiple encapsulations.
 ---

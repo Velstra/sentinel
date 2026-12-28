@@ -1,5 +1,5 @@
 Upstream commit: 7719737f3687a2e8e98d8ede31e4f1a006f2deea
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=7719737f3687a2e8e98d8ede31e4f1a006f2deea
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix subdomain-test in find_soa()
 ---

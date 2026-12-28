@@ -10,9 +10,12 @@
 #   clock   DNSSEC on a box that boots with a clock so old that no signature is
 #           valid yet: names resolve, altered ones do not, and the box finds
 #           its time server by a signed name and gets the right time from it.
+#   secure-clock  the same boot with an encrypted upstream, whose certificate is
+#           not valid yet either: LAN names wait for the time, and resolve by
+#           themselves once the box has it.
 { pkgs, self, mode }:
 let
-  clock = mode == "clock";
+  clock = mode == "clock" || mode == "secure-clock";
   # An old clock is what systemd raises to the date of its own release, until
   # the kernel reads the hardware clock and sets it back. The signatures begin a
   # day after that date, so they are not valid yet with either.
@@ -154,11 +157,28 @@ pkgs.testers.runNixOSTest {
         "set services dns upstream 10.0.0.99",
         "set services dns serve-on eth1",
     ]
-    if MODE == "clock":
+    if MODE in ("clock", "secure-clock"):
         BASE += ["set services dns dnssec yes", "set services ntp upstream time.good"]
+    if MODE == "secure-clock":
+        BASE += ["set services dns secure-upstream tls://ns.plain"]
     configure(*BASE)
     fw.wait_for_unit("dnsmasq.service")
-    expect("www.plain A", lambda r, f, a: a == "10.9.9.9")
+    if MODE != "secure-clock":
+        expect("www.plain A", lambda r, f, a: a == "10.9.9.9")
+
+    VALID_FROM = ${toString oldestClock} + 86400
+
+    def now(machine):
+        return int(machine.succeed("date +%s"))
+
+    def boot_with_old_clock():
+        fw.shutdown()
+        fw.start()
+        fw.wait_for_unit("multi-user.target")
+        fw.wait_for_unit("dnsmasq.service")
+        fw.wait_for_unit("chronyd.service")
+        print("clock after the boot:", fw.succeed("date -u"))
+        assert now(fw) < VALID_FROM < now(upstream)
 
     if MODE == "dnssec":
         # The control: nobody validates yet, so the altered address comes back.
@@ -193,18 +213,7 @@ pkgs.testers.runNixOSTest {
         with subtest("validated answers are cached as well"):
             kept("good")
     elif MODE == "clock":
-        VALID_FROM = ${toString oldestClock} + 86400
-
-        def now(machine):
-            return int(machine.succeed("date +%s"))
-
-        fw.shutdown()
-        fw.start()
-        fw.wait_for_unit("multi-user.target")
-        fw.wait_for_unit("dnsmasq.service")
-        fw.wait_for_unit("chronyd.service")
-        print("clock after the boot:", fw.succeed("date -u"))
-        assert now(fw) < VALID_FROM < now(upstream)
+        boot_with_old_clock()
 
         with subtest("the box itself asks the configured upstream after a boot"):
             # resolved starts before Sentinel has written the upstreams.
@@ -232,6 +241,25 @@ pkgs.testers.runNixOSTest {
             expect("www.good A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" in f)
             assert ask("www.bad A")[0] == "SERVFAIL"
             fw.succeed("journalctl -b -u dnsmasq.service | grep -q 'now checking DNSSEC signature timestamps'")
+    elif MODE == "secure-clock":
+        boot_with_old_clock()
+        fw.wait_for_unit("sentinel-dnsproxy.service")
+
+        with subtest("the certificate is not valid yet, so no name resolves"):
+            for _ in range(5):
+                assert ask("www.plain A")[2] is None
+                client.sleep(2)
+            fw.succeed("journalctl -b -u sentinel-dnsproxy.service | grep -q 'not yet valid'")
+            assert now(fw) < VALID_FROM
+
+        with subtest("the box gets the time, and names resolve by themselves"):
+            started = {u: pid(u) for u in ("dnsmasq.service", "sentinel-dnsproxy.service")}
+            upstream.succeed("systemctl start chronyd.service")
+            fw.wait_until_succeeds(f"test $(date +%s) -gt {VALID_FROM}", timeout=300)
+            expect("www.good A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" in f)
+            expect("www.plain A", lambda r, f, a: a == "10.9.9.9")
+            expect("www.old A", lambda r, f, a: r == "SERVFAIL" and a is None)
+            assert started == {u: pid(u) for u in started}, "a service was restarted"
     else:
         with subtest("names resolve over DNS over TLS"):
             configure("set services dns secure-upstream tls://ns.plain")

@@ -1,5 +1,5 @@
 Upstream commit: 11493fe2186f837aeda74e8bf7fae8b92773a498
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=11493fe2186f837aeda74e8bf7fae8b92773a498
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Improve resistance to many simultaneous TCP connections.
 ---
