@@ -1,6 +1,10 @@
 # Sentinel 1.1.0 release notes
 
-<!-- Draft. Add one paragraph: what kind of release this is. -->
+1.1.0 brings new functions and changes some defaults, so read the steps below before you
+upgrade. New are shortest path bridging (experimental), zones for VPN clients and PPPoE
+subscribers, multihop BFD for BGP and the registration with a fabric controller. A commit
+now keeps a static route that cannot be used yet, and names it. The routing daemon is wren
+0.7.0.
 
 Everything that changed is listed in the
 [changelog](https://github.com/Velstra/sentinel/blob/main/CHANGELOG.md); this page
@@ -134,11 +138,18 @@ says what an operator has to know **before** upgrading.
   configuration and names the VLAN in `sentinel show system`, but refuses every commit
   until the zones are the same.
 
-<!-- Open: the other steps of 1.1.0. -->
+- **A BFD key that cannot be used stops every later commit.** That is a type without a key,
+  a key or key id without a type, an empty key, or a `simple` key over 16 bytes, under
+  `protocols bfd` or on a BGP neighbour. Such a configuration still boots, and BFD runs
+  without that key, as before. `sentinel show system` names the setting. In an HA pair, fix
+  it before the upgrade: an upgraded member does not take it from the other one.
 
 ## Known limitations
 
 - **EVPN does not carry traffic between boxes yet.** `commit` warns about it. See the
   [handbook](handbook/routing.md#evpn-one-tenant-network-across-several-boxes).
 
-<!-- Open: the other limits of 1.1.0. -->
+- **Shortest path bridging is experimental**, and `commit` refuses it on an HA pair and with
+  config-sync peers. See the [handbook](handbook/routing.md#spb).
+- **PIM is experimental.** Test that multicast really arrives, not only that the commit
+  succeeds.
