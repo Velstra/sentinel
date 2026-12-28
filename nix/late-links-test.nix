@@ -143,8 +143,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a link that is held until the data plane filters it"):
         fw.succeed("systemctl stop velstra.service && rm /sys/fs/bpf/velstra/links/*eth2")
+        count = starts() + 1
         fw.succeed("ip link set eth2 down && systemctl restart wren.service")
-        count = starts()
+        # The journal can be behind.
+        fw.wait_until_succeeds(f"[ $(journalctl -b -u wren.service -o cat --no-pager | grep -c '^Started Wren routing daemon') = {count} ]", timeout=30)
         fw.sleep(45)
         assert starts() == count and not is_adjacent()
         fw.succeed("systemctl start velstra.service")
