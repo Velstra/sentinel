@@ -46,9 +46,10 @@ set protocols static 192.168.50.0/24 via 10.0.0.254
 set protocols static 2001:db8:50::/48 via 2001:db8:0:1::254
 ```
 
-There is one static route per prefix and VRF. If a configuration file or an API
-document holds several for the same prefix, the last one is used, whatever their
-metrics and distances, and a commit warns about it. A second one with a higher
+There is one static route per prefix and VRF. If a configuration holds several
+for the same prefix, the last one is used, whatever their metrics and distances,
+and a commit warns about it. In the CLI this happens when the same network is
+written in two ways, such as `10.0.0.0/8` and `10.1.2.3/8`. A second one with a higher
 metric is not a backup: use [multi-WAN](multiwan.md) for a failover between
 uplinks. `distance` ranks a static route against routes to the same prefix from
 other protocols.

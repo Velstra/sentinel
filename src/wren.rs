@@ -811,7 +811,8 @@ fn static_metric(appliance: &Appliance, route: &StaticRoute) -> Option<u32> {
 /// Where a static route leads, as a message names it.
 fn static_target(route: &StaticRoute) -> String {
     match (&route.via, &route.dev) {
-        (Some(via), _) => format!("via {via}"),
+        (Some(via), Some(dev)) => format!("via {via} dev {dev}"),
+        (Some(via), None) => format!("via {via}"),
         (None, Some(dev)) => format!("dev {dev}"),
         (None, None) => "blackhole".to_owned(),
     }
@@ -2050,6 +2051,13 @@ via = "192.168.1.254"
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("3 routes"), "{found:?}");
         assert!(found[0].contains("the last one (dev eth0)"), "{found:?}");
+        // Two routes over one gateway address can differ only in the interface.
+        let over = |dev| format!("prefix = \"0.0.0.0/0\"\nvia = \"192.0.2.1\"\ndev = \"{dev}\"");
+        let found = warnings(&[&over("eth1"), &over("eth0")]);
+        assert!(
+            found[0].contains("the last one (via 192.0.2.1 dev eth0)"),
+            "{found:?}"
+        );
         // The same prefix in another routing table is another route.
         let blue = format!("{last}\nvrf = \"blue\"");
         assert_eq!(warnings(&[first, &blue, other]), Vec::<String>::new());
