@@ -182,7 +182,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `nat` | Packet translations and stateful reverse-path handling. |
 | `fwgroups` | address and port groups expand at compile time to the full sources × ports product |
 | `fwdomain` | Resolves domain-group membership for firewall matching. |
-| `fwschedule` | a rule with a weekly schedule is in the data plane **only** inside its window |
+| `fwschedule` | a rule with a weekly schedule is in the data plane **only** inside its window, in the configured time zone: after a boot nobody follows with a commit, when the window ends, and when the clock is set during the boot or later |
 | `v6exthdr` | IPv6 extension headers do not bypass a rule — the chain is walked to the real protocol |
 | `icmptype` | Matches ICMP and ICMPv6 rules by message type. |
 | `rulescope` | Scopes rules by ingress interface within a zone. |

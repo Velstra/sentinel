@@ -1894,6 +1894,9 @@ fn apply_boot(
         journal::note(journal::Severity::Error, "sentinel-boot", &refusal);
     }
 
+    // Rules with a schedule are compiled for the local time.
+    net::apply_timezone(&appliance);
+
     // Compile BOTH configs before writing either, so a compile error can't leave
     // a half-seeded system (velstra written, wren missing). Rendering is pure and
     // has no side effects, so this is the cheap point to fail atomically.
