@@ -7790,6 +7790,14 @@ impl Schedule {
 
     /// Whether the window is open right now, in the box's local time.
     pub fn is_active_now(&self) -> bool {
+        unsafe extern "C" {
+            fn tzset();
+        }
+        // `localtime_r` alone keeps the zone it read first, and this process may
+        // have set another one since.
+        // SAFETY: no arguments; it reads the environment, which only unit tests
+        // change.
+        unsafe { tzset() };
         // SAFETY: `localtime_r` fills a caller-owned `tm` from a `time_t`; both
         // pointers are valid for the call.
         let now = unsafe { libc::time(std::ptr::null_mut()) };

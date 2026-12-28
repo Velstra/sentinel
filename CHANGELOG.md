@@ -235,6 +235,12 @@
   with which it does not start either, counts as 150 while DNSSEC is on. A box
   that boots with an old clock still resolves names and finds its time servers;
   with `secure-upstream` names resolve once it has the time.
+- **Rules with a schedule keep to it after a reboot.** The timer that opens and
+  closes them ran only after a commit, so after a reboot they stayed as they were
+  at boot, and the boot judged their windows in UTC instead of the configured
+  time zone. The timers that refresh domain and feed groups, check VPN user
+  groups against the open sessions and record metrics did not run after a reboot
+  either.
 - **The appliance's own DNS lookups use the configured upstreams after a reboot
   too.** Its resolver starts before the configuration is applied and was not told
   about it, so until the next commit that changed the DNS settings it asked the

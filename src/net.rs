@@ -1525,8 +1525,9 @@ fn apply_identity_timer(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
 
 /// Install (and on a live apply, start) a timer rendered to `/run`, or stop and
 /// remove it when `body` is `None`. Writing under `/run/systemd/system` needs a
-/// `daemon-reload` before the unit can be (re)started; at boot systemd reads
-/// the freshly written unit on its own start.
+/// `daemon-reload` before the unit can be (re)started. At boot the file is only
+/// written: systemd has long read its units by then, and starting this one is
+/// for [`start_rendered_timers`].
 fn apply_dynamic_timer(
     path: &Path,
     unit: &str,
@@ -1557,6 +1558,37 @@ fn apply_dynamic_timer(
         }
     }
     Ok(())
+}
+
+/// The timers Sentinel renders, each with its file.
+const RENDERED_TIMERS: [(&str, &str); 4] = [
+    (FWSCHED_TIMER, FWSCHED_UNIT),
+    (FWDOMAIN_TIMER, FWDOMAIN_UNIT),
+    (IDENTITY_TIMER, IDENTITY_TIMER_UNIT),
+    (METRICS_TIMER, METRICS_TIMER_UNIT),
+];
+
+/// Start every rendered timer that does not run. Boot only writes the files,
+/// and `WantedBy=` does nothing for a unit nobody enables. A file is there
+/// exactly while the configuration needs its timer.
+fn start_rendered_timers() {
+    for (path, unit) in RENDERED_TIMERS {
+        if !Path::new(path).exists() || system::unit_active(unit) {
+            continue;
+        }
+        if let Err(e) = system::service_start(unit) {
+            eprintln!("warning: starting {unit} failed: {e}");
+            continue;
+        }
+        // The rules were compiled when the boot began. A window boundary or a
+        // corrected clock since then is nothing the timer will report. Queued:
+        // the re-apply waits for the lock the caller holds.
+        if unit == FWSCHED_UNIT
+            && let Err(e) = system::service_start_nowait(FWSCHED_SERVICE)
+        {
+            eprintln!("warning: queueing {FWSCHED_SERVICE} failed: {e}");
+        }
+    }
 }
 
 const NAT64_DIR: &str = "/run/sentinel/nat64";
@@ -1964,7 +1996,7 @@ fn apply_alerts(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
 /// start) the dynamic `sentinel-fwsched.timer` when any rule has a schedule, or
 /// stop + remove it when none do. Writing under `/run/systemd/system` needs a
 /// `daemon-reload` before the unit can be (re)started. Live only touches units; at
-/// boot systemd reads the freshly written unit on its own start.
+/// boot [`start_rendered_timers`] starts it later.
 fn apply_fwsched(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     apply_dynamic_timer(
         Path::new(FWSCHED_TIMER),
@@ -4784,7 +4816,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     // Port/ListenAddress drop-in; sshd (re)started only in Live mode.
     apply_ssh(appliance, mode)?;
     apply_console(appliance, mode)?;
-    apply_locale(appliance)?;
+    apply_locale(appliance, mode)?;
     apply_metrics(appliance, mode)?;
     apply_dnsproxy(appliance, mode)?;
     apply_policy_routes(appliance, mode)?;
@@ -4921,6 +4953,8 @@ fn remove_foreign_addresses(appliance: &Appliance) -> Result<()> {
 /// are already up), while at boot the dedicated `sentinel-boot-late` unit (ordered
 /// after systemd-networkd) re-applies it.
 pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
+    // First: rules with a schedule do not depend on anything below.
+    start_rendered_timers();
     // PPPoE clients (pppd peer options + secrets + the MSS-clamp ruleset). This
     // *starts* the `sentinel-pppoe@` sessions, so it belongs after networkd (the
     // pppd discovery needs the parent NIC up) and out of the early sentinel-boot:
@@ -5570,10 +5604,10 @@ const LOCALE_CONF: &str = "/run/systemd/locale.conf";
 /// setting.
 /// Public entry point for the console-only re-apply (`sentinel apply-console`).
 pub fn apply_console_settings(appliance: &Appliance) -> Result<()> {
-    apply_locale(appliance)
+    apply_locale(appliance, ApplyMode::Live)
 }
 
-fn apply_locale(appliance: &Appliance) -> Result<()> {
+fn apply_locale(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     let sys = &appliance.system;
     // Loaded in both modes, not just live. The file below is under /run, which
     // is a tmpfs, and this runs after systemd-vconsole-setup has already read
@@ -5589,16 +5623,23 @@ fn apply_locale(appliance: &Appliance) -> Result<()> {
     if let Some(l) = &sys.locale {
         system::install_file(Path::new(LOCALE_CONF), &format!("LANG={l}\n"))?;
     }
-    // The timezone is a symlink `timedatectl` owns, so there is no drop-in to
-    // write — the call is the whole of it. Same reasoning as the keymap: on an
-    // image-based appliance /etc does not survive, so it has to be set every
-    // boot, not only when an operator commits.
-    if let Some(tz) = &sys.timezone
+    // Boot has set it already, before it compiled the rules.
+    if mode == ApplyMode::Live {
+        apply_timezone(appliance);
+    }
+    Ok(())
+}
+
+/// The timezone is a symlink `timedatectl` owns, so there is no drop-in to
+/// write — the call is the whole of it. Same reasoning as the keymap: on an
+/// image-based appliance /etc does not survive, so it has to be set every
+/// boot, not only when an operator commits.
+pub fn apply_timezone(appliance: &Appliance) {
+    if let Some(tz) = &appliance.system.timezone
         && let Err(e) = system::set_timezone(tz)
     {
         eprintln!("warning: setting timezone {tz} failed: {e}");
     }
-    Ok(())
 }
 
 fn apply_console(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
