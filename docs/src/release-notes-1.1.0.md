@@ -73,9 +73,9 @@ says what an operator has to know **before** upgrading.
   address instead: `local-address` for PPPoE, the first address of `pool` for the VPN.
 
 - **A VPN client or PPPoE subscriber can send only from the address of its session.** A
-  network behind one has to be translated to that address there, or needs a static route
-  through the link of the session. Other packets are dropped and counted as `dropped_spoofed`
-  in `sentinel show firewall statistics`.
+  network behind one has to be translated to that address there. For a PPPoE subscriber a
+  static route `via` its fixed `address` does it too. Other packets are dropped and counted
+  as `dropped_spoofed` in `sentinel show firewall statistics`.
 
 - **Certificates without a subject alternative name need a new issue.** Sentinel no
   longer connects to a server whose certificate names its host only in the common

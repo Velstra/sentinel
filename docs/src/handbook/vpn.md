@@ -104,7 +104,7 @@ set firewall zone firewall local true
 
 A client gets its tunnel only once the firewall is active on it. Until then its user has entered the password already and sees the client still connecting, usually for a second or two, and for up to about ten if many log in at the same moment. There is nothing to do but wait; the tunnel then works at once. While `velstra.service` does not run, or after 20 seconds without success, the login is refused, and `journalctl -u ocserv` says why. Only on a box where no interface has a zone, so that no firewall runs at all, are the clients not filtered; `commit` says so.
 
-A client can send only from the address of its session, whatever `source-validation` its zone has. A network behind a client has to be translated to that address on the client, or needs a static route through the link of the session. What comes from any other source is dropped and counted as `dropped_spoofed`. This needs routing, which is on unless `system sysctl net.ipv4.ip_forward` switches it off. Clients get IPv4 only, and IPv6 packets from them are dropped.
+Where the firewall runs, a client can send only from the address of its session, whatever `source-validation` its zone has. A network behind a client has to be translated to that address on the client. What comes from any other source is dropped and counted as `dropped_spoofed`. This needs routing, which is on unless `system sysctl net.ipv4.ip_forward` switches it off. Clients get IPv4 only, and IPv6 packets from them are dropped.
 
 At most 128 clients can be connected at once. Their links are called `vpn00` to `vpn0127`; no interface may have one of these names.
 

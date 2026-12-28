@@ -31,11 +31,12 @@ let
                     pass
         time.sleep(0.01)
   '';
-  # One datagram from `source`, which need not be an address of this host.
+  # One datagram from `source`, which need not be an address of this host. What is in
+  # it can be given in hex.
   forge = pkgs.writeText "forge.py" ''
     import socket, struct, sys
-    link, source, target, port = sys.argv[1:]
-    data = b"forged"
+    link, source, target, port, *data = sys.argv[1:]
+    data = bytes.fromhex(data[0]) if data else b"forged"
     udp = struct.pack("!HHHH", 40000, int(port), 8 + len(data), 0) + data
     ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 0, 0, 0, 64, 17, 0,
                      socket.inet_aton(source), socket.inet_aton(target))
@@ -140,7 +141,7 @@ pkgs.testers.runNixOSTest {
       };
       boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
       boot.kernelModules = [ "tun" ];
-      environment.systemPackages = [ pkgs.openssl pkgs.nftables ];
+      environment.systemPackages = [ pkgs.openssl pkgs.nftables pkgs.bpftools ];
       systemd.services = web 9090 // web 9091 // counters;
     };
     one = person "2";
@@ -151,7 +152,7 @@ pkgs.testers.runNixOSTest {
       virtualisation.memorySize = 768;
       networking.interfaces.eth1.ipv4.addresses = [{ address = "10.100.0.2"; prefixLength = 24; }];
       networking.defaultGateway = { address = "10.100.0.1"; interface = "eth1"; };
-      environment.systemPackages = [ pkgs.nftables pkgs.curl ];
+      environment.systemPackages = [ pkgs.nftables pkgs.curl pkgs.python3 ];
       systemd.services = web 8080 // web 8081 // counters // {
         iperf3 = {
           wantedBy = [ "multi-user.target" ];
@@ -308,9 +309,12 @@ pkgs.testers.runNixOSTest {
     def get(host, port):
         return f"curl -fsS --interface session --connect-timeout 3 --max-time 5 http://{host}:{port}/"
 
-    def spoofed():
-        said = fw.wait_until_succeeds("sentinel show firewall statistics | grep dropped_spoofed", timeout=60)
+    def statistic(name):
+        said = fw.wait_until_succeeds(f"sentinel show firewall statistics | grep -w {name}", timeout=60)
         return int(said.split()[-1])
+
+    def spoofed():
+        return statistic("dropped_spoofed")
 
     def forge(person, server, source):
         for target in ("10.100.0.2", server.box):
@@ -375,6 +379,22 @@ pkgs.testers.runNixOSTest {
                     f"nft list counter ip sessions forged | grep -q 'packets {before[machine.name] + 6} '",
                     timeout=20,
                 )
+
+        if server.program == "pppd":
+            with subtest("a network behind a subscriber, routed to its fixed address"):
+                two.succeed("ip addr add 192.168.77.1/32 dev lo")
+                there = "curl -fsS --connect-timeout 3 --max-time 5 http://192.168.77.1:7000/"
+                lanhost.fail(there)
+                configure(
+                    "set protocols static 192.168.77.0/24 via 10.90.0.50",
+                    *rule("to-network", from_="lan", destination="192.168.77.0/24", proto="tcp", port="7000", action="accept"),
+                )
+                lanhost.wait_until_succeeds(there, timeout=60)
+                hang_up(two, server)
+                gone(second)
+                dial(two, server)
+                lanhost.wait_until_succeeds(there, timeout=60)
+                nothing_refused_got_through()
 
         with subtest(f"{server.setting}: no IPv6 from a session"):
             # Else the kernel does not answer the question where a source is.
@@ -486,11 +506,20 @@ pkgs.testers.runNixOSTest {
         server = OpenConnect()
         dial(one, server)
         fw.succeed(f"sentinel await-session {server.links[0]}")
-        # Nothing a client sends is a packet of the tunnel between the boxes.
-        for source in ("10.100.0.2", up(one, server)):
-            one.succeed(f"for i in 1 2 3; do python3 ${forge} session {source} 10.100.0.1 4789; done")
-        statistics = fw.succeed("sentinel show firewall statistics")
-        assert re.search(r"overlay_decap\s+0\b", statistics), statistics
+        # The other box of the tunnel, as if it had announced an address.
+        fw.succeed("bpftool map update name VTEP_PEERS key 10 100 0 2 value 1")
+        # A packet of the tunnel, for a segment that is not here: whoever is believed
+        # to be the other box is told apart by the counter it ends in.
+        packet = "0800000000abcd00" + "ff" * 6 + "020000000001" + "0800" + "00" * 46
+        def tunnel(machine, link):
+            before = [statistic(f"overlay_drop_{why}") for why in ("vni", "untrusted")]
+            machine.succeed(f"for i in 1 2 3; do python3 ${forge} {link} 10.100.0.2 10.100.0.1 4789 {packet}; done")
+            time.sleep(8)
+            after = [statistic(f"overlay_drop_{why}") for why in ("vni", "untrusted")]
+            return [now - then for now, then in zip(after, before)]
+        assert (got := tunnel(lanhost, "eth1")) == [3, 0], got
+        assert (got := tunnel(one, "session")) == [0, 3], got
+        assert statistic("overlay_decap") == 0
         hang_up(one, server)
         gone(server.links[0])
         configure("delete evpn", "delete protocols bgp", "set vpn openconnect zone people")
