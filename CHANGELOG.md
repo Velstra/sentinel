@@ -42,7 +42,7 @@
   whose routing daemon predates SPB refuses `protocols spb`; one whose agent
   predates it runs the control plane only and refuses attachments and table
   sizes.
-  The fabric pin moves to 1f27efa.
+  The fabric pin moves to c9ebfac.
 
 - **SPB region settings and the agreement protocol** (`protocols spb`).
   - `mcid-name`, `mcid-revision` and `spvid-pool` describe the SPT region and
