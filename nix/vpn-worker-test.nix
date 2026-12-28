@@ -100,15 +100,19 @@ pkgs.testers.runNixOSTest {
                               "-w '%{size_download}' http://10.99.0.1:9090/large")
         assert size == "20000000", size
 
+    def connected(timeout=60):
+        try:
+            client.wait_until_succeeds("ip -4 addr show dev tun0 | grep -q 'inet 10.99.0'", timeout=timeout)
+        except Exception:
+            print(client.execute("cat /tmp/oc.log; ip neigh; ss -tnpo; ps axo pid,etimes,stat,wchan:30,args | grep openconnect")[1])
+            print(journal(), fw.execute("ip neigh; ss -tnpo")[1])
+            raise
+        carries_traffic()
+
     def session(*options):
         """Log in, use the tunnel, and give the worker of the session."""
         dial(*options)
-        try:
-            client.wait_until_succeeds("ip -4 addr show dev tun0 | grep -q 'inet 10.99.0'", timeout=60)
-        except Exception:
-            print(client.execute("cat /tmp/oc.log")[1], journal())
-            raise
-        carries_traffic()
+        connected()
         workers = fw.succeed("pgrep -x ocserv-worker").split()
         assert len(workers) == 1, workers
         return workers[0]
@@ -196,8 +200,7 @@ pkgs.testers.runNixOSTest {
             f"--script ${tunnelScript} --servercert pin-sha256:{pin} "
             "https://10.0.0.1:443 >/tmp/oc.log 2>&1; sleep 1; done >/dev/null 2>&1 &"
         )
-        client.wait_until_succeeds("ip -4 addr show dev tun0 | grep -q 'inet 10.99.0'", timeout=300)
-        carries_traffic()
+        connected(timeout=300)
         holds_nothing(fw.succeed("pgrep -x ocserv-worker").split()[0])
         no_worker_died()
   '';
