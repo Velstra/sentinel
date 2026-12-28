@@ -2280,13 +2280,16 @@
       #
       # A check that needs no VM belongs in the list below rather than in the
       # catalog: a release has one job per exported check and at most 256 jobs.
-      checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } [
-        "apps-evaluate" "boothealth-unit" "console-ha-mode" "console-harness-unit"
-        "console-health" "console-layout" "contract" "fabric-napt-unit"
-        "ha-bound-unit" "image-gate-unit" "legacy-filter-unit" "management-tls"
-        "react-ui" "seed-image-unit" "source-cohort" "source-patches-unit"
-        "state-growth-unit" "test-registry" "uplink-ready-unit"
-      ] {
+      checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } {
+        host-checks = [
+          "apps-evaluate" "boothealth-unit" "console-ha-mode" "console-harness-unit"
+          "console-health" "console-layout" "contract" "fabric-napt-unit"
+          "ha-bound-unit" "image-gate-unit" "legacy-filter-unit" "management-tls"
+          "react-ui" "seed-image-unit" "source-cohort" "source-patches-unit"
+          "state-growth-unit" "test-registry" "uplink-ready-unit"
+        ];
+        security-floors = [ "image-security-floor" "initrd-security-floor" "iso-security-floor" ];
+      } {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
         # while the pinned wren and agent both carry SPB; a null name leaves

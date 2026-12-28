@@ -20,7 +20,7 @@ flowchart LR
 
 The flake, not a count copied here, defines the suite, including fixtures whose wiring and pins are still being integrated. A fixture file or standalone receipt does not mean the published package exposes it or uses the tested cohort; a configured check is not a passing test or release certificate.
 
-A release and a full regression run start one job per exported check, and GitHub allows 256 jobs in one matrix. `host-checks` therefore holds the small checks that need no VM (`nix/host-checks.nix`; the flake lists its members), and Public CI refuses a commit whose checks no longer fit. `nix eval --json .#checks.x86_64-linux.host-checks.members` prints the members.
+A release and a full regression run start one job per exported check, and GitHub allows 256 jobs in one matrix. `host-checks` therefore holds the small checks that need no VM, and `security-floors` those that read the package versions out of the image and the ISO (`nix/host-checks.nix`; the flake lists their members), and Public CI refuses a commit whose checks no longer fit. `nix eval --json .#checks.x86_64-linux.host-checks.members` prints the members.
 
 ## Merge gates
 
