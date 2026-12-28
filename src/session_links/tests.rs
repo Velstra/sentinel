@@ -215,6 +215,15 @@ fn an_interface_cannot_have_the_name_of_a_session() {
         let mut links = links(&booted);
         let interface = links.iter().find(|(n, _)| n == name).unwrap();
         assert_ne!(interface.1, 0, "it keeps its own zone");
+        // While the interface is absent a server can give a session its name.
+        let error = refuse_taken(&booted, name).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("session refused"),
+            "{error:#}"
+        );
+        for free in filtered(&booted)[0].links(&booted) {
+            refuse_taken(&booted, &free).unwrap();
+        }
         let sessions = filtered(&booted)[0].sessions;
         links.sort();
         links.dedup_by(|a, b| a.0 == b.0);

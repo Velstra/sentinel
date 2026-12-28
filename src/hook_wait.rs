@@ -108,14 +108,7 @@ const ABSENT: &str = "the link does not exist";
 
 /// Whether the data plane filters `link` now, else the reason why not.
 pub(crate) fn filtered(link: &str) -> Result<(), String> {
-    // The hooks first: the agent answers only once it is through with a change.
-    let hooks = hooked(link, &agent_config()?);
-    if hooks.as_ref().is_err_and(|why| why == ABSENT) {
-        return hooks;
-    }
-    // An agent that is not ready is the better reason.
-    firewall_ready(&crate::velstra::query("status"))?;
-    hooks
+    filtered_within(link, Duration::ZERO)
 }
 
 fn agent_config() -> Result<String, String> {
@@ -179,7 +172,10 @@ pub fn await_hooks(link: &str) -> Result<()> {
 /// subscriber once the link of the session exists, before it carries anything
 /// ([`crate::session_links`]). An error means that the link is not filtered, and
 /// the caller has to refuse the session.
-pub fn await_session(link: &str) -> Result<()> {
+pub fn await_session(link: &str, config: &Path) -> Result<()> {
+    let appliance = Appliance::load_active(config)
+        .with_context(|| format!("{link}: session refused, whose link it is is not known"))?;
+    crate::session_links::refuse_taken(&appliance, link)?;
     filtered_within(link, HOOK_WAIT).map_err(|why| {
         anyhow::anyhow!(
             "{link}: session refused, the firewall is not active on its link after {} s ({why}). \
@@ -192,10 +188,33 @@ pub fn await_session(link: &str) -> Result<()> {
 /// Look at `link` until it is filtered, or give the reason why it is not after
 /// `patience`.
 fn filtered_within(link: &str, patience: Duration) -> Result<(), String> {
+    look_until(
+        patience,
+        || hooked(link, &agent_config()?),
+        || firewall_ready(&crate::velstra::query("status")),
+    )
+}
+
+/// The kernel is asked at every look, the agent only once the hooks are there:
+/// many links may wait at the same time for an agent that is at work.
+fn look_until(
+    patience: Duration,
+    mut hooks: impl FnMut() -> Result<(), String>,
+    mut agent: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
     let start = Instant::now();
     loop {
-        let state = filtered(link);
-        if state.is_ok() || start.elapsed() >= patience {
+        // The hooks first: the agent answers only once it is through with a change.
+        let hooks = hooks();
+        let last = start.elapsed() >= patience;
+        let absent = hooks.as_ref().is_err_and(|why| why == ABSENT);
+        // An agent that is not ready is the better reason to give in the end.
+        let state = if hooks.is_ok() || (last && !absent) {
+            agent().and(hooks)
+        } else {
+            hooks
+        };
+        if state.is_ok() || last {
             return state;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -853,6 +872,44 @@ zone = "lan"
             let why = enough(needs, hooks).unwrap_err();
             assert!(why.contains("has not hooked"), "{why}");
         }
+    }
+
+    #[test]
+    fn the_agent_is_asked_once_the_hooks_are_there_and_for_the_last_reason() {
+        let missing = || Err::<(), _>("the firewall has not hooked it".to_owned());
+        let busy = || Err::<(), _>("Updating".to_owned());
+        let patience = Duration::from_millis(250);
+
+        // Hooked at the third look: one question.
+        let (mut looks, mut asked) = (0, 0);
+        let hooks = || {
+            looks += 1;
+            if looks < 3 { missing() } else { Ok(()) }
+        };
+        let agent = || {
+            asked += 1;
+            Ok(())
+        };
+        assert_eq!(look_until(Duration::from_secs(60), hooks, agent), Ok(()));
+        assert_eq!((looks, asked), (3, 1));
+
+        // Never hooked: one question at the end, and its answer is the reason.
+        let mut asked = 0;
+        let agent = || {
+            asked += 1;
+            busy()
+        };
+        assert_eq!(look_until(patience, missing, agent), busy());
+        assert_eq!(asked, 1);
+        assert_eq!(look_until(patience, missing, || Ok(())), missing());
+
+        // Hooked, and the agent is not ready: not filtered.
+        assert_eq!(look_until(Duration::ZERO, || Ok(()), busy), busy());
+
+        // A link that is not there is no question for the agent.
+        let gone = || Err::<(), _>(ABSENT.to_owned());
+        let agent = || unreachable!("the agent was asked about a link that does not exist");
+        assert_eq!(look_until(Duration::ZERO, gone, agent), gone());
     }
 
     const HASTE: Patience = Patience {

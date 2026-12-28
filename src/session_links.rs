@@ -11,7 +11,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 
 use crate::config::{Action, Appliance};
 
@@ -56,8 +56,9 @@ impl Server<'_> {
     }
 
     /// The names the sessions can get. One that the configuration gives to an
-    /// interface is not among them: ocserv goes on to the next, and
-    /// [`refuse_unusable`] asks for another name at the next change.
+    /// interface is not among them: ocserv goes on to the next while the
+    /// interface exists, [`refuse_taken`] refuses the session while it does not,
+    /// and [`refuse_unusable`] asks for another name at the next change.
     pub(crate) fn links<'s>(&'s self, appliance: &'s Appliance) -> impl Iterator<Item = String> {
         (0..=u16::MAX)
             .map(|n| self.name(n))
@@ -193,6 +194,18 @@ fn cover(first: Ipv4Addr, count: u32) -> Vec<String> {
         at += 1 << bits;
     }
     prefixes
+}
+
+/// Refuse a session on `link` if the configuration gives that name to an
+/// interface. That interface is absent then, or the session had not got its name;
+/// the firewall would filter the session as if it were the interface.
+pub(crate) fn refuse_taken(appliance: &Appliance, link: &str) -> Result<()> {
+    ensure!(
+        !appliance.interfaces.iter().any(|i| i.name == link),
+        "{link}: session refused, the configuration has an interface of that name. Give the \
+         interface another name"
+    );
+    Ok(())
 }
 
 /// Refuse an interface with a name that belongs to a session, and a zone for

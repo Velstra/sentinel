@@ -779,7 +779,12 @@ enum Command {
     /// opened at this box. Run by the servers of the VPN and of PPPoE before
     /// they let the session start, not by hand.
     #[command(hide = true)]
-    AwaitSession { link: String },
+    AwaitSession {
+        link: String,
+        /// Read when no committed snapshot is available.
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
+    },
     /// Wait until the data plane is ready for a zoned link that the program
     /// after this one makes or raises. Run by that program's unit, not by hand.
     #[command(hide = true)]
@@ -1236,7 +1241,7 @@ async fn main() -> Result<()> {
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
         Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
-        Command::AwaitSession { link } => hook_wait::await_session(&link),
+        Command::AwaitSession { link, config } => hook_wait::await_session(&link, &config),
         Command::CheckHooks { members, links } => hook_wait::check_hooks(&links, &members),
         Command::StillHooked { link } => hook_wait::still_hooked(&link),
         Command::RunHooked { link, command } => hook_wait::run_hooked(&link, &command),
