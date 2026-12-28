@@ -2993,7 +2993,7 @@
             CLI
             sentinel compile evpn.toml > overlay.toml
             velstra validate overlay.toml | tee -a output
-            grep -qx 'underlay_ifaces = \["eth0", "eth1", "eth2"\]' overlay.toml
+            tr -d " \n" < overlay.toml | grep -qF 'underlay_ifaces=["eth0","eth1","eth2",]'
             cp output $out
           '';
 
