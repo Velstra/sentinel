@@ -241,3 +241,37 @@ fn the_number_of_sessions_has_a_limit() {
     let booted = Appliance::saved_lenient(path, &pppoe("max-sessions = 2000")).unwrap();
     assert_eq!(links(&booted).len(), 512);
 }
+
+/// A login changes no rule `to` a local zone: the address this box has on the
+/// links of sessions is one of its own before the first and after the last.
+#[test]
+fn the_address_of_the_servers_is_known_before_the_first_login() {
+    let known = |toml: &str| {
+        let compiled = compile_with(&appliance(toml), Schedules::All);
+        for address in &compiled.virtual_addresses {
+            assert!(compiled.local_hint.contains(address), "{address}");
+        }
+        let addresses = compiled.virtual_addresses.iter();
+        addresses.map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let one = |address: &str| vec![address.to_owned()];
+    assert_eq!(known(&openconnect("")), one("10.99.0.1"));
+    assert_eq!(known(&openconnect("zone = \"people\"")), one("10.99.0.1"));
+    assert_eq!(known(&pppoe("")), one("10.90.0.1"));
+
+    // The pool may be written with any address of its network.
+    for (pool, address) in [
+        ("10.99.3.77/22", "10.99.0.1"),
+        ("10.99.0.66/28", "10.99.0.65"),
+    ] {
+        let toml = openconnect("").replace("10.99.0.0/24", pool);
+        assert_eq!(known(&toml), one(address), "{pool}");
+    }
+
+    // The agent takes none that is no address of a host.
+    let odd = pppoe("").replace("\"10.90.0.1\"", "\"127.0.0.2\"");
+    assert!(known(&odd).is_empty());
+    let disabled = openconnect("disabled = true");
+    assert!(known(&disabled).is_empty());
+    assert!(known(&openconnect("").replace("zone = \"lan\"\n", "")).is_empty());
+}

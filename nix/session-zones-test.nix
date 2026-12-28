@@ -115,8 +115,10 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     import json
+    import re
     import shlex
     import time
+    import tomllib
 
     start_all()
     fw.wait_for_unit("multi-user.target")
@@ -171,6 +173,8 @@ pkgs.testers.runNixOSTest {
     fw.wait_for_unit("ocserv.service")
     fw.wait_for_unit("sentinel-pppoe-server.service")
     print(fw.succeed("sentinel show firewall zones 2>&1 || true"))
+    # Every address a link gets from here on, also one it holds for a moment only.
+    fw.succeed("ip -o monitor address >/tmp/addresses 2>&1 &")
 
     crt = "/var/lib/sentinel/pki/certs/vpn-server/cert.crt"
     fw.wait_until_succeeds(f"test -f {crt}", timeout=30)
@@ -335,6 +339,17 @@ pkgs.testers.runNixOSTest {
             gone(first)
             said = configure(f"set {server.setting} zone people")
             assert "it has no zone" not in said, said
+
+    with subtest("a login brings no address that the firewall did not know before"):
+        config = tomllib.loads(fw.succeed("cat /run/sentinel/velstra.toml"))
+        assert config["virtual_addresses"] == ["10.90.0.1", "10.99.0.1"], config["virtual_addresses"]
+        seen = {}
+        for line in fw.succeed("cat /tmp/addresses").splitlines():
+            found = re.search(r"\d+: ((?:vpn0|sub)\d+)\s+inet6? ([^ /]+)", line)
+            if found:
+                seen.setdefault(found[1], set()).add(found[2])
+        openconnect, pppoe = {"10.99.0.1"}, {"10.90.0.1"}
+        assert seen == {"vpn00": openconnect, "vpn01": openconnect, "sub0": pppoe, "sub1": pppoe}, seen
 
     with subtest("no PPPoE session if pppd would skip the script that waits"):
         script = "/etc/sentinel/pppoe-session-pre-up"

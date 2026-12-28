@@ -61,6 +61,10 @@ says what an operator has to know **before** upgrading.
   interface called `sub<number>` or `vpn0<number>` needs another name if the server that
   uses these names runs.
 
+- **The PPPoE server no longer negotiates IPv6.** It never gave a subscriber more than a
+  link-local address, which reached the appliance and nothing behind it. If something on a
+  subscriber's side uses that address, such as monitoring, use `local-address` instead.
+
 - **Certificates without a subject alternative name need a new issue.** Sentinel no
   longer connects to a server whose certificate names its host only in the common
   name. This concerns HTTPS servers of your own that the box contacts: the fleet

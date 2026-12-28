@@ -134,6 +134,11 @@
   and is refused while the firewall does not run.
 - **The PPPoE server takes at most 512 sessions**, and their links are called
   `sub0`, `sub1` and so on instead of `ppp0`.
+- **A login brings the box no address of its own any more.** The links of VPN
+  clients and PPPoE subscribers had a random link-local IPv6 address each. Now
+  they have only the server's address, which the firewall knows before the first
+  login. The PPPoE server no longer negotiates IPv6; it never gave a subscriber
+  more than that link-local address.
 - **The handbook says which way a zone's default works.** `default-action` and
   `block-icmp` judge what arrives through the zone, not what other zones send
   to it.

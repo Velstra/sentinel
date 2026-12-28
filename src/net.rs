@@ -3268,6 +3268,10 @@ fn pppoe_server_options_body(bng: &PppoeServer, filtered: bool) -> String {
     // A subscriber's link is not this box's way out: a default route learned
     // from a session would point the concentrator at one of its own customers.
     body.push_str("nodefaultroute\n");
+    // Subscribers get IPv4 only. With IPv6 negotiated the link would have a
+    // random link-local address, so each login would bring this box a new one
+    // ([`crate::session_links::server_addresses`]).
+    body.push_str("noipv6\n");
     // A dead session holds an address out of the pool until something notices,
     // so something notices.
     body.push_str("lcp-echo-interval 20\nlcp-echo-failure 3\n");
@@ -7754,6 +7758,7 @@ end = "17:00"
             "an unauthenticated concentrator: {body}"
         );
         assert!(body.contains("nodefaultroute"), "{body}");
+        assert!(body.contains("\nnoipv6\n"), "{body}");
     }
 
     #[test]

@@ -78,7 +78,8 @@ fn only_session_links(appliance: &Appliance, want: &str) -> bool {
 /// The same configuration without the servers whose sessions are links. Returns
 /// whether there was one.
 fn without_session_servers(appliance: &mut Appliance) -> bool {
-    let had_one = !crate::session_links::filtered(appliance).is_empty();
+    let had_one = !crate::session_links::filtered(appliance).is_empty()
+        || !crate::session_links::server_addresses(appliance).is_empty();
     appliance.vpn.openconnect = None;
     appliance.services.pppoe_server = Default::default();
     had_one

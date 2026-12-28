@@ -9,7 +9,7 @@
 //! ([`crate::hook_wait::await_session`]). A link that is not listed is never
 //! filtered, so a session beyond the list is refused.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use anyhow::{Result, bail};
 
@@ -44,6 +44,8 @@ pub(crate) struct Server<'a> {
     pub(crate) zone: Option<&'a str>,
     device: &'static str,
     sessions: u16,
+    /// The address of this box on every link of a session, the same on each.
+    address: Option<Ipv4Addr>,
     /// The addresses of the sessions, as prefixes.
     pub(crate) networks: Vec<String>,
 }
@@ -73,6 +75,7 @@ fn running(appliance: &Appliance) -> Vec<Server<'_>> {
         zone: oc.zone.as_deref(),
         device: OPENCONNECT_DEVICE,
         sessions: OPENCONNECT_CLIENTS,
+        address: openconnect_address(&oc.pool),
         networks: crate::compile::network_of(&oc.pool).into_iter().collect(),
     });
     let bng = &appliance.services.pppoe_server;
@@ -82,6 +85,7 @@ fn running(appliance: &Appliance) -> Vec<Server<'_>> {
         zone: bng.zone.as_deref(),
         device: SUBSCRIBER_DEVICE,
         sessions: bng.sessions(),
+        address: bng.local_address.as_deref().and_then(|ip| ip.parse().ok()),
         networks: subscriber_networks(bng),
     });
     openconnect.into_iter().chain(pppoe).collect()
@@ -102,6 +106,33 @@ fn filtered_with(appliance: &Appliance, without_zone: bool) -> Vec<Server<'_>> {
     let default_holds = without_zone && firewall_runs(appliance);
     servers.retain(|server| server.zone.is_some() || default_holds);
     servers
+}
+
+/// The addresses this box has on the links of sessions.
+///
+/// They count as addresses of the box also while nobody is logged in: a login
+/// that brought one would change every rule `to` a local zone, and for that the
+/// agent holds all traffic for a moment. The links have no other address, as
+/// neither server gives them a link-local one (`noipv6` for pppd,
+/// `nix/pkgs/ocserv-no-link-local.patch`).
+pub(crate) fn server_addresses(appliance: &Appliance) -> Vec<IpAddr> {
+    let mut servers = running(appliance);
+    servers.retain(|_| firewall_runs(appliance));
+    let usable = |ip: &Ipv4Addr| !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast());
+    servers
+        .iter()
+        .filter_map(|server| server.address)
+        .filter(usable)
+        .map(IpAddr::V4)
+        .collect()
+}
+
+/// The address ocserv takes for itself: the network of the pool with the last
+/// bit set.
+fn openconnect_address(pool: &str) -> Option<Ipv4Addr> {
+    let network = crate::compile::network_of(pool)?;
+    let first: Ipv4Addr = network.split('/').next()?.parse().ok()?;
+    Some(Ipv4Addr::from(u32::from(first) | 1))
 }
 
 /// Whether the firewall filters the sessions of the server at `setting`.

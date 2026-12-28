@@ -133,6 +133,8 @@ A session starts only once the firewall is active on its link. If that takes lon
 
 `sentinel trace --in sub0 tcp 10.90.0.100 10.0.0.5 443` says what the rules do with a subscriber's packet. The links are called `sub0`, `sub1` and so on; no interface may have one of these names.
 
+Subscribers get IPv4 only. The server does not negotiate IPv6, so the links have no IPv6 address either.
+
 ## IPv6 addressing & prefix delegation
 
 Request a delegated prefix upstream, carve a downstream subnet, and check the advertised prefix on a LAN client.

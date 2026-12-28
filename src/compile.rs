@@ -121,10 +121,10 @@ pub struct VelstraConfig {
     /// security-relevant decision. Stating it every time leaves one place the
     /// answer comes from.
     pub(crate) fail_closed: bool,
-    /// Every VRRP virtual address (audit follow-up to HA takeovers). The agent
-    /// counts each as a local destination on every member, held or not, so a
-    /// takeover adding one to a link changes no `dst-local` rule and never
-    /// closes its configuration gate. Member-local: not part of the HA policy
+    /// Every address that comes and goes without a change of the configuration
+    /// ([`virtual_addresses`]). The agent counts each as a local destination,
+    /// held or not, so a takeover or a login adding one to a link changes no
+    /// `dst-local` rule and never closes its configuration gate. Member-local: not part of the HA policy
     /// fingerprint. Omitted when there is none, which is what the agent
     /// assumes when the key is absent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -179,7 +179,7 @@ pub struct VelstraConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     spb: Option<crate::spb_dataplane::SpbOut>,
     /// The box addresses the configuration itself names (static interface
-    /// addresses and VRRP virtual addresses). Not emitted: the agent resolves
+    /// addresses and [`virtual_addresses`]). Not emitted: the agent resolves
     /// `dst-local` from what the box actually holds. Kept for the offline
     /// views (`trace`, `attribute`), which have no live inventory and must
     /// say so rather than guess.
@@ -196,14 +196,17 @@ fn host_part(cidr: &str) -> Option<std::net::IpAddr> {
     cidr.split('/').next()?.parse().ok()
 }
 
-/// Every VRRP virtual address, sorted and without duplicates.
-fn vrrp_virtual_addresses(appliance: &Appliance) -> Vec<std::net::IpAddr> {
+/// The addresses this box can have without a change of the configuration: every
+/// VRRP virtual address, and its own on the links of sessions
+/// ([`crate::session_links::server_addresses`]). Sorted, without duplicates.
+fn virtual_addresses(appliance: &Appliance) -> Vec<std::net::IpAddr> {
     let mut out: Vec<std::net::IpAddr> = appliance
         .protocols
         .vrrp
         .iter()
         .flat_map(|v| v.virtual_address.iter())
         .filter_map(|a| host_part(a))
+        .chain(crate::session_links::server_addresses(appliance))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -219,14 +222,7 @@ pub(crate) fn configured_local_addresses(appliance: &Appliance) -> Vec<std::net:
         .flat_map(|i| [i.address.as_deref(), i.address6.as_deref()])
         .flatten()
         .filter_map(host)
-        .chain(
-            appliance
-                .protocols
-                .vrrp
-                .iter()
-                .flat_map(|v| v.virtual_address.iter())
-                .filter_map(|a| host(a)),
-        )
+        .chain(virtual_addresses(appliance))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -1495,7 +1491,7 @@ fn compile_noted(
 
     VelstraConfig {
         local_hint: configured_local_addresses(appliance),
-        virtual_addresses: vrrp_virtual_addresses(appliance),
+        virtual_addresses: virtual_addresses(appliance),
         ha: crate::ha::dataplane(appliance),
         conntrack: ConntrackOut {
             tcp_syn: fw.conntrack.tcp_syn,
