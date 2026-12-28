@@ -1,5 +1,5 @@
 Upstream commit: 952fc4af7793a7fdab7daaa24fa80d260c3dded0
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=952fc4af7793a7fdab7daaa24fa80d260c3dded0
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix DNSSEC validation for next_closest_encloser with opt-out bit set.
 ---

@@ -1,5 +1,5 @@
 Upstream commit: 3a3e7a049f2ffd00e4e9db87e081ce24d458b5fc
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=3a3e7a049f2ffd00e4e9db87e081ce24d458b5fc
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: DL6ER
 Subject: Fix the NSEC3 closest encloser check for deeper wildcard answers
 ---

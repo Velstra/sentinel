@@ -1,5 +1,5 @@
 Upstream commit: e243c6a6a33a5b1697a767967a807340b3c0b655
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=e243c6a6a33a5b1697a767967a807340b3c0b655
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix heap OOB write in relay_upstream4()
 ---

@@ -1,5 +1,5 @@
 Upstream commit: 035eaa22adff7ba28d2f2cbaf946eb86f2e5f880
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=035eaa22adff7ba28d2f2cbaf946eb86f2e5f880
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix OOB read in find SOA - attacker-controlled minTTL
 ---

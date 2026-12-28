@@ -46,7 +46,8 @@ default is `no`.
 Signatures are valid for a limited time, so the clock matters. If it is older than the image,
 as after a boot with an empty battery, the resolver checks signatures but not their dates until
 the time is right. The appliance looks up its own time servers without DNSSEC, so it can correct
-the clock in any case.
+the clock in any case. With `secure-upstream` and a clock older than the certificate of the
+upstream, names on the LAN do not resolve until the time is right, and then do so by themselves.
 
 ## Who may ask, and what is never asked
 

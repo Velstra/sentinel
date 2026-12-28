@@ -1,5 +1,5 @@
 Upstream commit: f031f5b4b3d2995d1fd990b34f11bb59cfa79d19
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=f031f5b4b3d2995d1fd990b34f11bb59cfa79d19
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: DL6ER
 Subject: Don't loop when a DS reply carries no proof of non-existence
 ---

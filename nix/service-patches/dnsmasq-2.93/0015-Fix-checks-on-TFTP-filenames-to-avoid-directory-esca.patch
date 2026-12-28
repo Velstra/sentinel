@@ -1,5 +1,5 @@
 Upstream commit: 2463798e0322e1586d16970e7d5f60fd7a864f29
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=2463798e0322e1586d16970e7d5f60fd7a864f29
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Mario Madersbacher
 Subject: Fix checks on TFTP filenames to avoid directory escape.
 ---

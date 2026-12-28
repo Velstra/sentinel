@@ -1,5 +1,5 @@
 Upstream commit: 295d5467055ecdbad118748fde788c13d2966887
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=295d5467055ecdbad118748fde788c13d2966887
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix race in TCP-process to parent pipe.
 ---

@@ -1,5 +1,5 @@
 Upstream commit: f90df6c532fdcb3d0f9ed2d60cd53fd85856f2d3
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=f90df6c532fdcb3d0f9ed2d60cd53fd85856f2d3
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: 朱耀辉
 Subject: Fix heap OOB read in zone_status()
 ---

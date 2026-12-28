@@ -1,5 +1,5 @@
 Upstream commit: f4c93b61999d4347421a017d0794e60b8377cd41
-Link: https://thekelleys.org.uk/gitweb/?p=dnsmasq.git;a=commit;h=f4c93b61999d4347421a017d0794e60b8377cd41
+Repository: git://thekelleys.org.uk/dnsmasq.git
 Author: Simon Kelley
 Subject: Fix OOB 1 byte heap OOB read on DHCPv6 hostname code.
 ---
