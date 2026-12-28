@@ -240,7 +240,8 @@ pkgs.testers.runNixOSTest {
             expect("www.old A", lambda r, f, a: r == "SERVFAIL" and a is None)
             expect("www.good A +adflag", lambda r, f, a: a == "10.9.9.9" and "ad" in f)
             assert ask("www.bad A")[0] == "SERVFAIL"
-            fw.succeed("journalctl -b -u dnsmasq.service | grep -q 'now checking DNSSEC signature timestamps'")
+            # Waited for: a line can reach the journal after the answers it explains.
+            fw.wait_until_succeeds("journalctl -b -u dnsmasq.service | grep -q 'now checking DNSSEC signature timestamps'", timeout=30)
     elif MODE == "secure-clock":
         boot_with_old_clock()
         fw.wait_for_unit("sentinel-dnsproxy.service")
@@ -249,7 +250,7 @@ pkgs.testers.runNixOSTest {
             for _ in range(5):
                 assert ask("www.plain A")[2] is None
                 client.sleep(2)
-            fw.succeed("journalctl -b -u sentinel-dnsproxy.service | grep -q 'not yet valid'")
+            fw.wait_until_succeeds("journalctl -b -u sentinel-dnsproxy.service | grep -q 'not yet valid'", timeout=30)
             assert now(fw) < VALID_FROM
 
         with subtest("the box gets the time, and names resolve by themselves"):
