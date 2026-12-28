@@ -114,6 +114,27 @@ fn only_the_links_of_sessions_check_every_source() {
 }
 
 #[test]
+fn a_session_in_the_zone_of_the_underlay_brings_no_tunnel_packets() {
+    // The agent refuses `strict_source` on an underlay.
+    let evpn = "[protocols]\nrouter-id = \"10.0.0.1\"\n[protocols.bgp]\nlocal-as = 65001\n\
+                [[protocols.bgp.neighbor]]\naddress = \"10.0.0.2\"\nremote-as = 65001\n\
+                evpn = true\n[evpn]\nvtep-ip = \"10.0.0.1\"\nunderlay-interface = \"eth0\"\n";
+    for toml in [openconnect("zone = \"lan\""), pppoe("zone = \"lan\"")] {
+        let appliance = appliance(&format!("{toml}{evpn}"));
+        assert_eq!(crate::evpn::underlays(&appliance), ["eth0"]);
+        let compiled = compile_with(&appliance, Schedules::All);
+        let strict = compiled.interfaces.iter().filter(|i| i.strict_source);
+        assert!(strict.clone().count() > 1);
+        assert!(strict.clone().all(|i| i.name != "eth0"));
+        let said = crate::evpn::underlay_warnings(&appliance);
+        assert!(
+            said.iter()
+                .all(|w| !w.contains("vpn0") && !w.contains("sub"))
+        );
+    }
+}
+
+#[test]
 fn without_a_zone_the_default_action_of_the_firewall_holds() {
     for toml in [openconnect(""), pppoe("")] {
         let appliance = appliance(&toml);
