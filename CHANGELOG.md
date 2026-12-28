@@ -302,6 +302,11 @@
   the health check of a new image wait for it. It is now ended after ten
   minutes: the consoles get a login prompt, and an image on trial fails its
   health check and falls back to the other image.
+- **A commit no longer gives up while the firewall agent is still loading.** On
+  slow hardware the agent can need more than 15 seconds after a restart, and the
+  commit was rolled back. It now waits up to 90 seconds as long as the same agent
+  process runs, and says so after 15. If the agent has died, it still gives up as
+  before.
 
 ## [1.0.9]
 

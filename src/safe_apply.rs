@@ -408,12 +408,18 @@ fn begin_with(
     Ok(json!({"applied":false,"saved":true,"pending":public(&pending)}))
 }
 
+/// How long a worker may take before systemd ends it, which reverts the change.
+/// A commit can start the firewall agent twice, for the rules and for the links,
+/// and waits for it each time. Three minutes are for everything else.
+const WORKER_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(180 + 2 * crate::agent_start::LIMIT.as_secs());
+
 fn launch_worker(path: &Path, id: &str) -> Result<()> {
     let mut args = vec![
         format!("--unit=sentinel-provisional-{}", &id[..16]),
         "--collect".into(),
         "--property=Type=exec".into(),
-        "--property=RuntimeMaxSec=180s".into(),
+        format!("--property=RuntimeMaxSec={}s", WORKER_LIMIT.as_secs()),
         "--property=KillMode=control-group".into(),
     ];
     if let Some(path) = std::env::var_os("PATH") {

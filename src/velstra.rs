@@ -18,6 +18,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
+use crate::agent_start::{self, Next};
+
 /// Where the appliance's agent serves its query socket (see
 /// `nix/velstra-service.nix`).
 pub const SOCKET: &str = "/run/velstra/query.sock";
@@ -33,6 +35,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 /// `--query-socket`) — callers are expected to fall back rather than surface the
 /// error, since a missing diagnostics channel is not a broken firewall.
 pub fn query(command: &str) -> Result<String> {
+    let _notice = waits_for_start(command).then(agent_start::Notice::watch);
     query_at(Path::new(SOCKET), command)
 }
 
@@ -68,35 +71,53 @@ pub fn query_at(path: &Path, command: &str) -> Result<String> {
     }
 }
 
+/// Whether `command` belongs to a commit, which waits for an agent that is
+/// still loading, and for one that is at work.
+fn waits_for_start(command: &str) -> bool {
+    matches!(command, "reload" | "reload-reset" | "reconcile-links")
+}
+
+fn is_not_listening(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    matches!(error.kind(), NotFound | ConnectionRefused)
+}
+
+/// Connect as soon as the agent listens.
+///
+/// Type=simple becomes active before the agent has loaded and attached its
+/// programs. An interface change can restart it during this same commit.
+/// Wait for its control socket, rather than rolling a valid commit back
+/// because systemd acknowledged the process before it was ready. Retry only
+/// connecting: never resend a request whose application might have begun.
+fn connect_when_loaded<L: FnMut() -> Option<agent_start::Process>>(
+    path: &Path,
+    mut wait: agent_start::Wait<L>,
+) -> Result<UnixStream> {
+    loop {
+        let error = match UnixStream::connect(path) {
+            Ok(stream) => return Ok(stream),
+            Err(error) if !is_not_listening(&error) => return Err(error.into()),
+            Err(error) => anyhow::Error::from(error),
+        };
+        match wait.next() {
+            Next::Again(pause) => std::thread::sleep(pause),
+            Next::Stop => return Err(error),
+            Next::TooLong => return Err(error.context(wait.too_long())),
+        }
+    }
+}
+
 /// The socket conversation itself, without escalation.
 fn query_direct(path: &Path, command: &str) -> Result<String> {
-    // Type=simple becomes active before the agent has loaded and attached its
-    // programs. An interface change can restart it during this same commit.
-    // Wait for its control socket, rather than rolling a valid commit back
-    // because systemd acknowledged the process before it was ready. Retry only
-    // connecting: never resend a request whose application might have begun.
-    let control = matches!(command, "reload" | "reconcile-links");
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    let mut stream = loop {
-        match UnixStream::connect(path) {
-            Ok(stream) => break stream,
-            Err(e)
-                if control
-                    && matches!(
-                        e.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                    )
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("connecting to the agent at {}", path.display()));
-            }
+    let control = waits_for_start(command);
+    let mut stream = match UnixStream::connect(path) {
+        Err(error) if control && is_not_listening(&error) => {
+            connect_when_loaded(path, agent_start::for_agent())
         }
-    };
-    let timeout = if matches!(command, "reload" | "reconcile-links") {
+        connected => connected.map_err(Into::into),
+    }
+    .with_context(|| format!("connecting to the agent at {}", path.display()))?;
+    let timeout = if control {
         std::time::Duration::from_secs(120)
     } else {
         TIMEOUT
@@ -177,6 +198,67 @@ mod tests {
         assert_eq!(query_at(&path, "reconcile-links").unwrap(), "ok\n");
         server.join().unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn every_command_of_a_commit_waits_and_a_look_does_not() {
+        for command in ["reload", "reload-reset", "reconcile-links"] {
+            assert!(waits_for_start(command), "{command}");
+        }
+        for command in ["status", "hooks", "stats", "flows --limit 0"] {
+            assert!(!waits_for_start(command), "{command}");
+        }
+    }
+
+    /// The window is over long before the agent listens.
+    #[test]
+    fn a_commit_connects_to_an_agent_that_loads_slowly_but_not_to_a_dead_one() {
+        let window = Duration::from_millis(50);
+        let limit = Duration::from_millis(900);
+        let connect = |name: &str, later, listens_after: Option<Duration>| {
+            let file = format!("sentinel-slow-{name}-{}.sock", std::process::id());
+            let path = std::env::temp_dir().join(file);
+            let _ = std::fs::remove_file(&path);
+            let agent = listens_after.map(|delay| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    std::os::unix::net::UnixListener::bind(&path).unwrap()
+                })
+            });
+            let mut first = true;
+            let look = || {
+                if std::mem::take(&mut first) {
+                    agent_start::Process::with(812, 0)
+                } else {
+                    later
+                }
+            };
+            let start = std::time::Instant::now();
+            let result = connect_when_loaded(&path, agent_start::Wait::new(window, limit, look));
+            let elapsed = start.elapsed();
+            drop(agent.map(|agent| agent.join().unwrap()));
+            let _ = std::fs::remove_file(&path);
+            (result.map(drop), elapsed)
+        };
+        let same = agent_start::Process::with(812, 0);
+
+        let (slow, elapsed) = connect("same", same, Some(Duration::from_millis(300)));
+        slow.unwrap();
+        assert!(elapsed > window, "{elapsed:?}");
+
+        for (name, later) in [
+            ("dead", None),
+            ("again", agent_start::Process::with(813, 1)),
+        ] {
+            let (gone, elapsed) = connect(name, later, None);
+            assert!(gone.is_err() && elapsed < limit, "{name}: {elapsed:?}");
+        }
+
+        let (endless, elapsed) = connect("endless", same, None);
+        let error = format!("{:#}", endless.unwrap_err());
+        assert!(elapsed >= limit, "{elapsed:?}");
+        assert!(error.contains("has not finished loading within"), "{error}");
     }
 }
 

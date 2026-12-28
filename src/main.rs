@@ -13,6 +13,7 @@ mod aaa;
 mod acme;
 mod admission;
 mod agent_contract;
+mod agent_start;
 mod alert;
 mod api;
 mod api_listener;
