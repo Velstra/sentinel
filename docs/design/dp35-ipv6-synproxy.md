@@ -1,11 +1,11 @@
-# Design: IPv6 SYN proxy (audit DP-35) — planned for 1.1
+# Design: IPv6 SYN proxy (audit DP-35)
 
-Status: not implemented. In 1.0 the SYN proxy protects IPv4 only. `config check`
+Status: not implemented. The SYN proxy protects IPv4 only. `config check`
 names every zone where a protected port is reachable over IPv6 and says that IPv6
-SYNs there are not proxied. This note is the starting point for the 1.1 work. It
+SYNs there are not proxied. This note is the starting point for the work. It
 covers fabric (data plane, agent, HA sync) and Sentinel (tests only).
 
-## Why it is not in 1.0
+## Why it is not implemented
 
 The verifier instruction budget is not the obstacle; a new tail-call program gets
 its own budget. The risk is in two format changes that need care across upgrades

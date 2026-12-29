@@ -1,9 +1,9 @@
-# HA lease stall tolerance (1.1 follow-up)
+# HA lease stall tolerance
 
-Status: 1.0.1 raised the witness-mode defaults to a 1000 ms lease and a 250 ms
-exchange budget. This note records what 1.1 should change instead, in Wren and
-the agent, so the lease can shrink again without the flapping that the 1.0.1
-change addresses.
+Status: not implemented. 1.0.1 raised the witness-mode defaults to a 1000 ms
+lease and a 250 ms exchange budget. This note records what should change
+instead, in Wren and the agent, so the lease can shrink again without the
+flapping that the 1.0.1 change addresses.
 
 ## The defect 1.0.1 works around
 
@@ -27,7 +27,7 @@ paused or crashed owner. A stopped Wren fences its own data plane after the role
 freshness (one exchange budget plus two polls) but the standby is only granted
 when the lease ends, so the outage starts early and lasts up to the lease.
 
-## Proposed for 1.1 (Wren and the agent, not Sentinel defaults)
+## Proposed (Wren and the agent, not Sentinel defaults)
 
 1. **Renew early, retry fast.** Keep the coordinator's 25 ms poll, but when an
    exchange fails or is ineligible, retry immediately rather than at the next

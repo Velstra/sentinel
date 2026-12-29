@@ -203,8 +203,7 @@ a maintenance window.
 > daemon stalls for more than about 170 ms (measured: each of three 300 ms
 > agent stalls withdrew the VIPs; the term was kept). Two-node mode has no
 > arbiter, and its 250 ms lease cannot grow inside its timing budget. Use
-> witness mode where HA has to ride out a loaded host or a heavy commit. The
-> fix for both modes is planned for 1.1.
+> witness mode where HA has to ride out a loaded host or a heavy commit.
 
 Timing is a safety parameter, not a latency claim: measure under load and test
 loss/recovery before changing it. A longer lease also lets an old owner keep
