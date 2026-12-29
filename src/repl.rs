@@ -12,6 +12,7 @@ use rustyline::{
     validate::Validator,
 };
 
+use crate::agent_start::{self, Next};
 use crate::{compile, session::Session, system, ui};
 
 /// Where the velstra agent reads its compiled config from (writable runtime
@@ -710,6 +711,7 @@ fn commit_admitted(
         ui::green("✔"),
         ui::dim("(not persisted — `save` to keep across reboot)")
     );
+    warn_of_pending_routes(&appliance);
     if let Some(status) = ha_role
         && let Some(w) = crate::ha::commit_role_warning(
             appliance.system.ha.as_ref().is_some_and(|h| h.enabled),
@@ -729,6 +731,13 @@ fn commit_admitted(
         eprint!("{} {}", ui::yellow("warning:"), u.message());
     }
     false
+}
+
+/// Name the static routes of an applied configuration that are not in use.
+pub(crate) fn warn_of_pending_routes(appliance: &crate::config::Appliance) {
+    for warning in crate::pending_routes::report(appliance) {
+        eprintln!("{} {warning}", ui::yellow("warning:"));
+    }
 }
 
 /// `commit-confirm [minutes]`: apply live + arm the auto-rollback timer (roadmap
@@ -974,12 +983,17 @@ trait ServiceControl: Clone + 'static {
         Ok(())
     }
     fn reload(&self, unit: &str, previous: Option<&[u8]>, next: &[u8]) -> Result<()>;
-    fn restore(&self, unit: &str, installed: &[u8], previous: &[u8]) -> Result<()> {
-        self.reload(unit, Some(installed), previous)
+    /// Bring `unit` back to `previous`. `installed` is what it may run now; `None` if it
+    /// has to start anew whatever that is.
+    fn restore(&self, unit: &str, installed: Option<&[u8]>, previous: &[u8]) -> Result<()> {
+        self.reload(unit, installed, previous)
     }
     fn ready(&self, unit: &str) -> Result<()>;
     fn wait_ready(&self, unit: &str) -> Result<()> {
         self.ready(unit)
+    }
+    fn is_running(&self, unit: &str) -> bool {
+        self.ready(unit).is_ok()
     }
 }
 
@@ -1037,7 +1051,7 @@ impl ServiceControl for DataplaneServiceControl {
         }
     }
 
-    fn restore(&self, unit: &str, installed: &[u8], previous: &[u8]) -> Result<()> {
+    fn restore(&self, unit: &str, installed: Option<&[u8]>, previous: &[u8]) -> Result<()> {
         if self.launch_changed() && system::compiled_dataplane_enabled(previous)? {
             system::service_restart(unit)
         } else {
@@ -1059,7 +1073,7 @@ impl ServiceControl for SystemServiceControl {
         system::reload_compiled(unit, previous, next)
     }
 
-    fn restore(&self, unit: &str, installed: &[u8], previous: &[u8]) -> Result<()> {
+    fn restore(&self, unit: &str, installed: Option<&[u8]>, previous: &[u8]) -> Result<()> {
         restore_compiled_service(
             unit,
             installed,
@@ -1075,69 +1089,109 @@ impl ServiceControl for SystemServiceControl {
 
     fn wait_ready(&self, unit: &str) -> Result<()> {
         // Read-only startup observation, never a retry of candidate mutation.
-        // A final probe can add at most 3s (root) / 4s (sudo monitor) to this
-        // 15s observation window, apart from OS scheduling/teardown delays.
-        wait_until_ready(
-            unit,
-            || self.ready(unit),
-            READINESS_WINDOW,
-            |line| crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line),
-        )
+        // A final probe can add at most 3s (root) / 4s (sudo monitor) to the
+        // wait, apart from OS scheduling/teardown delays.
+        let probe = || self.ready(unit);
+        let note = |line: &str| {
+            crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line)
+        };
+        match ReadinessService::from_unit(unit)? {
+            ReadinessService::Dataplane => {
+                let _notice = agent_start::Notice::watch();
+                wait_until_ready(unit, probe, agent_start::for_agent(), note)
+            }
+            ReadinessService::Routing => {
+                let wait = agent_start::for_service(agent_start::WINDOW);
+                wait_until_ready(unit, probe, wait, note)
+            }
+        }
+    }
+
+    fn is_running(&self, unit: &str) -> bool {
+        system::service_active(unit)
     }
 }
 
-/// How long a commit waits for a restarted or reloaded service to be ready.
-const READINESS_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// Ask `probe` until it answers ready, fails for real, or `window` has passed.
-/// A pending answer (see `readiness_pending`) is asked again 50 ms later. Once
-/// the window has passed, the last answer stands, so a commit fails closed.
+/// Ask `probe` until it answers ready, fails for real, or `wait` is over.
+/// A pending answer (see `readiness_pending`) is asked again. Once the wait is
+/// over, the last answer stands, so a commit fails closed.
 /// `note` receives one line per retry after a probe timeout.
-fn wait_until_ready(
+fn wait_until_ready<L: FnMut() -> Option<agent_start::Process>>(
     unit: &str,
     mut probe: impl FnMut() -> Result<()>,
-    window: std::time::Duration,
+    mut wait: agent_start::Wait<L>,
     mut note: impl FnMut(&str),
 ) -> Result<()> {
-    let deadline = std::time::Instant::now() + window;
     let mut attempt = 1;
     loop {
-        match probe() {
+        let error = match probe() {
             Ok(()) => return Ok(()),
-            Err(error) if !readiness_pending(&error) || std::time::Instant::now() >= deadline => {
-                return Err(error);
-            }
-            Err(error) => {
+            Err(error) if !readiness_pending(&error) => return Err(error),
+            Err(error) => error,
+        };
+        match wait.next() {
+            Next::Stop => return Err(error),
+            Next::TooLong => return Err(error.context(wait.too_long())),
+            Next::Again(pause) => {
                 attempt += 1;
                 // A probe that ran out of time is the retry an operator needs
                 // to find afterwards: it means a starved box. A socket that is
                 // not listening yet is ordinary start-up and stays quiet.
                 if error.downcast_ref::<ReadinessTimedOut>().is_some() {
-                    let left = deadline.saturating_duration_since(std::time::Instant::now());
                     note(&format!(
                         "{unit} readiness probe timed out, retrying (attempt {attempt}, {:.1} s left)",
-                        left.as_secs_f64()
+                        wait.left().as_secs_f64()
                     ));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(pause);
             }
         }
     }
 }
 
+/// Wren for a configuration the box ran before. Nothing comes after a restore that fails:
+/// the operator may have no other way in. So a reload that fails is followed by a restart.
+#[derive(Clone, Copy)]
+struct RestoringRouting;
+
+impl ServiceControl for RestoringRouting {
+    fn reload(&self, unit: &str, previous: Option<&[u8]>, next: &[u8]) -> Result<()> {
+        SystemServiceControl.restore(unit, previous, next)
+    }
+
+    fn ready(&self, unit: &str) -> Result<()> {
+        SystemServiceControl.ready(unit)
+    }
+
+    fn wait_ready(&self, unit: &str) -> Result<()> {
+        SystemServiceControl.wait_ready(unit)
+    }
+
+    fn is_running(&self, unit: &str) -> bool {
+        SystemServiceControl.is_running(unit)
+    }
+}
+
 fn restore_compiled_service(
     unit: &str,
-    installed: &[u8],
+    installed: Option<&[u8]>,
     previous: &[u8],
     reload: impl FnOnce(&str, Option<&[u8]>, &[u8]) -> Result<()>,
     restart: impl FnOnce(&str) -> Result<()>,
 ) -> Result<()> {
     match ReadinessService::from_unit(unit)? {
-        // A static-only Wren reload sends SIGHUP asynchronously. A generic
-        // routing query can be answered before that pending config is applied,
-        // so recovery must restart from the restored file instead.
+        // The unit's reload ends once the daemon runs the restored file, so only a
+        // reload that fails needs the restart, which drops every session.
+        ReadinessService::Routing if system::static_routes_only_changed(installed, previous) => {
+            reload(unit, installed, previous).or_else(|error| {
+                let line = format!("reloading {unit} failed, restarting it: {error:#}");
+                eprintln!("{} {line}", ui::yellow("warning:"));
+                crate::journal::note(crate::journal::Severity::Warning, "sentinel-commit", &line);
+                restart(unit)
+            })
+        }
         ReadinessService::Routing => restart(unit),
-        ReadinessService::Dataplane => reload(unit, Some(installed), previous),
+        ReadinessService::Dataplane => reload(unit, installed, previous),
     }
 }
 
@@ -1562,7 +1616,7 @@ fn routing_ready_reply(reply: &str) -> bool {
 fn restore_service<C: ServiceControl>(
     out: &Path,
     unit: &str,
-    installed: &[u8],
+    installed: Option<&[u8]>,
     previous: Option<&[u8]>,
     control: &C,
 ) -> Result<()> {
@@ -1586,6 +1640,60 @@ fn restore_service<C: ServiceControl>(
     Ok(())
 }
 
+/// Leave the routing daemon on its previous configuration, once the network and the
+/// firewall are back on theirs. `is_restored` says that it already was before that. A
+/// restart drops every session, so a daemon that still answers is then left alone, but only
+/// if the network is the same all along: protocols read their interfaces when they start,
+/// and one whose interface was missing or replaced meanwhile stays down while the daemon
+/// answers.
+fn recover_routing<C: ServiceControl>(
+    out: &Path,
+    unit: &str,
+    installed: &[u8],
+    previous: Option<&[u8]>,
+    control: &C,
+    is_restored: bool,
+    is_same_network: bool,
+) -> Result<()> {
+    if is_restored
+        && is_same_network
+        && read_previous_file(out)?.as_deref() == previous
+        && control.wait_ready(unit).is_ok()
+    {
+        return Ok(());
+    }
+    let installed = is_same_network.then_some(installed);
+    restore_service(out, unit, installed, previous, control).map_err(|error| {
+        if control.is_running(unit) {
+            error
+        } else {
+            error.context(format!(
+                "{unit} is not running, so all routing protocols are down until it starts"
+            ))
+        }
+    })
+}
+
+/// Whether applying `candidate` and going back to `previous` leaves every link, address and
+/// VRF as it was. `true` only if they differ in routing or firewall rules and nothing else:
+/// links come from many places of a configuration.
+fn is_same_network(
+    candidate: &crate::config::Appliance,
+    previous: &crate::config::Appliance,
+) -> bool {
+    let network = |appliance| {
+        let mut all = serde_json::to_value(appliance).ok()?;
+        let sections = all.as_object_mut()?;
+        sections.remove("policy");
+        sections.remove("rule");
+        let protocols = sections.remove("protocols").unwrap_or_default();
+        let part = |name: &str| protocols.get(name).cloned();
+        Some((part("vrf"), part("vrrp"), all))
+    };
+    let previous = network(previous);
+    previous.is_some() && network(candidate) == previous
+}
+
 /// A failed candidate always remains an error, even when recovery succeeds.
 /// A successful undo requires both the prior file and a verified daemon reload;
 /// neither restoring bytes alone nor systemd's active state proves recovery.
@@ -1594,8 +1702,14 @@ fn apply_service(
     unit: &str,
     new: &[u8],
     prev: Option<&[u8]>,
+    verify: crate::net::Verify,
 ) -> Result<Box<dyn FnOnce() -> Result<()>>> {
-    apply_service_with(out, unit, new, prev, SystemServiceControl)
+    match verify {
+        crate::net::Verify::Forward => {
+            apply_service_with(out, unit, new, prev, SystemServiceControl)
+        }
+        crate::net::Verify::Restore => apply_service_with(out, unit, new, prev, RestoringRouting),
+    }
 }
 
 fn apply_service_with<C: ServiceControl>(
@@ -1649,7 +1763,7 @@ fn apply_service_with<C: ServiceControl>(
         .reload(unit, prev, new)
         .and_then(|()| control.wait_ready(unit));
     if let Err(cause) = applied {
-        let recovery = match restore_service(out, unit, new, prev, &control) {
+        let recovery = match restore_service(out, unit, Some(new), prev, &control) {
             Ok(()) => ServiceRecovery::Restored,
             Err(error) => ServiceRecovery::Incomplete(error),
         };
@@ -1664,7 +1778,7 @@ fn apply_service_with<C: ServiceControl>(
     let prev = prev.map(<[u8]>::to_vec);
     let installed = new.to_vec();
     Ok(Box::new(move || {
-        restore_service(&out, &unit, &installed, prev.as_deref(), &control)
+        restore_service(&out, &unit, Some(&installed), prev.as_deref(), &control)
     }))
 }
 
@@ -1852,7 +1966,7 @@ fn unwind_to_last_good(
 ) -> anyhow::Error {
     // The level-triggered rollback: reconcile the ~30 sub-systems to last-good.
     // A restore: a held link that stays dark does not fail it (see
-    // `net::judge_reconcile_reply`).
+    // `net::judge_links`).
     let reconcile = crate::net::apply(prev, crate::net::Verify::Restore);
     // Then the three stages the undo stack does cover, in reverse.
     let failures = rb.unwind();
@@ -2010,7 +2124,7 @@ pub(crate) fn apply_live(
 /// rather than moving it forward. The one difference: a held link the data
 /// plane cannot raise is reported, not fatal, because it stays dark either way
 /// and failing the restore would only wedge the box on the configuration it is
-/// leaving (see `net::judge_reconcile_reply`). No last-good to reconcile back
+/// leaving (see `net::judge_links`). No last-good to reconcile back
 /// to, for the same reason as every revert.
 pub(crate) fn restore_live(appliance: &crate::config::Appliance, act: &Apply) -> Result<()> {
     apply_live_as(appliance, act, None, crate::net::Verify::Restore)
@@ -2035,15 +2149,14 @@ fn apply_live_as(
     // and downloads ran before the lock (`refresh_groups`), and one missing
     // here is fetched after it (`schedule_group_refresh`).
     schedule_group_refresh(appliance, act);
+    let is_same_network = rollback_to.is_some_and(|previous| is_same_network(appliance, previous));
     let appliance = &crate::identity::with_resolved(&crate::feed::with_fetched(
         &crate::domain::with_resolved(appliance),
     ));
     // Validation saw these groups empty; a fetched feed can carry thousands of
     // prefixes, so the data-plane budget is checked again on what is applied.
     compile::check_capacity(appliance).context("feed, domain and user groups as resolved")?;
-    let rendered = compile::compile(appliance)
-        .to_toml()
-        .context("compiling firewall config")?;
+    let rendered = crate::filled_groups::render(appliance)?;
     // Ask the agent's own parser before anything live moves (DP-01 class). A
     // refusal here costs nothing; a refusal by the running agent closes the
     // packet gate for the failed reload and again for its rollback. A restore
@@ -2101,6 +2214,10 @@ fn apply_live_as(
     // restoring the old hooks can itself raise a previously held-down uplink.
     // Keep the HA guard earlier in the stack so it is still restored last.
     let routing_recovery_slot = rb.steps.len();
+    // Before the data plane judges a new parent of VLANs, or a new VLAN on one.
+    if act.enabled {
+        crate::vlan_tags::keep(appliance);
+    }
     // Firewall install/reload may now have an earlier guard to unwind.
     let undo = match apply_service_with(
         &act.velstra_out,
@@ -2154,11 +2271,15 @@ fn apply_live_as(
         &act.wren_unit,
         wren_rendered.as_bytes(),
         wren_prev.as_deref(),
+        verify,
     ) {
-        // The immediate service-local recovery may have encountered the new
-        // network (the old gateway can be unreachable there). Retry restoring
-        // Wren AFTER last-good network reconciliation AND firewall recovery,
-        // which restores the old uplink's hooks and can bring that link up.
+        // The immediate service-local recovery ran on the new network. Make sure
+        // of Wren again AFTER last-good network reconciliation AND firewall
+        // recovery, which restores the old uplink's hooks and can bring that
+        // link up.
+        let is_restored = error
+            .downcast_ref::<ServiceApplyFailure>()
+            .is_some_and(|failure| matches!(failure.recovery, ServiceRecovery::Restored));
         let out = act.wren_out.clone();
         let unit = act.wren_unit.clone();
         let installed = wren_rendered.into_bytes();
@@ -2167,12 +2288,14 @@ fn apply_live_as(
             (
                 "routing",
                 Box::new(move || {
-                    restore_service(
+                    recover_routing(
                         &out,
                         &unit,
                         &installed,
                         wren_prev.as_deref(),
                         &SystemServiceControl,
+                        is_restored,
+                        is_same_network,
                     )
                 }),
             ),
@@ -2957,7 +3080,7 @@ const OPENCONNECT_FIELDS: &[Cand] = &[
         "default-route",
         "full tunnel: push a default route (true|false)",
     ),
-    ("zone", "firewall zone for the server's tun interface"),
+    ("zone", "the firewall zone of the clients"),
     (
         "disabled",
         "administratively disable the server (true|false)",
@@ -3456,7 +3579,10 @@ const PPPOE_SERVER_FIELDS: &[Cand] = &[
         "this box's address inside every session (the subscriber's gateway)",
     ),
     ("pool-start", "the first address handed to a subscriber"),
-    ("max-sessions", "how many sessions may be up at once"),
+    (
+        "max-sessions",
+        "how many sessions may be up at once (default 64, at most 512)",
+    ),
     (
         "dns",
         "resolvers offered to subscribers (comma-separated IPv4)",
@@ -3467,6 +3593,7 @@ const PPPOE_SERVER_FIELDS: &[Cand] = &[
         "the access-concentrator name, and who this box authenticates as",
     ),
     ("mtu", "the MTU/MRU offered inside a session (default 1492)"),
+    ("zone", "the firewall zone of the subscribers"),
     ("user", "a subscriber this concentrator accepts, by login"),
 ];
 
@@ -3621,6 +3748,14 @@ const OSPF_FIELDS: &[Cand] = &[
         "graceful-restart-period",
         "the advertised grace period (seconds)",
     ),
+    (
+        "secondary-subnets",
+        "advertise all subnets of an interface (default true)",
+    ),
+    (
+        "mtu-ignore",
+        "accept a neighbour with a larger MTU (true/false)",
+    ),
     ("bfd", "run a BFD session to each neighbour (true/false)"),
     ("vrf", "the VRF this instance runs in"),
 ];
@@ -3633,6 +3768,10 @@ const OSPF3_FIELDS: &[Cand] = &[
     ("instance-id", "the OSPFv3 Instance ID"),
     ("redistribute", "inject a route source (static)"),
     ("redistribute-metric", "metric for redistributed routes"),
+    (
+        "mtu-ignore",
+        "accept a neighbour with a larger MTU (true/false)",
+    ),
     ("bfd", "run a BFD session to each neighbour (true/false)"),
 ];
 const OSPF_IFACE_FIELDS: &[Cand] = &[("area", "the area this interface belongs to (dotted quad)")];
@@ -3660,10 +3799,26 @@ const RIPNG_FIELDS: &[Cand] = &[
     ("redistribute", "inject a route source"),
     ("redistribute-metric", "metric for redistributed routes"),
 ];
+const BABEL_IFACE_FIELDS: &[Cand] = &[(
+    "rxcost",
+    "what it costs to receive here, 1-65534 (default 256)",
+)];
 const BABEL_FIELDS: &[Cand] = &[
-    ("interface", "a NIC Babel runs on"),
+    ("interface", "a NIC Babel runs on (add `rxcost <n>`)"),
     ("network", "a prefix to originate"),
     ("router-id", "the Babel Router-ID (dotted quad)"),
+    (
+        "max-neighbors",
+        "most neighbours on all interfaces together (default 1024)",
+    ),
+    (
+        "max-routes",
+        "most routes of all neighbours together (default 400000)",
+    ),
+    (
+        "max-routes-per-neighbor",
+        "most routes of one neighbour (default 100000)",
+    ),
     ("redistribute", "inject a route source"),
     ("redistribute-metric", "metric for redistributed routes"),
     ("bfd", "run BFD to each neighbour (true/false)"),
@@ -3867,6 +4022,15 @@ const BFD_FIELDS: &[Cand] = &[
     ("auth-key", "the shared secret"),
     ("echo", "enable the Echo function (true/false)"),
     ("echo-interval", "interval between Echo packets (ms)"),
+    ("multihop", "timing of the multihop sessions (RFC 5883)"),
+];
+const BFD_MULTIHOP_FIELDS: &[Cand] = &[
+    ("min-tx", "Desired Min TX Interval (ms, default 1000)"),
+    ("min-rx", "Required Min RX Interval (ms, default 1000)"),
+    (
+        "detect-mult",
+        "Detect Mult (missed intervals to fail, default 3)",
+    ),
 ];
 const MULTICAST_FIELDS: &[Cand] = &[
     ("enabled", "enable multicast IGMP/MLD (true/false)"),
@@ -3969,6 +4133,10 @@ const BGP_FIELDS: &[Cand] = &[
     ("roa", "a static RPKI ROA (<prefix> origin-as <n>)"),
     ("rpki", "RPKI: reject-invalid, rtr cache"),
     ("ebgp-require-policy", "require a policy on every eBGP peer"),
+    (
+        "fast-external-failover",
+        "end an eBGP session when its link goes down (default true)",
+    ),
     ("vrf", "the VRF this BGP instance runs in"),
     ("neighbor", "a BGP peer (<ip> remote-as <n> ...)"),
 ];
@@ -3996,6 +4164,14 @@ const NEIGHBOR_FIELDS: &[Cand] = &[
     ("bfd-auth-type", "per-neighbour BFD auth type"),
     ("bfd-auth-key-id", "BFD auth wire key id (default 1)"),
     ("bfd-auth-key", "BFD auth shared secret"),
+    (
+        "bfd-multihop",
+        "multihop session, RFC 5883 (unset: follows from the BGP session)",
+    ),
+    (
+        "bfd-min-ttl",
+        "least TTL of the peer's multihop BFD packets (1-255)",
+    ),
     ("local-as", "override this speaker's AS for this session"),
     ("update-source", "source address for the outgoing session"),
     (
@@ -4257,11 +4433,11 @@ const HA_FIELDS: &[Cand] = &[
     ("peer-identity", "peer-specific facts as a JSON object"),
     (
         "lease-ms",
-        "witness lease in ms (default 250; same on the witness)",
+        "lease in ms (default 1000, two-node 250; same on the witness)",
     ),
     (
         "io-timeout-ms",
-        "bound on one witness exchange in ms (default 80; about 3 round trips)",
+        "bound on one exchange in ms (default 250, two-node 80; about 3 round trips)",
     ),
 ];
 const HA_WITNESS_FIELDS: &[Cand] = &[
@@ -4269,7 +4445,7 @@ const HA_WITNESS_FIELDS: &[Cand] = &[
     ("key", "derived witness key (sentinel ha witness-key)"),
     ("member", "the two member source addresses"),
     ("cluster", "cluster identifier (required with key)"),
-    ("lease-ms", "lease granted in ms (default 250)"),
+    ("lease-ms", "lease granted in ms (default 1000)"),
     (
         "peer-silence-ms",
         "silence before a lone cold member may take over (default 10000)",
@@ -4772,7 +4948,10 @@ const IFACE_BOND_FIELDS: &[Cand] = &[
     ("lacp-rate", "LACPDU interval: slow (30s) | fast (1s)"),
     ("min-links", "members that must be up for the bond to be up"),
     ("primary", "the member preferred while it is up"),
-    ("mii-interval", "milliseconds between carrier checks"),
+    (
+        "mii-interval",
+        "milliseconds between carrier checks (default 100, 0 = off)",
+    ),
     (
         "arp-interval",
         "milliseconds between ARP probes — catches a link that is up and dead",
@@ -5110,6 +5289,11 @@ const EVPN_FIELDS: &[Cand] = &[
     (
         "underlay-interface",
         "the link encapsulated traffic leaves by (required)",
+    ),
+    (
+        "additional-underlay-interface",
+        "a further uplink that tunnel packets may arrive on: only a network between \
+         your own machines, as whoever sends from a peer's address there reaches every segment",
     ),
     ("encapsulation", "vxlan (RFC 7348) or geneve (RFC 8926)"),
     ("udp-port", "override the destination port (4789 / 6081)"),
@@ -5615,7 +5799,12 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set" | "delete", "protocols", "static", _prefix] => STATIC_FIELDS,
         ["set" | "delete", "protocols", "bgp"] => BGP_FIELDS,
         ["set", "protocols", "bgp", "redistribute"] => REDIST,
-        ["set", "protocols", "bgp", "ebgp-require-policy"] => BOOLS,
+        [
+            "set",
+            "protocols",
+            "bgp",
+            "ebgp-require-policy" | "fast-external-failover",
+        ] => BOOLS,
         ["set" | "delete", "protocols", "bgp", "confederation"] => CONFEDERATION_FIELDS,
         ["set" | "delete", "protocols", "bgp", "rpki"] => RPKI_FIELDS,
         ["set", "protocols", "bgp", "rpki", "reject-invalid"] => BOOLS,
@@ -5655,6 +5844,7 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
             | "srpolicy"
             | "link-state"
             | "bfd"
+            | "bfd-multihop"
             | "shutdown",
         ] => BOOLS,
         // Routing policy (VyOS-style `[policy]`): prefix-lists + route-maps.
@@ -5704,7 +5894,11 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
             "set",
             "protocols",
             "ospf",
-            "auth-replay-protection" | "graceful-restart" | "bfd",
+            "auth-replay-protection"
+            | "graceful-restart"
+            | "mtu-ignore"
+            | "secondary-subnets"
+            | "bfd",
         ] => BOOLS,
         // A per-interface area: `ospf interface <name> area <id>`.
         [
@@ -5717,10 +5911,11 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set" | "delete", "protocols", "ospf3"] => OSPF3_FIELDS,
         ["set", "protocols", "ospf3", "redistribute"] => REDIST,
         ["set", "protocols", "ospf3", "network-type"] => OSPF_NETWORK_TYPES,
-        ["set", "protocols", "ospf3", "bfd"] => BOOLS,
+        ["set", "protocols", "ospf3", "mtu-ignore" | "bfd"] => BOOLS,
         ["set" | "delete", "protocols", "rip"] => RIP_FIELDS,
         ["set" | "delete", "protocols", "ripng"] => RIPNG_FIELDS,
         ["set" | "delete", "protocols", "babel"] => BABEL_FIELDS,
+        ["set" | "delete", "protocols", "babel", "interface", _name] => BABEL_IFACE_FIELDS,
         [
             "set",
             "protocols",
@@ -5766,6 +5961,7 @@ pub(crate) fn candidates(tokens: &[&str]) -> &'static [Cand] {
         ["set" | "delete", "protocols", "bfd"] => BFD_FIELDS,
         ["set", "protocols", "bfd", "auth-type"] => BFD_AUTH_TYPES,
         ["set", "protocols", "bfd", "echo"] => BOOLS,
+        ["set" | "delete", "protocols", "bfd", "multihop"] => BFD_MULTIHOP_FIELDS,
         // Multicast (IGMP/MLD querier + proxy).
         ["set" | "delete", "evpn"] => EVPN_FIELDS,
         ["set", "evpn", "encapsulation"] => EVPN_ENCAPS,
@@ -5865,6 +6061,10 @@ const V_PREFIX: &[Cand] = &[("<prefix>", "an address prefix (addr/len)")];
 /// list: a field that is not in it gets no hint, so a *complete* line — `…
 /// action accept` — is never made to look as though it still wants a value.
 fn value_hint(field: &str) -> &'static [Cand] {
+    // A number of hops, where every other `-ttl` is a time.
+    if field == "bfd-min-ttl" {
+        return V_NUMBER;
+    }
     // Shapes first: whole families share a suffix, and a rule ages better than
     // two dozen names.
     if field.ends_with("-interval")
@@ -5900,8 +6100,16 @@ fn value_hint(field: &str) -> &'static [Cand] {
         "address" => V_CIDR,
         "prefix" => V_PREFIX,
         "macsec-peer" | "router-mac" | "hw-id" | "advertise-mac" => V_MAC,
-        "interface" | "passive-interface" | "track-interface" | "mirror-ingress"
-        | "mirror-egress" | "underlay-interface" | "address-interface" | "primary" | "serve-on"
+        "interface"
+        | "passive-interface"
+        | "track-interface"
+        | "mirror-ingress"
+        | "mirror-egress"
+        | "underlay-interface"
+        | "additional-underlay-interface"
+        | "address-interface"
+        | "primary"
+        | "serve-on"
         | "uplink" => V_IFACE,
         "zone" | "wan-zone" => V_ZONE,
         // numbers
@@ -5941,6 +6149,10 @@ fn value_hint(field: &str) -> &'static [Cand] {
         | "max-prefix"
         | "max-length"
         | "redistribute-metric"
+        | "rxcost"
+        | "max-neighbors"
+        | "max-routes"
+        | "max-routes-per-neighbor"
         | "stub-default-cost"
         | "spt-threshold"
         | "cache-size"
@@ -6555,8 +6767,9 @@ pub(crate) fn dyn_candidates(tokens: &[&str], names: &DynNames) -> Vec<(String, 
             "local-address" | "pool-start" | "dns",
         ] => own_cands(&[PH_IPV4]),
         ["set", "services", "pppoe-server", "max-sessions"] => {
-            own_cands(&[("<1-65535>", "how many sessions")])
+            own_cands(&[("<1-512>", "how many sessions")])
         }
+        ["set", "services", "pppoe-server", "zone"] => zones("zone"),
         ["set", "services", "pppoe-server", "mtu"] => own_cands(&[PH_MTU]),
         ["set", "services", "pppoe-server", "user", _name, "address"] => own_cands(&[PH_IPV4]),
         ["set", "services", "pppoe-server", "user", _name, "password"] => own_cands(&[PH_KEY]),
@@ -6981,6 +7194,25 @@ impl Completer for ConfigCompleter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The help names the defaults the member really uses, for each mode.
+    #[test]
+    fn the_help_of_the_ha_timers_names_the_defaults_in_effect() {
+        let help = |fields: &[Cand], name: &str| {
+            let field = fields.iter().find(|(field, _)| *field == name);
+            field.unwrap().1.to_string()
+        };
+        let per_mode = |witness, two_node| format!("default {witness}, two-node {two_node}");
+        let lease = help(HA_FIELDS, "lease-ms");
+        let expected = per_mode(crate::ha::LEASE_MS, crate::ha::TWO_NODE_LEASE_MS);
+        assert!(lease.contains(&expected), "{lease}");
+        let exchange = help(HA_FIELDS, "io-timeout-ms");
+        let expected = per_mode(crate::ha::IO_MS, crate::ha::TWO_NODE_IO_MS);
+        assert!(exchange.contains(&expected), "{exchange}");
+        let granted = help(HA_WITNESS_FIELDS, "lease-ms");
+        let expected = format!("default {}", crate::ha::LEASE_MS);
+        assert!(granted.contains(&expected), "{granted}");
+    }
 
     /// reconciliation: a commit whose only zoned link is a VLAN it creates
     /// must not restart the agent onto that link before it exists.
@@ -7534,12 +7766,12 @@ mod tests {
     }
 
     #[test]
-    fn service_recovery_wren_restarts_instead_of_accepting_an_async_static_reload() {
+    fn service_recovery_restarts_wren_for_more_than_static_routes() {
         restore_compiled_service(
             "wren.service",
-            b"candidate-static",
-            b"previous-static",
-            |_, _, _| panic!("Wren recovery must not use asynchronous SIGHUP"),
+            Some(b"router-id = \"192.0.2.1\""),
+            b"router-id = \"192.0.2.2\"",
+            |_, _, _| panic!("a reload does not take every setting"),
             |unit| {
                 assert_eq!(unit, "wren.service");
                 Ok(())
@@ -7548,7 +7780,7 @@ mod tests {
         .unwrap();
         let error = restore_compiled_service(
             "wren.service",
-            b"new",
+            Some(b"new"),
             b"old",
             |_, _, _| panic!("a failed recovery restart must not fall back to reload"),
             |_| Err(anyhow!("recovery restart failed")),
@@ -7557,7 +7789,7 @@ mod tests {
         assert_eq!(error.to_string(), "recovery restart failed");
         restore_compiled_service(
             "velstra.service",
-            b"new",
+            Some(b"new"),
             b"old",
             |unit, installed, previous| {
                 assert_eq!(unit, "velstra.service");
@@ -7568,6 +7800,132 @@ mod tests {
             |_| panic!("dataplane retains its acknowledged reload protocol"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn service_recovery_reloads_wren_when_only_static_routes_differ() {
+        let new = b"[[static]]\nprefix = \"10.1.0.0/16\"\nvia = \"192.0.2.1\"\n";
+        let restarts = std::cell::Cell::new(0);
+        for (reload_works, expected) in [(true, 0), (false, 1)] {
+            restarts.set(0);
+            restore_compiled_service(
+                "wren.service",
+                Some(new),
+                b"",
+                |unit, installed, previous| {
+                    assert_eq!(unit, "wren.service");
+                    assert_eq!(installed, Some(new.as_slice()));
+                    assert_eq!(previous, b"");
+                    anyhow::ensure!(reload_works, "no answer");
+                    Ok(())
+                },
+                |_| {
+                    restarts.set(restarts.get() + 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(restarts.get(), expected);
+        }
+    }
+
+    #[test]
+    fn service_recovery_leaves_a_restored_wren_alone() {
+        let dir = ServiceTestDir::new();
+        let path = dir.config();
+        let recover = |is_restored: bool, is_same_network: bool, is_ready: bool| {
+            std::fs::write(&path, b"old").unwrap();
+            let restores = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = restores.clone();
+            let control = TestServiceControl::new(
+                move |_, installed, _| {
+                    // Only a daemon that starts anew looks for its interfaces again.
+                    assert_eq!(installed.is_none(), !is_same_network);
+                    counted.set(counted.get() + 1);
+                    Ok(())
+                },
+                move |_| {
+                    anyhow::ensure!(is_ready, "no answer");
+                    Ok(())
+                },
+            );
+            let result = recover_routing(
+                &path,
+                "wren.service",
+                b"new",
+                Some(b"old"),
+                &control,
+                is_restored,
+                is_same_network,
+            );
+            (restores.get(), result)
+        };
+        assert!(matches!(recover(true, true, true), (0, Ok(()))));
+        assert!(matches!(recover(false, true, true), (1, Ok(()))));
+        // An interface that OSPF needs was missing in between.
+        assert!(matches!(recover(true, false, true), (1, Ok(()))));
+        let (restores, result) = recover(true, true, false);
+        assert_eq!(restores, 1);
+        // This is what a rollback report shows of it.
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .starts_with("wren.service is not running")
+        );
+    }
+
+    #[test]
+    fn service_recovery_restarts_wren_on_another_network() {
+        let new = b"[[static]]\nprefix = \"10.1.0.0/16\"\nvia = \"192.0.2.1\"\n";
+        for (installed, expected) in [(Some(new.as_slice()), "reload"), (None, "restart")] {
+            let done = std::cell::RefCell::new(Vec::new());
+            let note = |what| {
+                done.borrow_mut().push(what);
+                Ok(())
+            };
+            restore_compiled_service(
+                "wren.service",
+                installed,
+                b"",
+                |_, _, _| note("reload"),
+                |_| note("restart"),
+            )
+            .unwrap();
+            assert_eq!(*done.borrow(), [expected]);
+        }
+    }
+
+    #[test]
+    fn only_routing_and_rules_leave_the_network_as_it_is() {
+        const BASE: &str = r#"
+[system]
+hostname = "edge"
+[[interface]]
+name = "lan0"
+zone = "lan"
+address = "192.0.2.1/24"
+"#;
+        let parse = |text: &str| crate::config::Appliance::from_toml(text).unwrap();
+        let base = parse(BASE);
+        let route = "[[protocols.static]]\nprefix = \"10.1.0.0/16\"\nvia = \"192.0.2.9\"\n";
+        let ospf = "[protocols.ospf]\ninterfaces = [\"lan0\"]\n";
+        let rule = "[[rule]]\nname = \"web\"\nfrom = \"lan\"\naction = \"accept\"\n";
+        for same in [route, ospf, rule] {
+            let candidate = parse(&format!("{BASE}{same}"));
+            assert!(is_same_network(&candidate, &base), "{same}");
+            assert!(is_same_network(&base, &candidate), "{same}");
+        }
+        let vlan = "[[interface]]\nname = \"lan0.20\"\nparent = \"lan0\"\nvlan = 20\n";
+        let vrf = "[[protocols.vrf]]\nname = \"blue\"\ntable = 100\n";
+        for other in [
+            format!("{BASE}{vlan}"),
+            format!("{BASE}{vrf}"),
+            format!("{BASE}{route}{vrf}"),
+            BASE.replace("192.0.2.1/24", "192.0.2.2/24"),
+        ] {
+            assert!(!is_same_network(&parse(&other), &base), "{other}");
+        }
     }
 
     #[test]
@@ -7732,7 +8090,7 @@ mod tests {
                 asked += 1;
                 answers.next().unwrap()
             },
-            std::time::Duration::from_secs(5),
+            agent_start::for_service(std::time::Duration::from_secs(5)),
             |line| notes.push(line.to_string()),
         )
         .unwrap();
@@ -7757,7 +8115,7 @@ mod tests {
                 asked += 1;
                 Err(anyhow!("dataplane configuration is not Ready"))
             },
-            std::time::Duration::from_secs(5),
+            agent_start::for_service(std::time::Duration::from_secs(5)),
             |line| notes.push(line.to_string()),
         )
         .unwrap_err();
@@ -7774,7 +8132,7 @@ mod tests {
                 asked += 1;
                 Err(anyhow::Error::from(ReadinessTimedOut))
             },
-            window,
+            agent_start::for_service(window),
             |line| notes.push(line.to_string()),
         )
         .unwrap_err();
@@ -7793,6 +8151,65 @@ mod tests {
         assert!(
             notes.iter().all(|line| line.starts_with("wren.service ")),
             "{notes:?}"
+        );
+    }
+
+    /// A restarted agent opens its socket only once its programs are loaded. As
+    /// long as it is the same process, a commit waits beyond the window.
+    #[test]
+    fn service_recovery_waits_for_an_agent_that_is_still_loading() {
+        let window = std::time::Duration::from_millis(100);
+        let limit = std::time::Duration::from_millis(1500);
+        let starting = || {
+            Err(readiness_connect_error(std::io::Error::from(
+                std::io::ErrorKind::ConnectionRefused,
+            )))
+        };
+        let run = |later: fn(Option<agent_start::Process>) -> Option<agent_start::Process>,
+                   answer: &dyn Fn(std::time::Duration) -> Result<()>| {
+            let agent = agent_start::Process::fresh(812, 0);
+            let mut looks = [agent].into_iter();
+            let look = || looks.next().unwrap_or_else(|| later(agent));
+            let start = std::time::Instant::now();
+            let wait = agent_start::Wait::new(window, limit, look);
+            let probe = || answer(start.elapsed());
+            let result = wait_until_ready("velstra.service", probe, wait, |_| {});
+            (result, start.elapsed())
+        };
+        type Agent = Option<agent_start::Process>;
+        let same = |agent: Agent| agent;
+        let dead = |_: Agent| None;
+        let again = |_: Agent| agent_start::Process::fresh(813, 1);
+
+        let loaded = window * 4;
+        let (slow, elapsed) = run(same, &|at| if at < loaded { starting() } else { Ok(()) });
+        slow.unwrap();
+        assert!(elapsed >= loaded && elapsed < limit, "{elapsed:?}");
+
+        // Dead, or a crash loop that systemd has started once more: the window.
+        for later in [dead, again] {
+            let (gone, elapsed) = run(later, &|_| starting());
+            let error = format!("{:#}", gone.unwrap_err());
+            assert!(error.contains("not listening yet"), "{error}");
+            assert!(elapsed >= window && elapsed < limit, "{elapsed:?}");
+        }
+        // Between two tries of a crash loop the unit is not active: at once,
+        // also when that happens during the longer wait.
+        let (failed, elapsed) = run(same, &|at| {
+            if at < window * 2 {
+                starting()
+            } else {
+                Err(anyhow!("readiness command failed"))
+            }
+        });
+        assert!(failed.is_err() && elapsed < limit, "{elapsed:?}");
+
+        let (endless, elapsed) = run(same, &|_| starting());
+        let error = format!("{:#}", endless.unwrap_err());
+        assert!(elapsed >= limit, "{elapsed:?}");
+        assert!(
+            error.starts_with("the firewall agent has run for more than"),
+            "{error}"
         );
     }
 

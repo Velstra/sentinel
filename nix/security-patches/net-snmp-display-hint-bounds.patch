@@ -1,0 +1,28 @@
+From 30532763d66dcbde9c709e9a88ebad45741b5afc Mon Sep 17 00:00:00 2001
+From: Bart Van Assche <bvanassche@acm.org>
+Date: Thu, 11 Jun 2026 12:32:14 -0700
+Subject: [PATCH] libsnmp: Fix an out-of-bounds read in
+ sprint_realloc_octet_string()
+
+When parsing a DISPLAY-HINT format string, the field width is extracted from
+that string. If a format hint specifies a width that is larger than the number
+of remaining bytes in the octet string buffer, cp is advanced past ecp,
+resulting in an out-of-bounds read. Fix this by adding the 'cp < ecp'
+test to the loop condition.
+---
+ snmplib/mib.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/snmplib/mib.c b/snmplib/mib.c
+index af7dc10d2..3d784c79c 100644
+--- a/snmplib/mib.c
++++ b/snmplib/mib.c
+@@ -519,7 +519,7 @@ sprint_realloc_octet_string(u_char ** buf, size_t * buf_len,
+             while (repeat && cp < ecp) {
+                 value = 0;
+                 if (code != 'a' && code != 't') {
+-                    for (x = 0; x < width; x++) {
++                    for (x = 0; x < width && cp < ecp; x++) {
+                         value = value * 256 + *cp++;
+                     }
+                 }

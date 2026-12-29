@@ -13,18 +13,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::config::{
-    Acme, Action, AlertMail, Alerts, Appliance, Bfd, Bgp, BgpAggregate, BgpNeighbor, BgpRoa,
-    BgpRtr, BondOptions, BridgeOptions, BridgePort, BroadcastRelay, Ca, Certificate, ConfigSync,
-    ConntrackSync, Dhcp6Client, Dhcp6Pool, DhcpClient, DhcpRelay, DhcpServer, DhcpStaticLease, Dns,
-    Dyndns, Ethernet, Export, Filter, FilterRule, Firewall, Group, Groups, HealthCheck, Ids,
-    IfaceType, Interface, Ip6Options, IpOptions, IpsecConnection, Isis, Lldp, LoadBalancer, Login,
-    Mdns, MultiWan, Multicast, MulticastInterface, Nat, Nat64, NatDestination, NatNpt66, NatSource,
-    Ntp, OpenConnectServer, OpenConnectUser, Ospf, Ospf3, OspfInterface, Permission, Pki, Policy,
-    PortMapping, PortSpec, Portal, Pppoe, PppoeServer, PrefixEntry, PrefixList, Proto, Protocols,
-    Qos, QosDiscipline, ReverseProxy, Rip, RouterAdvert, Rule, Schedule, Services, Snmp,
-    SourceValidation, Ssh, StaticRoute, Syslog, SyslogLevel, SyslogProto, SyslogTarget, System,
-    Vpn, VrfDef, Vrrp, WanMode, WanUplink, WebConsole, WgPeer, WireguardTunnel, Wireless,
-    WirelessWpa, Wwan, ZoneCfg,
+    Acme, Action, AlertMail, Alerts, Appliance, BabelInterface, Bfd, BfdMultihop, Bgp,
+    BgpAggregate, BgpNeighbor, BgpRoa, BgpRtr, BondOptions, BridgeOptions, BridgePort,
+    BroadcastRelay, Ca, Certificate, ConfigSync, ConntrackSync, Dhcp6Client, Dhcp6Pool, DhcpClient,
+    DhcpRelay, DhcpServer, DhcpStaticLease, Dns, Dyndns, Ethernet, Export, Filter, FilterRule,
+    Firewall, Group, Groups, HealthCheck, Ids, IfaceType, Interface, Ip6Options, IpOptions,
+    IpsecConnection, Isis, Lldp, LoadBalancer, Login, Mdns, MultiWan, Multicast,
+    MulticastInterface, Nat, Nat64, NatDestination, NatNpt66, NatSource, Ntp, OpenConnectServer,
+    OpenConnectUser, Ospf, Ospf3, OspfInterface, Permission, Pki, Policy, PortMapping, PortSpec,
+    Portal, Pppoe, PppoeServer, PrefixEntry, PrefixList, Proto, Protocols, Qos, QosDiscipline,
+    ReverseProxy, Rip, RouterAdvert, Rule, Schedule, Services, Snmp, SourceValidation, Ssh,
+    StaticRoute, Syslog, SyslogLevel, SyslogProto, SyslogTarget, System, Vpn, VrfDef, Vrrp,
+    WanMode, WanUplink, WebConsole, WgPeer, WireguardTunnel, Wireless, WirelessWpa, Wwan, ZoneCfg,
 };
 
 /// Default on-disk location of the active appliance config. Writable and
@@ -427,6 +427,7 @@ struct BgpDraft {
     multipath: Option<usize>,
     rpki_reject_invalid: bool,
     ebgp_require_policy: bool,
+    fast_external_failover: Option<bool>,
     vrf: Option<String>,
     /// The RTR validating cache (`server`, `refresh`), if set.
     rtr: RtrDraft,
@@ -484,6 +485,8 @@ struct NeighborDraft {
     bfd_auth_type: Option<String>,
     bfd_auth_key_id: Option<u8>,
     bfd_auth_key: Option<String>,
+    bfd_multihop: Option<bool>,
+    bfd_min_ttl: Option<u8>,
     local_as: Option<u32>,
     update_source: Option<String>,
     ebgp_multihop: Option<u8>,
@@ -509,6 +512,7 @@ impl BgpDraft {
             && self.multipath.is_none()
             && !self.rpki_reject_invalid
             && !self.ebgp_require_policy
+            && self.fast_external_failover.is_none()
             && self.vrf.is_none()
             && self.rtr.is_empty()
             && self.aggregate.is_empty()
@@ -623,6 +627,9 @@ struct OspfDraft {
     instance_id: Option<u8>,
     bfd: bool,
     vrf: Option<String>,
+    /// OSPFv2 only.
+    secondary_subnets: Option<bool>,
+    mtu_ignore: bool,
 }
 
 impl OspfDraft {
@@ -653,6 +660,8 @@ impl OspfDraft {
             && self.graceful_restart_period.is_none()
             && self.instance_id.is_none()
             && !self.bfd
+            && self.secondary_subnets.is_none()
+            && !self.mtu_ignore
             && self.vrf.is_none()
     }
 
@@ -678,6 +687,12 @@ struct RipDraft {
     router_id: Option<String>,
     bfd: bool,
     vrf: Option<String>,
+    /// Per-interface receive costs (`babel interface <name> rxcost <n>`).
+    interface_costs: Vec<(String, Option<u16>)>,
+    /// What Babel keeps at most.
+    max_neighbors: Option<u32>,
+    max_routes: Option<u32>,
+    max_routes_per_neighbor: Option<u32>,
 }
 
 impl RipDraft {
@@ -689,6 +704,28 @@ impl RipDraft {
             && self.router_id.is_none()
             && !self.bfd
             && self.vrf.is_none()
+            && self.interface_costs.is_empty()
+            && self.max_neighbors.is_none()
+            && self.max_routes.is_none()
+            && self.max_routes_per_neighbor.is_none()
+    }
+
+    /// The Babel limit named by its CLI word.
+    fn limit_mut(&mut self, limit: &str) -> &mut Option<u32> {
+        match limit {
+            "max-neighbors" => &mut self.max_neighbors,
+            "max-routes" => &mut self.max_routes,
+            _ => &mut self.max_routes_per_neighbor,
+        }
+    }
+
+    /// Mutable access to the cost entry of one interface, inserting it.
+    fn interface_cost_mut(&mut self, name: &str) -> &mut Option<u16> {
+        if let Some(i) = self.interface_costs.iter().position(|(n, _)| n == name) {
+            return &mut self.interface_costs[i].1;
+        }
+        self.interface_costs.push((name.to_string(), None));
+        &mut self.interface_costs.last_mut().unwrap().1
     }
 }
 
@@ -702,6 +739,14 @@ fn rip_to_draft(r: &Rip) -> RipDraft {
         router_id: r.router_id.clone(),
         bfd: r.bfd,
         vrf: r.vrf.clone(),
+        interface_costs: r
+            .interface
+            .iter()
+            .map(|i| (i.name.clone(), i.rxcost))
+            .collect(),
+        max_neighbors: r.max_neighbors,
+        max_routes: r.max_routes,
+        max_routes_per_neighbor: r.max_routes_per_neighbor,
     }
 }
 
@@ -736,6 +781,8 @@ fn ospf_to_draft(o: &Ospf) -> OspfDraft {
         graceful_restart: o.graceful_restart,
         graceful_restart_period: o.graceful_restart_period,
         instance_id: None,
+        secondary_subnets: o.secondary_subnets,
+        mtu_ignore: o.mtu_ignore,
         bfd: o.bfd,
         vrf: o.vrf.clone(),
     }
@@ -757,6 +804,7 @@ fn ospf3_to_draft(o: &Ospf3) -> OspfDraft {
         redistribute: o.redistribute.clone(),
         redistribute_metric: o.redistribute_metric,
         instance_id: o.instance_id,
+        mtu_ignore: o.mtu_ignore,
         bfd: o.bfd,
         ..OspfDraft::default()
     }
@@ -783,6 +831,7 @@ fn bgp_to_draft(b: &Bgp) -> BgpDraft {
         multipath: b.multipath,
         rpki_reject_invalid: b.rpki_reject_invalid,
         ebgp_require_policy: b.ebgp_require_policy,
+        fast_external_failover: b.fast_external_failover,
         vrf: b.vrf.clone(),
         rtr: b.rtr.as_ref().map_or_else(RtrDraft::default, |r| RtrDraft {
             server: Some(r.server.clone()),
@@ -839,6 +888,8 @@ fn neighbor_to_draft(n: &BgpNeighbor) -> NeighborDraft {
         bfd_auth_type: n.bfd_auth_type.clone(),
         bfd_auth_key_id: n.bfd_auth_key_id,
         bfd_auth_key: n.bfd_auth_key.clone(),
+        bfd_multihop: n.bfd_multihop,
+        bfd_min_ttl: n.bfd_min_ttl,
         local_as: n.local_as,
         update_source: n.update_source.clone(),
         ebgp_multihop: n.ebgp_multihop,
@@ -942,6 +993,7 @@ fn bgp_from_draft(d: &BgpDraft) -> Result<Bgp> {
         },
         rpki_reject_invalid: d.rpki_reject_invalid,
         ebgp_require_policy: d.ebgp_require_policy,
+        fast_external_failover: d.fast_external_failover,
         vrf: d.vrf.clone(),
         neighbors: d
             .neighbors
@@ -980,6 +1032,8 @@ fn neighbor_from_draft(address: &str, n: &NeighborDraft) -> Result<BgpNeighbor> 
         bfd_auth_type: n.bfd_auth_type.clone(),
         bfd_auth_key_id: n.bfd_auth_key_id,
         bfd_auth_key: n.bfd_auth_key.clone(),
+        bfd_multihop: n.bfd_multihop,
+        bfd_min_ttl: n.bfd_min_ttl,
         local_as: n.local_as,
         update_source: n.update_source.clone(),
         ebgp_multihop: n.ebgp_multihop,
@@ -1135,6 +1189,7 @@ struct BfdDraft {
     auth_key: Option<String>,
     echo: bool,
     echo_interval: Option<u32>,
+    multihop: BfdMultihop,
 }
 
 impl BfdDraft {
@@ -1147,6 +1202,7 @@ impl BfdDraft {
             && self.auth_key.is_none()
             && !self.echo
             && self.echo_interval.is_none()
+            && self.multihop == BfdMultihop::default()
     }
 }
 
@@ -2435,6 +2491,7 @@ impl Draft {
                     auth_key: b.auth_key.clone(),
                     echo: b.echo,
                     echo_interval: b.echo_interval,
+                    multihop: b.multihop.clone().unwrap_or_default(),
                 })
                 .unwrap_or_default(),
             evpn: a.evpn.clone(),
@@ -3067,6 +3124,13 @@ impl Session {
             .interfaces
             .iter()
             .filter_map(|(_, d)| d.zone.clone())
+            .chain(
+                self.draft
+                    .openconnect
+                    .iter()
+                    .filter_map(|oc| oc.zone.clone()),
+            )
+            .chain(self.draft.pppoe_server.zone.clone())
             .chain(self.draft.zones.keys().cloned())
             .collect();
         names.sort();
@@ -5054,9 +5118,7 @@ impl Session {
                 let n: u16 = v
                     .parse()
                     .with_context(|| format!("invalid max-sessions {v:?}"))?;
-                if n == 0 {
-                    anyhow::bail!("max-sessions of 0 would answer every subscriber and serve none");
-                }
+                crate::fieldcheck::pppoe_sessions(n)?;
                 self.draft.pppoe_server.max_sessions = Some(n);
             }
             ["services", "pppoe-server", "dns", v] => {
@@ -5070,6 +5132,9 @@ impl Session {
             }
             ["services", "pppoe-server", "ac-name", v] => {
                 self.draft.pppoe_server.ac_name = Some((*v).to_string());
+            }
+            ["services", "pppoe-server", "zone", v] => {
+                self.draft.pppoe_server.zone = Some((*v).to_string());
             }
             ["services", "pppoe-server", "mtu", v] => {
                 self.draft.pppoe_server.mtu =
@@ -5275,6 +5340,9 @@ impl Session {
             }
             ["protocols", "bgp", "ebgp-require-policy", v] => {
                 self.draft.bgp.ebgp_require_policy = parse_bool(v)?;
+            }
+            ["protocols", "bgp", "fast-external-failover", v] => {
+                self.draft.bgp.fast_external_failover = Some(parse_bool(v)?);
             }
             ["protocols", "bgp", "confederation", "id", v] => {
                 self.draft.bgp.confederation_id =
@@ -5510,6 +5578,12 @@ impl Session {
             ["protocols", proto @ ("ospf" | "ospf3"), "bfd", v] => {
                 self.draft.ospf_family_mut(proto).bfd = parse_bool(v)?;
             }
+            ["protocols", proto @ ("ospf" | "ospf3"), "mtu-ignore", v] => {
+                self.draft.ospf_family_mut(proto).mtu_ignore = parse_bool(v)?;
+            }
+            ["protocols", "ospf", "secondary-subnets", v] => {
+                self.draft.ospf.secondary_subnets = Some(parse_bool(v)?);
+            }
             ["protocols", "ospf3", "instance-id", v] => {
                 self.draft.ospf3.instance_id = Some(
                     v.parse()
@@ -5592,6 +5666,27 @@ impl Session {
             ["protocols", proto @ ("rip" | "babel"), "vrf", v] => {
                 self.draft.rip_family_mut(proto).vrf = Some((*v).to_string());
             }
+            ["protocols", "babel", "interface", name, "rxcost", v] => {
+                let cost: u16 = v
+                    .parse()
+                    .ok()
+                    .filter(|cost| (1..u16::MAX).contains(cost))
+                    .with_context(|| format!("invalid rxcost {v:?} (1 to 65534)"))?;
+                *self.draft.babel.interface_cost_mut(name) = Some(cost);
+            }
+            [
+                "protocols",
+                "babel",
+                limit @ ("max-neighbors" | "max-routes" | "max-routes-per-neighbor"),
+                v,
+            ] => {
+                let most: u32 = v
+                    .parse()
+                    .ok()
+                    .filter(|most| *most > 0)
+                    .with_context(|| format!("invalid {limit} {v:?} (1 to {})", u32::MAX))?;
+                *self.draft.babel.limit_mut(limit) = Some(most);
+            }
             ["protocols", "babel", "network", v] => {
                 append_csv(&mut self.draft.rip_family_mut("babel").network, v);
             }
@@ -5665,6 +5760,22 @@ impl Session {
             }
 
             // bfd (global timing / authentication defaults).
+            ["protocols", "bfd", "multihop", field, v] => {
+                let m = &mut self.draft.bfd.multihop;
+                match *field {
+                    "min-tx" => {
+                        m.min_tx = Some(v.parse().with_context(|| format!("invalid ms {v:?}"))?)
+                    }
+                    "min-rx" => {
+                        m.min_rx = Some(v.parse().with_context(|| format!("invalid ms {v:?}"))?)
+                    }
+                    "detect-mult" => {
+                        m.detect_mult =
+                            Some(v.parse().with_context(|| format!("invalid mult {v:?}"))?)
+                    }
+                    other => bail!("protocols bfd multihop has no field {other:?}"),
+                }
+            }
             ["protocols", "bfd", field, v] => {
                 let b = &mut self.draft.bfd;
                 match *field {
@@ -5724,6 +5835,9 @@ impl Session {
                 }
             }
             ["evpn", "srv6-peer", v] => append_csv(&mut self.draft.evpn.srv6_peers, v),
+            ["evpn", "additional-underlay-interface", v] => {
+                append_csv(&mut self.draft.evpn.additional_underlay_interfaces, v)
+            }
             ["evpn", field, v] => {
                 let e = &mut self.draft.evpn;
                 match *field {
@@ -6360,15 +6474,15 @@ impl Session {
                  set protocols router-id <ip>\n  \
                  set protocols static <prefix> <via <ip> | dev <if> | metric <n>>\n  \
                  set protocols bgp <local-as <n> | router-id <ip> | hold-time <n> | network <prefix> | redistribute <src> | community <c> | multipath <n>>\n  \
-                 set protocols bgp <confederation id <n> | confederation member <n> | rpki reject-invalid <bool> | rpki rtr <host:port> | ebgp-require-policy <bool>>\n  \
+                 set protocols bgp <confederation id <n> | confederation member <n> | rpki reject-invalid <bool> | rpki rtr <host:port> | ebgp-require-policy <bool> | fast-external-failover <bool>>\n  \
                  set protocols bgp aggregate <prefix> summary-only <bool>\n  \
                  set protocols bgp neighbor <ip> <remote-as <n> | local-as <n> | update-source <ip> | ebgp-multihop <n> | description <text> | shutdown <bool> | hold-time <s> | passive <bool> | route-reflector-client <bool> | password <k> | ttl-security <n> | max-prefix <n> | role <r> | import <f> | export <f> | bfd <bool> | ...>\n  \
                  set policy prefix-list <name> rule <seq> <prefix <addr/len> | ge <n> | le <n>>\n  \
                  set policy route-map <name> default <permit|deny>\n  \
                  set policy route-map <name> rule <seq> <action <permit|deny> | match <prefix-list <name> | prefix <p> | protocol <p> | metric-le <n> | metric-ge <n>> | set <metric <n> | preference <n> | community <c> | add-community <c> | ...>>\n  \
-                 set protocols ospf <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | passive-interface <if> | redistribute <src> | redistribute-metric <n> | stub-area <id> | nssa-area <id> | auth-type <none|text|md5> | auth-key <k> | hello-interval <n> | dead-interval <n> | graceful-restart <bool> | bfd <bool> | vrf <name>>\n  \
-                 set protocols ospf3 <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | instance-id <n> | redistribute <src> | redistribute-metric <n> | bfd <bool>>\n  \
-                 set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also network <p> | router-id <ip>\n  \
+                 set protocols ospf <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | passive-interface <if> | redistribute <src> | redistribute-metric <n> | stub-area <id> | nssa-area <id> | auth-type <none|text|md5> | auth-key <k> | hello-interval <n> | dead-interval <n> | graceful-restart <bool> | mtu-ignore <bool> | secondary-subnets <bool> | bfd <bool> | vrf <name>>\n  \
+                 set protocols ospf3 <interface <if> [area <id>] | area <id> | router-priority <n> | cost <n> | network-type <..> | instance-id <n> | redistribute <src> | redistribute-metric <n> | mtu-ignore <bool> | bfd <bool>>\n  \
+                 set protocols <rip|babel> <interface <if> | redistribute <src> | redistribute-metric <n> | bfd <bool> | vrf <name>>; babel also interface <if> rxcost <n> | network <p> | router-id <ip> | max-neighbors <n> | max-routes <n> | max-routes-per-neighbor <n>\n  \
                  set protocols ripng <interface <if> | redistribute <src> | redistribute-metric <n>>\n  \
                  set protocols isis <interface <if> | system-id <id> | area <id> | level <1|2|1-2> | priority <n> | metric <n> | hello-interval <n> | network-type <..> | redistribute <src> | l2-to-l1-leaking <bool> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n> | bfd <bool> | vrf <name>>\n  \
                  set protocols spb <system-id <mac> | bridge-priority <n> | sp-source-id <n|auto> | mt-id <n> | mcid-name <text> | mcid-revision <n> | mcid-check <strict|ignore> | spvid-pool <vid|lo-hi,..> | digest-convention <loop-free-both|loop-free-mcast-only|off> | area <hex> | hello-interval <s> | hello-multiplier <n> | max-lsps <n> | unicast-entries <n> | multicast-entries <n> | learned-macs <n> | auth-type <none|text|hmac-md5|hmac-sha256> | auth-key <secret> | auth-key-id <n>>\n  \
@@ -6379,6 +6493,7 @@ impl Session {
                  set protocols vrrp <name> <interface <if> | vrid <n> | priority <n> | advert-interval <ms> | preempt <bool> | prefix-length <n> | track-interface <if> | priority-decrement <n> | virtual-address <ip>>\n  \
                  set protocols vrf <name> <table <n> | rd <v> | interface <if> | import <filter> | export <filter>>\n  \
                  set protocols bfd <min-tx <ms> | min-rx <ms> | detect-mult <n> | auth-type <t> | auth-key-id <n> | auth-key <k> | echo <bool> | echo-interval <ms>>\n  \
+                 set protocols bfd multihop <min-tx <ms> | min-rx <ms> | detect-mult <n>>\n  \
                  set protocols multicast <enabled <bool> | igmp <bool> | mld <bool> | igmp-version <2|3> | robustness <n> | query-interval <n> | query-response-interval <n> | interface <name> <role <querier|upstream|downstream> | igmp-version <n>>>\n  \
                  set protocols multicast pim <enabled <bool> | rp-address <ip> | interface <if> | hello-interval <s> | spt-threshold <kbit/s>>\n  \
                  set protocols export <kernel|bgp|ospf|rip|ripng|babel|isis> <filter>\n  \
@@ -6433,6 +6548,8 @@ impl Session {
             "hello-interval" => o.hello_interval = None,
             "dead-interval" => o.dead_interval = None,
             "graceful-restart" => o.graceful_restart = false,
+            "mtu-ignore" => o.mtu_ignore = false,
+            "secondary-subnets" => o.secondary_subnets = None,
             "graceful-restart-period" => o.graceful_restart_period = None,
             "instance-id" => o.instance_id = None,
             "bfd" => o.bfd = false,
@@ -6467,6 +6584,8 @@ impl Session {
             "bfd-auth-type" => n.bfd_auth_type = None,
             "bfd-auth-key-id" => n.bfd_auth_key_id = None,
             "bfd-auth-key" => n.bfd_auth_key = None,
+            "bfd-multihop" => n.bfd_multihop = None,
+            "bfd-min-ttl" => n.bfd_min_ttl = None,
             "local-as" => n.local_as = None,
             "update-source" => n.update_source = None,
             "ebgp-multihop" => n.ebgp_multihop = None,
@@ -6563,6 +6682,10 @@ impl Session {
                     Some(v.parse().with_context(|| format!("invalid key-id {v:?}"))?)
             }
             "bfd-auth-key" => n.bfd_auth_key = Some(v.to_string()),
+            "bfd-multihop" => n.bfd_multihop = Some(parse_bool(v)?),
+            "bfd-min-ttl" => {
+                n.bfd_min_ttl = Some(v.parse().with_context(|| format!("invalid TTL {v:?}"))?)
+            }
             "local-as" => {
                 n.local_as = Some(v.parse().with_context(|| format!("invalid AS {v:?}"))?)
             }
@@ -7606,6 +7729,9 @@ impl Session {
                 }
             }
             ["system", "commit-revisions"] => self.draft.commit_revisions = None,
+            ["system", "metrics"] | ["system", "metrics", "enable"] => {
+                self.draft.metrics = crate::config::Metrics::default();
+            }
             ["system", "console"] => self.draft.console = crate::config::Console::default(),
             ["system", "console", field] => {
                 let c = &mut self.draft.console;
@@ -7869,6 +7995,7 @@ impl Session {
                     "service-name" => p.service_name = None,
                     "ac-name" => p.ac_name = None,
                     "mtu" => p.mtu = None,
+                    "zone" => p.zone = None,
                     other => bail!("services pppoe-server has no field {other:?}"),
                 }
             }
@@ -8066,6 +8193,7 @@ impl Session {
                     "large-community" => b.large_community.clear(),
                     "ext-community" => b.ext_community.clear(),
                     "ebgp-require-policy" => b.ebgp_require_policy = false,
+                    "fast-external-failover" => b.fast_external_failover = None,
                     "vrf" => b.vrf = None,
                     other => bail!("bgp has no field {other:?}"),
                 }
@@ -8183,7 +8311,41 @@ impl Session {
                 name,
                 "area",
             ] => {
-                *self.draft.ospf_family_mut(proto).interface_area_mut(name) = None;
+                let ospf = self.draft.ospf_family_mut(proto);
+                let own = |(n, area): &(String, Option<String>)| n == name && area.is_some();
+                if !ospf.interface_areas.iter().any(own) {
+                    bail!("{proto} interface {name} has no area of its own");
+                }
+                ospf.interface_areas.retain(|(n, _)| n != name);
+                append_csv(&mut ospf.interfaces, name);
+            }
+            ["protocols", proto @ ("ospf" | "ospf3"), "interface", name] => {
+                let ospf = self.draft.ospf_family_mut(proto);
+                let before = ospf.interface_areas.len();
+                ospf.interface_areas.retain(|(n, _)| n != name);
+                let had_entry = ospf.interface_areas.len() != before;
+                if !remove_item(&mut ospf.interfaces, name) && !had_entry {
+                    bail!("{proto} does not run on {name}");
+                }
+            }
+            // Back to the default cost; Babel stays on the interface.
+            ["protocols", "babel", "interface", name, "rxcost"] => {
+                let babel = &mut self.draft.babel;
+                let before = babel.interface_costs.len();
+                babel.interface_costs.retain(|(n, _)| n != name);
+                if babel.interface_costs.len() == before {
+                    bail!("babel interface {name} has no rxcost");
+                }
+                append_csv(&mut babel.interfaces, name);
+            }
+            ["protocols", "babel", "interface", name] => {
+                let babel = &mut self.draft.babel;
+                let before = babel.interface_costs.len();
+                babel.interface_costs.retain(|(n, _)| n != name);
+                let had_cost = babel.interface_costs.len() != before;
+                if !remove_item(&mut babel.interfaces, name) && !had_cost {
+                    bail!("babel does not run on {name}");
+                }
             }
             ["protocols", "ospf"] => self.draft.ospf = OspfDraft::default(),
             ["protocols", "ospf", field] => Self::del_ospf_field(&mut self.draft.ospf, field)?,
@@ -8192,10 +8354,18 @@ impl Session {
             ["protocols", proto @ ("rip" | "ripng" | "babel")] => {
                 *self.draft.rip_family_mut(proto) = RipDraft::default()
             }
+            [
+                "protocols",
+                "babel",
+                limit @ ("max-neighbors" | "max-routes" | "max-routes-per-neighbor"),
+            ] => *self.draft.babel.limit_mut(limit) = None,
             ["protocols", proto @ ("rip" | "ripng" | "babel"), field] => {
                 let d = self.draft.rip_family_mut(proto);
                 match *field {
-                    "interface" => d.interfaces.clear(),
+                    "interface" => {
+                        d.interfaces.clear();
+                        d.interface_costs.clear();
+                    }
                     "redistribute" => d.redistribute.clear(),
                     "redistribute-metric" => d.redistribute_metric = None,
                     "network" => d.network.clear(),
@@ -8259,6 +8429,15 @@ impl Session {
             }
             // bfd global defaults.
             ["protocols", "bfd"] => self.draft.bfd = BfdDraft::default(),
+            ["protocols", "bfd", "multihop", field] => {
+                let m = &mut self.draft.bfd.multihop;
+                match *field {
+                    "min-tx" => m.min_tx = None,
+                    "min-rx" => m.min_rx = None,
+                    "detect-mult" => m.detect_mult = None,
+                    other => bail!("protocols bfd multihop has no field {other:?}"),
+                }
+            }
             ["protocols", "bfd", field] => {
                 let b = &mut self.draft.bfd;
                 match *field {
@@ -8270,6 +8449,7 @@ impl Session {
                     "auth-key" => b.auth_key = None,
                     "echo" => b.echo = false,
                     "echo-interval" => b.echo_interval = None,
+                    "multihop" => b.multihop = BfdMultihop::default(),
                     other => bail!("protocols bfd has no field {other:?}"),
                 }
             }
@@ -8327,11 +8507,17 @@ impl Session {
                     other => bail!("evpn ip-vrf has no field {other:?}"),
                 }
             }
+            ["evpn", "additional-underlay-interface", v] => {
+                if !remove_item(&mut self.draft.evpn.additional_underlay_interfaces, v) {
+                    bail!("evpn: no additional-underlay-interface {v:?}");
+                }
+            }
             ["evpn", field] => {
                 let e = &mut self.draft.evpn;
                 match *field {
                     "vtep-ip" => e.vtep_ip = None,
                     "underlay-interface" => e.underlay_interface = None,
+                    "additional-underlay-interface" => e.additional_underlay_interfaces.clear(),
                     "encapsulation" => e.encapsulation = None,
                     "udp-port" => e.udp_port = None,
                     "mtu" => e.mtu = None,
@@ -9434,6 +9620,8 @@ impl Session {
                 dead_interval: o.dead_interval,
                 graceful_restart: o.graceful_restart,
                 graceful_restart_period: o.graceful_restart_period,
+                secondary_subnets: o.secondary_subnets,
+                mtu_ignore: o.mtu_ignore,
                 bfd: o.bfd,
                 vrf: o.vrf.clone(),
             })
@@ -9452,6 +9640,7 @@ impl Session {
                 instance_id: o.instance_id,
                 redistribute: o.redistribute.clone(),
                 redistribute_metric: o.redistribute_metric,
+                mtu_ignore: o.mtu_ignore,
                 bfd: o.bfd,
             })
         };
@@ -9463,6 +9652,17 @@ impl Session {
             router_id: d.router_id.clone(),
             bfd: d.bfd,
             vrf: d.vrf.clone(),
+            interface: d
+                .interface_costs
+                .iter()
+                .map(|(name, rxcost)| BabelInterface {
+                    name: name.clone(),
+                    rxcost: *rxcost,
+                })
+                .collect(),
+            max_neighbors: d.max_neighbors,
+            max_routes: d.max_routes,
+            max_routes_per_neighbor: d.max_routes_per_neighbor,
         };
         let rip = (!self.draft.rip.is_empty()).then(|| rip_from(&self.draft.rip));
         let ripng = (!self.draft.ripng.is_empty()).then(|| rip_from(&self.draft.ripng));
@@ -9543,6 +9743,7 @@ impl Session {
                 auth_key: b.auth_key.clone(),
                 echo: b.echo,
                 echo_interval: b.echo_interval,
+                multihop: (b.multihop != BfdMultihop::default()).then(|| b.multihop.clone()),
             }
         });
         let multicast = (!self.draft.multicast.is_empty()).then(|| {
@@ -10129,7 +10330,12 @@ impl Session {
     /// Discard all edits, reloading from the backing file (or empty).
     pub fn discard(&mut self) -> Result<()> {
         self.draft = if self.path.exists() {
-            Draft::from_appliance(&Appliance::load(&self.path)?)
+            // Read as the session was opened, or discarding would fail on a file
+            // the box booted with.
+            Draft::from_appliance(&as_written(
+                Appliance::load_own(&self.path)?,
+                Path::new(Self::RUNNING),
+            ))
         } else {
             Draft::default()
         };
@@ -11590,6 +11796,12 @@ fn render_draft_masked(
         if let Some(v) = &e.underlay_interface {
             out.push_str(&format!("    underlay-interface {v}\n"));
         }
+        if !e.additional_underlay_interfaces.is_empty() {
+            out.push_str(&format!(
+                "    additional-underlay-interface {}\n",
+                e.additional_underlay_interfaces.join(",")
+            ));
+        }
         if let Some(v) = &e.encapsulation {
             out.push_str(&format!("    encapsulation {v}\n"));
         }
@@ -11704,6 +11916,16 @@ fn render_draft_masked(
         for iface in &r.interfaces {
             proto.push_str(&format!("        interface {iface}\n"));
         }
+        for (iface, rxcost) in &r.interface_costs {
+            match rxcost {
+                Some(cost) => {
+                    proto.push_str(&format!(
+                        "        interface {iface} {{\n            rxcost {cost}\n        }}\n"
+                    ));
+                }
+                None => proto.push_str(&format!("        interface {iface}\n")),
+            }
+        }
         for net in &r.network {
             proto.push_str(&format!("        network {net}\n"));
         }
@@ -11715,6 +11937,15 @@ fn render_draft_masked(
         }
         if let Some(m) = r.redistribute_metric {
             proto.push_str(&format!("        redistribute-metric {m}\n"));
+        }
+        for (limit, value) in [
+            ("max-neighbors", r.max_neighbors),
+            ("max-routes", r.max_routes),
+            ("max-routes-per-neighbor", r.max_routes_per_neighbor),
+        ] {
+            if let Some(most) = value {
+                proto.push_str(&format!("        {limit} {most}\n"));
+            }
         }
         if r.bfd {
             proto.push_str("        bfd true\n");
@@ -11838,6 +12069,20 @@ fn render_draft_masked(
         }
         if let Some(v) = b.echo_interval {
             proto.push_str(&format!("        echo-interval {v}\n"));
+        }
+        if b.multihop != BfdMultihop::default() {
+            let m = &b.multihop;
+            proto.push_str("        multihop {\n");
+            for (name, value) in [
+                ("min-tx", m.min_tx),
+                ("min-rx", m.min_rx),
+                ("detect-mult", m.detect_mult.map(u32::from)),
+            ] {
+                if let Some(v) = value {
+                    proto.push_str(&format!("            {name} {v}\n"));
+                }
+            }
+            proto.push_str("        }\n");
         }
         proto.push_str("    }\n");
     }
@@ -11998,6 +12243,9 @@ fn render_draft_masked(
         }
         if b.ebgp_require_policy {
             proto.push_str("        ebgp-require-policy true\n");
+        }
+        if let Some(v) = b.fast_external_failover {
+            proto.push_str(&format!("        fast-external-failover {v}\n"));
         }
         if let Some(vrf) = &b.vrf {
             proto.push_str(&format!("        vrf {vrf}\n"));
@@ -12411,6 +12659,9 @@ fn render_draft_masked(
             }
             if let Some(m) = bng.mtu {
                 svc.push_str(&format!("        mtu {m}\n"));
+            }
+            if let Some(z) = &bng.zone {
+                svc.push_str(&format!("        zone {z}\n"));
             }
             for u in &bng.users {
                 svc.push_str(&format!("        user {} {{\n", u.name));
@@ -13125,7 +13376,9 @@ fn render_ospf_body(out: &mut String, o: &OspfDraft, is_v3: bool) {
     }
     for (name, area) in &o.interface_areas {
         match area {
-            Some(a) => out.push_str(&format!("        interface {name} area {a}\n")),
+            Some(a) => out.push_str(&format!(
+                "        interface {name} {{\n            area {a}\n        }}\n"
+            )),
             None => out.push_str(&format!("        interface {name}\n")),
         }
     }
@@ -13177,6 +13430,9 @@ fn render_ospf_body(out: &mut String, o: &OspfDraft, is_v3: bool) {
         if let Some(v) = o.auth_replay_protection {
             out.push_str(&format!("        auth-replay-protection {v}\n"));
         }
+        if let Some(v) = o.secondary_subnets {
+            out.push_str(&format!("        secondary-subnets {v}\n"));
+        }
         if let Some(v) = o.hello_interval {
             out.push_str(&format!("        hello-interval {v}\n"));
         }
@@ -13189,6 +13445,9 @@ fn render_ospf_body(out: &mut String, o: &OspfDraft, is_v3: bool) {
         if let Some(v) = o.graceful_restart_period {
             out.push_str(&format!("        graceful-restart-period {v}\n"));
         }
+    }
+    if o.mtu_ignore {
+        out.push_str("        mtu-ignore true\n");
     }
     if o.bfd {
         out.push_str("        bfd true\n");
@@ -13216,6 +13475,8 @@ fn render_neighbor(out: &mut String, addr: &str, n: &NeighborDraft) {
         n.bfd_auth_key_id.map(|v| v.to_string()),
     );
     push_field(out, "bfd-auth-key", n.bfd_auth_key.clone());
+    push_field(out, "bfd-multihop", n.bfd_multihop.map(|v| v.to_string()));
+    push_field(out, "bfd-min-ttl", n.bfd_min_ttl.map(|v| v.to_string()));
     push_field(out, "local-as", n.local_as.map(|v| v.to_string()));
     push_field(out, "update-source", n.update_source.clone());
     push_field(out, "ebgp-multihop", n.ebgp_multihop.map(|v| v.to_string()));
@@ -17578,6 +17839,8 @@ action = "accept"
             "set protocols bgp neighbor 10.10.0.2 bfd true",
             "set protocols bgp neighbor 10.10.0.2 bfd-auth-type meticulous-sha1",
             "set protocols bgp neighbor 10.10.0.2 bfd-auth-key bfd-s3cret",
+            "set protocols bgp neighbor 10.10.0.2 bfd-multihop true",
+            "set protocols bgp neighbor 10.10.0.2 bfd-min-ttl 250",
             "set policy route-map from-peer default deny",
             "set policy route-map from-peer rule 10 match prefix 10.0.0.0/8+",
             "set policy route-map from-peer rule 10 set metric 100",
@@ -17613,6 +17876,7 @@ action = "accept"
         assert_eq!(bgp.rtr.as_ref().unwrap().server, "10.0.0.9:3323");
         let n = &bgp.neighbors[0];
         assert!(n.passive && n.route_reflector_client && n.bfd);
+        assert_eq!((n.bfd_multihop, n.bfd_min_ttl), (Some(true), Some(250)));
         assert_eq!(n.password.as_deref(), Some("s3cret"));
         assert_eq!(n.role.as_deref(), Some("customer"));
         assert_eq!(n.import.as_deref(), Some("from-peer"));
@@ -17896,6 +18160,9 @@ action = "accept"
             "set protocols bfd auth-key bfdsecret",
             "set protocols bfd echo true",
             "set protocols bfd echo-interval 100",
+            "set protocols bfd multihop min-tx 2000",
+            "set protocols bfd multihop min-rx 1500",
+            "set protocols bfd multihop detect-mult 5",
             // Multicast.
             "set protocols multicast enabled true",
             "set protocols multicast mld true",
@@ -17916,7 +18183,7 @@ action = "accept"
 
         let shown = s.show();
         for needle in [
-            "interface eth1 area 0.0.0.1",
+            "interface eth1 {\n            area 0.0.0.1\n",
             "router-priority 5",
             "passive-interface eth2",
             "stub-area 0.0.0.2",
@@ -17965,6 +18232,12 @@ action = "accept"
         let bfd = p.bfd.as_ref().unwrap();
         assert_eq!(bfd.min_tx, Some(250));
         assert!(bfd.echo);
+        let multihop = BfdMultihop {
+            min_tx: Some(2000),
+            min_rx: Some(1500),
+            detect_mult: Some(5),
+        };
+        assert_eq!(bfd.multihop.as_ref(), Some(&multihop));
         let mc = p.multicast.as_ref().unwrap();
         assert!(mc.enabled);
         assert_eq!(mc.interfaces.len(), 3);
@@ -17988,7 +18261,7 @@ action = "accept"
         a2.validate().expect("re-validates");
         let reloaded = render_appliance(&a2);
         for needle in [
-            "interface eth1 area 0.0.0.1",
+            "interface eth1 {\n            area 0.0.0.1\n",
             "auth-type md5",
             "instance-id 2",
             "l2-to-l1-leaking true",
@@ -18002,6 +18275,37 @@ action = "accept"
             );
         }
 
+        // One interface goes, with its area; the others stay.
+        for proto in ["ospf", "ospf3"] {
+            let delete = |name: &str| format!("delete protocols {proto} interface {name}");
+            assert!(run(&mut s, &delete("eth9")).is_err());
+            assert!(run(&mut s, &delete("eth9 area")).is_err());
+            run(
+                &mut s,
+                &format!("set protocols {proto} interface eth7,eth8"),
+            )
+            .unwrap();
+            run(&mut s, &delete("eth7")).unwrap();
+            // Without its own area it stays in the protocol.
+            run(&mut s, &delete("eth1 area")).unwrap();
+            assert!(run(&mut s, &delete("eth1 area")).is_err());
+            run(&mut s, &delete("eth1")).unwrap();
+            run(
+                &mut s,
+                &format!("set protocols {proto} interface eth1 area 0.0.0.1"),
+            )
+            .unwrap();
+            run(&mut s, &delete("eth1")).unwrap();
+            let p = s.commit().unwrap().protocols;
+            let (listed, own) = match proto {
+                "ospf" => p.ospf.map(|o| (o.interfaces, o.interface)).unwrap(),
+                _ => p.ospf3.map(|o| (o.interfaces, o.interface)).unwrap(),
+            };
+            assert!(listed.contains(&"eth8".to_string()), "{listed:?}");
+            assert!(!listed.contains(&"eth7".to_string()), "{listed:?}");
+            assert!(own.is_empty(), "{own:?}");
+        }
+
         // Deletes work for a representative set of new fields.
         run(&mut s, "delete protocols ospf graceful-restart").unwrap();
         assert!(!s.show().contains("graceful-restart true"));
@@ -18012,6 +18316,140 @@ action = "accept"
         run(&mut s, "delete protocols vrf blue interface").unwrap();
         run(&mut s, "delete protocols import static").unwrap();
         assert!(!s.show().contains("import static from-peer"));
+    }
+
+    #[test]
+    fn the_metrics_history_can_be_switched_off_again() {
+        for delete in ["delete system metrics enable", "delete system metrics"] {
+            let mut s = Session::empty();
+            run(&mut s, "set system metrics enable true").unwrap();
+            assert!(s.show().contains("metrics {"));
+            run(&mut s, delete).unwrap();
+            assert!(!s.show().contains("metrics {"), "{delete}");
+        }
+    }
+
+    #[test]
+    fn a_bgp_session_can_outlive_a_short_link_failure() {
+        let setting = "fast-external-failover";
+        let mut s = Session::empty();
+        for command in [
+            "set system hostname r1",
+            "set protocols router-id 10.0.0.1",
+            "set protocols bgp local-as 65001",
+        ] {
+            run(&mut s, command).unwrap();
+        }
+        assert!(run(&mut s, "set protocols bgp fast-external-failover maybe").is_err());
+        for value in [false, true] {
+            let line = format!("{setting} {value}");
+            run(&mut s, &format!("set protocols bgp {line}")).unwrap();
+            let a = s.commit().unwrap();
+            let reloaded = Appliance::from_toml(&a.to_toml().unwrap()).unwrap();
+            let shown = render_appliance(&reloaded);
+            assert!(shown.contains(&line), "missing {line:?} in:\n{shown}");
+        }
+        run(&mut s, "delete protocols bgp fast-external-failover").unwrap();
+        let shown = render_appliance(&s.commit().unwrap());
+        assert!(!shown.contains(setting), "{shown}");
+    }
+
+    #[test]
+    fn the_babel_limits_survive_a_round_trip() {
+        const LIMITS: [&str; 3] = ["max-neighbors", "max-routes", "max-routes-per-neighbor"];
+        let mut s = Session::empty();
+        for command in [
+            "set system hostname r1",
+            "set interface eth1 zone lan",
+            "set protocols router-id 10.0.0.1",
+            "set protocols babel interface eth1",
+        ] {
+            run(&mut s, command).unwrap();
+        }
+        for limit in LIMITS {
+            for refused in ["0", "-1", "4294967296", "many"] {
+                let command = format!("set protocols babel {limit} {refused}");
+                assert!(run(&mut s, &command).is_err(), "{command}");
+            }
+            for proto in ["rip", "ripng"] {
+                let command = format!("set protocols {proto} {limit} 10");
+                assert!(run(&mut s, &command).is_err(), "{command}");
+            }
+            for accepted in ["1", "4294967295"] {
+                run(&mut s, &format!("set protocols babel {limit} {accepted}")).unwrap();
+            }
+        }
+        let a = s.commit().unwrap();
+        let reloaded = Appliance::from_toml(&a.to_toml().unwrap()).unwrap();
+        let shown = render_appliance(&reloaded);
+        for limit in LIMITS {
+            let line = format!("{limit} 4294967295\n");
+            assert!(shown.contains(&line), "missing {line:?} in:\n{shown}");
+            run(&mut s, &format!("delete protocols babel {limit}")).unwrap();
+        }
+        let shown = render_appliance(&s.commit().unwrap());
+        assert!(!shown.contains("max-"), "{shown}");
+        assert!(shown.contains("interface eth1"), "{shown}");
+    }
+
+    #[test]
+    fn the_newer_ospf_and_babel_settings_survive_a_round_trip() {
+        let mut s = Session::empty();
+        for command in [
+            "set system hostname r1",
+            "set interface eth1 zone lan",
+            "set interface eth2 zone lan",
+            "set protocols router-id 10.0.0.1",
+            "set protocols ospf interface eth1",
+            "set protocols ospf mtu-ignore true",
+            "set protocols ospf secondary-subnets false",
+            "set protocols ospf3 interface eth1",
+            "set protocols ospf3 mtu-ignore true",
+            "set protocols babel interface eth1",
+            "set protocols babel interface eth1 rxcost 512",
+            "set protocols babel interface eth2 rxcost 96",
+        ] {
+            run(&mut s, command).unwrap();
+        }
+        for refused in ["0", "65535", "70000", "fast"] {
+            let command = format!("set protocols babel interface eth1 rxcost {refused}");
+            assert!(run(&mut s, &command).is_err(), "{command}");
+        }
+        assert!(run(&mut s, "set protocols rip interface eth1 rxcost 96").is_err());
+        assert!(run(&mut s, "set protocols ospf3 secondary-subnets false").is_err());
+
+        let a = s.commit().unwrap();
+        assert!(a.protocols.ospf.as_ref().unwrap().mtu_ignore);
+        assert!(a.protocols.ospf3.as_ref().unwrap().mtu_ignore);
+        let reloaded = Appliance::from_toml(&a.to_toml().unwrap()).unwrap();
+        let shown = render_appliance(&reloaded);
+        assert_eq!(shown.matches("mtu-ignore true").count(), 2, "{shown}");
+        // A block, because the console reads the first word of a line as the
+        // setting and the rest as its value.
+        let commands = flatten_pairs(&shown);
+        for (name, cost) in [("eth1", "512"), ("eth2", "96")] {
+            let path = format!("protocols babel interface {name} rxcost");
+            assert!(commands.contains(&(path, cost.to_string())), "{commands:?}");
+        }
+        assert!(shown.contains("secondary-subnets false"), "{shown}");
+
+        // Without its cost, Babel still runs on eth2; then no longer.
+        run(&mut s, "delete protocols babel interface eth2 rxcost").unwrap();
+        assert!(run(&mut s, "delete protocols babel interface eth2 rxcost").is_err());
+        let babel = s.commit().unwrap().protocols.babel.unwrap();
+        assert_eq!(babel.interfaces, ["eth1", "eth2"]);
+        assert_eq!(babel.interface.len(), 1);
+        run(&mut s, "delete protocols babel interface eth2").unwrap();
+        run(&mut s, "delete protocols babel interface eth1").unwrap();
+        assert!(run(&mut s, "delete protocols babel interface eth1").is_err());
+        run(&mut s, "delete protocols ospf mtu-ignore").unwrap();
+        run(&mut s, "delete protocols ospf3 mtu-ignore").unwrap();
+        run(&mut s, "delete protocols ospf secondary-subnets").unwrap();
+        let a = s.commit().unwrap();
+        assert!(a.protocols.babel.is_none());
+        let ospf = a.protocols.ospf.unwrap();
+        assert!(!ospf.mtu_ignore && ospf.secondary_subnets.is_none());
+        assert!(!a.protocols.ospf3.unwrap().mtu_ignore);
     }
 
     #[test]

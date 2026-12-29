@@ -1,0 +1,21 @@
+Upstream commit: e243c6a6a33a5b1697a767967a807340b3c0b655
+Repository: git://thekelleys.org.uk/dnsmasq.git
+Author: Simon Kelley
+Subject: Fix heap OOB write in relay_upstream4()
+---
+diff --git a/src/rfc2131.c b/src/rfc2131.c
+index 9be11aa..5f9c775 100644
+--- a/src/rfc2131.c
++++ b/src/rfc2131.c
+@@ -3151,7 +3151,10 @@ void relay_upstream4(struct in_addr iface_addr, int iface_index, struct dhcp_pac
+ 		  
+ 		  if (!(endopt = option_find1((&mess->options[0] + sizeof(u32)), ((unsigned char *)mess) + sz, OPTION_END, 0)) ||
+ 		      (endopt + 24 > (unsigned char *)(mess + 1)))
+-		    continue;
++		    {
++		      endopt = NULL;
++		      continue;
++		    }
+ 		  
+ 		  endopt[1] = 21; /* length */
+ 		  endopt[2] = SUBOPT_SUBNET_SELECT;

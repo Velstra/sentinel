@@ -1417,6 +1417,66 @@ fn every_settable_path_survives_show_configuration_commands() {
     );
 }
 
+/// A field of the console can hold entries that have settings of their own, as in
+/// `ospf interface eth1 area 0.0.0.1`. The page reads the first word of a line as
+/// the setting and the rest as its value, so such an entry has to be a block, and
+/// a change must not clear the whole list. Asked of every field in the catalogue
+/// of the console and every path of the grammar.
+#[test]
+fn the_console_can_read_and_edit_entries_with_settings_of_their_own() {
+    use crate::session::{flatten_pairs, render_appliance};
+
+    let catalogue: Vec<(String, String, String)> =
+        serde_json::from_str(include_str!("settings-index.json")).unwrap();
+    let fields: Vec<Vec<&str>> = catalogue
+        .iter()
+        .map(|(_, _, path)| path.split_whitespace().collect())
+        .collect();
+    let page = crate::webui::page();
+    let by_entry = page.split("const BY_ENTRY = new Set([").nth(1).unwrap();
+    let by_entry = by_entry.split("])").next().unwrap();
+
+    let dir = std::env::temp_dir().join(format!("sentinel-walk-entries-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut found = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for (key, leaf) in walk_leaves().iter().enumerate() {
+        let path: Vec<&str> = leaf.path[1..].iter().map(String::as_str).collect();
+        // The field, the name of an entry, and a setting of that entry.
+        let is_field = |field: &&Vec<&str>| {
+            path.len() >= field.len() + 2
+                && (field.iter().zip(&path)).all(|(want, got)| is_ph(want) || want == got)
+        };
+        let Some(field) = fields.iter().find(is_field) else {
+            continue;
+        };
+        found.insert(field.join(" "));
+        let base = ground(&dir, key, &context_for(&leaf.path)).path;
+        let line = accepted_line(leaf, &base).unwrap();
+        let mut session = Session::load(&base).unwrap();
+        session
+            .set(&line.iter().map(String::as_str).collect::<Vec<_>>())
+            .unwrap();
+        let shown = flatten_pairs(&render_appliance(&session.commit().unwrap()));
+        let entry = path[..field.len() + 2].join(" ");
+        if !shown.iter().any(|(path, _)| path.starts_with(&entry)) {
+            wrong.push(format!("{entry}: not a block in `show configuration`"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // One choice, not a list: the active channel, beside the channels themselves.
+    found.remove("update channel");
+    for field in &found {
+        if !by_entry.contains(&format!("\"{field}\"")) {
+            wrong.push(format!("{field}: not in BY_ENTRY of the console"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let known = ["babel", "ospf", "ospf3"].map(|p| format!("protocols {p} interface"));
+    assert!(known.iter().all(|k| found.contains(k)), "{found:?}");
+}
+
 /// Every top-level section can also be *looked at* on its own.
 ///
 /// `show <section>` is how an operator inspects one part of a candidate without

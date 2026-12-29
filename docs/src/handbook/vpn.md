@@ -76,11 +76,37 @@ The server certificate, client address pool, DNS and permitted routes. Give each
 ```text
 set vpn openconnect certificate vpn-cert
 set vpn openconnect pool 10.99.0.0/24
-set vpn openconnect zone vpn
 set vpn openconnect dns 10.0.0.1
 set vpn openconnect routes 10.0.0.0/24
+set vpn openconnect zone vpn
 set vpn openconnect user alice password <secret>
 ```
+
+The clients are in the firewall zone `vpn` here, and rules with `from vpn` say what they reach. The zone needs no interface of its own. This lets them use HTTPS on the hosts of the LAN and resolve names at the appliance:
+
+```text
+set firewall rule vpn-web from vpn
+set firewall rule vpn-web to lan
+set firewall rule vpn-web proto tcp
+set firewall rule vpn-web port 443
+set firewall rule vpn-web action accept
+set firewall rule vpn-dns from vpn
+set firewall rule vpn-dns to firewall
+set firewall rule vpn-dns proto udp
+set firewall rule vpn-dns port 53
+set firewall rule vpn-dns action accept
+set firewall zone firewall local true
+```
+
+`sentinel trace --in vpn00 tcp 10.99.0.10 10.0.0.5 443` says what the rules do with a client's packet. To allow one group of users more than the others, see [user groups](firewall.md). A rule with `to vpn` means the addresses of `pool`.
+
+**Without `zone`, the default action of the firewall holds for the clients.** If it is `drop` or `reject`, they can log in but reach nothing, the appliance included. If it is `accept`, they reach everything. `commit` names both cases, and a zone that refuses by default while no rule accepts anything from it.
+
+A client gets its tunnel only once the firewall is active on it. Until then its user has entered the password already and sees the client still connecting, usually for a second or two, and for up to about ten if many log in at the same moment. There is nothing to do but wait; the tunnel then works at once. While `velstra.service` does not run, or after 20 seconds without success, the login is refused, and `journalctl -u ocserv` says why. Only on a box where no interface has a zone, so that no firewall runs at all, are the clients not filtered; `commit` says so.
+
+Where the firewall runs, a client can send only from the address of its session, whatever `source-validation` its zone has. A network behind a client has to be translated to that address on the client. What comes from any other source is dropped and counted as `dropped_spoofed`. This needs routing, which is on unless `system sysctl net.ipv4.ip_forward` switches it off. Clients get IPv4 only, and IPv6 packets from them are dropped.
+
+At most 128 clients can be connected at once. Their links are called `vpn00` to `vpn0127`; no interface may have one of these names.
 
 ## PKI
 

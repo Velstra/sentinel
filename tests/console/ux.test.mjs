@@ -124,12 +124,14 @@ try {
  await test('all shared credential fields use the same masking, redaction and safe token encoding',async()=>{
   const state=await page.evaluate(`(()=>{
    const holder=document.createElement('div');document.body.append(holder);
+   const old=fieldPath;
    try{return SECRETS.map(key=>{const f=[key,'Test credential'],value='  test "value"  ';
+    const path=fieldPath=SECRET_ONLY_UNDER[key]||'test';
     const widget=fieldWidget(f,value);holder.append(widget);
     const input=widget.querySelector('input');
-    return {key,masked:input?.type==='password',redacted:shown(key,value)==='set',
-     exact:fieldLines([f],[widget],'test')[0]==='set test '+key+' '+JSON.stringify(value)};
-   });}finally{holder.remove();}})()`);
+    return {key,masked:input?.type==='password',redacted:shown(f,value)==='set',
+     exact:fieldLines([f],[widget],path)[0]==='set '+path+' '+key+' '+JSON.stringify(value)};
+   });}finally{fieldPath=old;holder.remove();}})()`);
   check(state.length>=14&&state.every(s=>s.masked&&s.redacted&&s.exact),JSON.stringify(state));
  });
  await test('a webhook list this account reads as markers is edited by difference, never rewritten from markers',async()=>{

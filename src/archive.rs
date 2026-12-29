@@ -301,7 +301,9 @@ pub fn rollback(session: &mut Session, act: &Apply, n: usize) -> Result<()> {
         // A revert to an archived revision: `None`, so a partial broad-apply
         // failure reports mixed-state rather than reconciling back to the
         // config the operator explicitly asked to leave.
-        crate::repl::apply_live(appliance, act, None)
+        crate::repl::apply_live(appliance, act, None)?;
+        crate::repl::warn_of_pending_routes(appliance);
+        Ok(())
     })
 }
 

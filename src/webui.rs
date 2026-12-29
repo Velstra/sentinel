@@ -338,6 +338,14 @@ pub fn page() -> String {
     // a hand-kept list beside the forms is a list that drifts from them.
     let settings_index = settings_catalogue();
     let field_help = script_literal(&field_help());
+    // One list with the redaction, plus what only the console hides: the peer's
+    // identity document.
+    let secrets: Vec<&str> = [crate::redact::SECRET_FIELDS, crate::redact::SECRET_LISTS]
+        .concat()
+        .into_iter()
+        .chain(["peer-identity"])
+        .collect();
+    let secrets = script_literal(&secrets);
     // Subscriptions exist only in the Enterprise edition. The Community console
     // carries none of their surfaces — not the card, the explanation, the
     // channel field, nor the word in a hint or a placeholder — instead of
@@ -2671,6 +2679,13 @@ pub fn page() -> String {
 
       <div class="tabpane hidden" data-tab="babel">
         <div class="card"><div class="grid" id="igp-babel"></div></div>
+        <div class="section">
+          <h3>Link costs</h3>
+          <span class="spacer"></span>
+          <button class="btn" id="togglebabelif" disabled data-config-loading aria-busy="true" title="Loading configuration…">New link cost</button>
+        </div>
+        <div class="card addpanel hidden" id="addbabelifpanel"></div>
+        <div id="babeliflist"></div>
         <div class="card"><h3>State</h3><pre class="out" id="show-babel">…</pre></div>
       </div>
 
@@ -3569,6 +3584,9 @@ function zoneNames(ls) {{
   const zones = new Set();
   for (const l of ls) {{
     if (l.path[0] === "interface" && l.path[l.path.length - 1] === "zone") zones.add(l.value);
+    // The clients of a VPN or PPPoE server can be all there is in a zone.
+    if (["vpn openconnect", "services pppoe-server"].includes(l.node)
+        && l.path[l.path.length - 1] === "zone") zones.add(l.value);
     if (l.path[0] === "firewall" && l.path[1] === "zone") zones.add(l.path[2]);
   }}
   return [...zones].filter(Boolean).sort();
@@ -4009,8 +4027,10 @@ function reviewLine(cmd) {{
   const masked = reviewMasks.get(cmd);
   if (masked) return masked;
   const words = String(cmd).split(" ");
-  if (words[0] !== "set" || words.length < 3) return cmd;
-  const at = words.findIndex((w, i) => i > 0 && i < words.length - 1 && SECRETS.includes(w));
+  // A list is shortened by naming the entry to delete, so that shows it too.
+  if (!["set", "delete"].includes(words[0]) || words.length < 3) return cmd;
+  const at = words.findIndex((w, i) => i > 0 && i < words.length - 1
+    && isSecretSetting(words.slice(1, i).join(" "), w));
   return at < 0 ? cmd : words.slice(0, at + 1).join(" ") + " ••••••";
 }}
 
@@ -4344,17 +4364,51 @@ function entriesUnder(leaves, prefix) {{
     if (l.path.length < depth + 2) continue;
     if (prefix.some((p, i) => l.path[i] !== p)) continue;
     const name = l.path[depth];
-    if (!out.has(name)) out.set(name, {{ name }});
+    if (!out.has(name)) out.set(name, withLines({{ name }}));
     addLeaf(out.get(name), l.path.slice(depth + 1).join(" "), l.value);
+    out.get(name).lines.push([...l.path.slice(depth + 1), l.value].join(" "));
   }}
   return [...out.values()];
 }}
 
+// A row also keeps the lines it was read from. It is not enumerable, so that a
+// loop over the settings of a row does not meet it.
+function withLines(row) {{
+  return Object.defineProperty(row, "lines", {{ value: [] }});
+}}
+
+// A setting whose name has more than one word — `rpki rtr`, `pim rp-address`,
+// `offload gro` — is written by the appliance either as a block or on one line.
+// Only the field table knows where such a name ends and its value begins, so
+// every mask and every list reads its row through this.
+function readFields(fields, row) {{
+  if (!row || !row.lines) return row;
+  const out = {{ ...row }};
+  for (const key of new Set(fields.map((f) => f[0]))) {{
+    if (!key.includes(" ") || out[key] !== undefined) continue;
+    for (const line of row.lines) {{
+      if (line.startsWith(key + " ")) addLeaf(out, key, line.slice(key.length + 1));
+    }}
+  }}
+  return out;
+}}
+
 // Every leaf directly under one node, as a row the field grid can read.
 function fieldsOf(leaves, node) {{
-  const row = {{}};
+  const row = withLines({{}});
+  const under = node + " ";
   for (const l of leaves) {{
     if (l.node === node) addLeaf(row, l.path[l.path.length - 1], l.value);
+    const line = l.path.join(" ") + " " + l.value;
+    if (line.startsWith(under)) row.lines.push(line.slice(under.length));
+  }}
+  // An entry with settings of its own is a block, and still one of the list.
+  for (const list of BY_ENTRY) {{
+    const field = list.slice(under.length);
+    if (list !== under + field || field.includes(" ")) continue;
+    const blocks = entriesUnder(leaves, list.split(" ")).map((one) => one.name);
+    const names = new Set([...listOf(row[field]), ...blocks]);
+    if (names.size) row[field] = [...names].join(",");
   }}
   return row;
 }}
@@ -4718,6 +4772,7 @@ const VOCAB = {{
   "serve-on": () => namesUnder(["interface"]),
   "passive-interface": () => namesUnder(["interface"]),
   "underlay-interface": () => namesUnder(["interface"]),
+  "additional-underlay-interface": () => namesUnder(["interface"]),
   "pim interface": () => namesUnder(["interface"]),
   vti: () => namesUnder(["interface"]),
   vrf: () => namesUnder(["protocols", "vrf"]),
@@ -4737,6 +4792,8 @@ const PATH_VOCAB = {{
   // A service rides on an SPBM B-VID and an SPBV address on an SPBV VID.
   "protocols spb service": {{ bvid: () => spbVids("spbm") }},
   "protocols spb spbv-mac": {{ vid: () => spbVids("spbv") }},
+  // The members of a witness are the pair's addresses, not links of this box.
+  "system ha-witness": {{ member: null }},
   // And the other way about: a word too general to answer anywhere becomes an
   // answerable one here. A user group holds the remote-access accounts this
   // box has; `user` elsewhere is a login on somebody else's SMTP relay.
@@ -4776,11 +4833,17 @@ function localAddresses() {{
 /// A box of choices with a value, so the rest of the form can treat it as an
 /// ordinary widget: `.value` is the comma-separated selection, which is exactly
 /// what a repeatable setting is written from.
-function multiPick(options, current) {{
+/// `unknown` is what is written behind an entry the options do not have.
+function multiPick(options, current, unknown = "") {{
   const box = el("div", {{ class: "pick" }});
   const chosen = new Set((current || "").split(/[,\s]+/).filter(Boolean));
   const boxes = [];
-  for (const option of options) {{
+  // An entry this list does not know is offered as well, each one by itself:
+  // a box that is missing here would be a value lost with the next change.
+  const known = new Set(options.map(optValue));
+  const all = [...[...chosen].filter((one) => !known.has(one))
+    .map((value) => ({{ value, label: value + unknown }})), ...options];
+  for (const option of all) {{
     // A tick box may be labelled with something other than what it writes: the
     // days a rule is open are `mon`…`sun` to the appliance and Mon…Sun to
     // anybody reading them.
@@ -4791,11 +4854,19 @@ function multiPick(options, current) {{
     boxes.push(tick);
     box.append(el("label", {{ class: "pickone" }}, [tick, el("span", {{ text: optLabel(option) }})]));
   }}
-  if (!options.length) {{
+  if (!all.length) {{
     box.append(el("span", {{ class: "sub", text: "nothing to choose from yet" }}));
   }}
   Object.defineProperty(box, "value", {{
-    get: () => boxes.filter((b) => b.checked).map((b) => b.value).join(","),
+    // With the same boxes ticked as at the start this is what was read, letter
+    // for letter. What stays ticked keeps its order and what is new comes last:
+    // the uplinks of a multi-WAN policy are listed best first.
+    get: () => {{
+      const now = boxes.filter((b) => b.checked).map((b) => b.value);
+      const kept = [...chosen].filter((one) => now.includes(one));
+      if (kept.length === chosen.size && now.length === kept.length) return current || "";
+      return [...kept, ...now.filter((one) => !chosen.has(one))].join(",");
+    }},
     set: (v) => {{
       const want = new Set(String(v || "").split(/[,\s]+/).filter(Boolean));
       for (const b of boxes) b.checked = want.has(b.value);
@@ -4838,6 +4909,7 @@ const DEFAULTS = {{
   "bfd-auth-key-id": "1",
   "min-tx": "300", "min-rx": "300", "detect-mult": "3",
   "echo-interval": "100",
+  "multihop min-tx": "1000", "multihop min-rx": "1000", "multihop detect-mult": "3",
   "check interval": "5", "check timeout": "2",
   "check fail": "3", "check rise": "3",
   "pd-subnet": "0",
@@ -4868,6 +4940,11 @@ const PATH_DEFAULTS = {{
   }},
   "protocols ospf3": {{ "instance-id": "0", "redistribute-metric": "20" }},
   "protocols bfd": {{ "auth-key-id": "1" }},
+  // Wren's own: it decides when these are not set.
+  "protocols bgp": {{ "fast-external-failover": "on" }},
+  "protocols babel": {{
+    "max-neighbors": "1024", "max-routes": "400000", "max-routes-per-neighbor": "100000",
+  }},
   // spb.rs: DEFAULT_*; a port's metric and an ECT index are 802.1aq's own,
   // and the data plane's table sizes the agent's.
   // `mode` has none — a VID is SPBM or SPBV because somebody said which — and
@@ -5067,22 +5144,26 @@ const NUM = {{
   "check interval": [1, null, "s"], "check timeout": [1, null, "s"],
   "validity-days": [1, null, "days"],
   "min-tx": [1, null, "ms"], "min-rx": [1, null, "ms"],
+  "multihop min-tx": [1, null, "ms"], "multihop min-rx": [1, null, "ms"],
   "echo-interval": [1, null, "ms"], "advert-interval": [1, null, "ms"],
   "bond mii-interval": [0, null, "ms"], "bond arp-interval": [0, null, "ms"],
   "check jitter": [0, null, "ms"], "check latency": [0, null, "ms"],
   "ethernet rx-usecs": [0, null, "µs"], "ethernet tx-usecs": [0, null, "µs"],
   // counts and weights
-  cost: [0, 65535], metric: [0, null], "redistribute-metric": [0, null],
+  cost: [0, 65535], rxcost: [1, 65534], metric: [0, null], "redistribute-metric": [0, null],
   "set metric": [0, null], "set add-metric": [0, null],
   "set preference": [0, null], distance: [1, 255],
   priority: [0, null], "router-priority": [0, 255],
   "bridge priority": [0, 65535], "bridge-port priority": [0, 63],
   "bridge-port cost": [1, null], weight: [1, null],
   "priority-decrement": [1, 254], vrid: [1, 255],
-  "detect-mult": [1, 255], "auth-key-id": [0, 255],
+  "detect-mult": [1, 255], "multihop detect-mult": [1, 255], "auth-key-id": [0, 255],
+  "bfd-min-ttl": [1, 255],
   "ao-key-id": [0, 255], "bfd-auth-key-id": [0, 255],
   "check fail": [1, null], "check rise": [1, null], "check probes": [1, null],
   "check loss": [0, 100, "%"], multipath: [1, null, "paths"],
+  "max-neighbors": [1, 4294967295], "max-routes": [1, 4294967295],
+  "max-routes-per-neighbor": [1, 4294967295],
   "max-prefix": [1, null, "prefixes"], "max-length": [0, 128],
   "stub-default-cost": [0, null], table: [0, 4294967295],
   "commit-revisions": [1, null], "cache-size": [0, null],
@@ -5796,11 +5877,12 @@ function fieldWidget(field, value) {{
     // a picker that quietly drops a value it cannot account for turns "I edited
     // the description" into "I deleted the time zone", and the operator finds
     // out from the diff.
-    if (value && !vocabulary.includes(value)) vocabulary = [value, ...vocabulary];
+    //
     // A repeatable setting is ticked, a single one is chosen. Which it is comes
     // from the field itself — OSPF speaks on several interfaces, a VRRP group
     // holds its address on exactly one.
-    if (field[3]) return multiPick(vocabulary, value);
+    if (field[3]) return multiPick(vocabulary, value, " (not declared)");
+    if (value && !vocabulary.includes(value)) vocabulary = [value, ...vocabulary];
     const sel = el("select", {{}});
     for (const option of ["", ...vocabulary]) {{
       const o = el("option", {{ value: option, text: option === "" ? "(none)" : option }});
@@ -6281,6 +6363,12 @@ const hiddenCount = (list) => list.filter((one) => one === REDACTED_MARK).length
 // The commands an edit becomes: a value writes, an emptied field removes. The
 // difference matters — leaving a field blank has to mean "no longer set", not
 // "leave whatever was there".
+//
+// Lists whose entries carry settings that the mask does not show. Such a list is
+// edited entry by entry: clearing it would take those settings along.
+const BY_ENTRY = new Set([
+  "protocols babel interface", "protocols ospf interface", "protocols ospf3 interface",
+]);
 function fieldLines(fields, widgets, path, before) {{
   const lines = [];
   const push = (line) => {{ if (!lines.includes(line)) lines.push(line); }};
@@ -6288,9 +6376,10 @@ function fieldLines(fields, widgets, path, before) {{
     if (!widgets[i]) return;   // a heading writes nothing
     const raw = widgets[i].value || "";
     const updateKey = isUpdateSigningKey(f[0], path);
-    const v = updateKey ? updateSigningKeyValue(raw) : isSecretField(f) ? raw : raw.trim();
+    const v = updateKey ? updateSigningKeyValue(raw) : isSecretField(f, path) ? raw : raw.trim();
     const had = (before && before[f[0]]) || "";
-    if (!v) {{
+    const byEntry = BY_ENTRY.has(path + " " + f[0]);
+    if (!v && !byEntry) {{
       if (had) push(`delete ${{path}} ${{CLEARS[f[0]] || f[0]}}`);
       return;
     }}
@@ -6301,7 +6390,7 @@ function fieldLines(fields, widgets, path, before) {{
     // setter the appliance *assigns* — a rule's open days are replaced by the
     // command that writes them — and clearing first would delete the schedule
     // this line is halfway through rewriting.
-    if (f[3] === "each" && hiddenCount(listOf(had))) {{
+    if (byEntry || (f[3] === "each" && hiddenCount(listOf(had)))) {{
       const was = listOf(had), now = listOf(v);
       for (const one of was) {{
         if (one !== REDACTED_MARK && !now.includes(one)) push(`delete ${{path}} ${{f[0]}} ${{one}}`);
@@ -6327,8 +6416,8 @@ function fieldLines(fields, widgets, path, before) {{
       // Keep PEM in one CLI token/line, never turn a literal newline into a
       // command boundary. The field-specific setter restores canonical PEM.
       const argument = isUpdateSigningKey(f[0], path) ? JSON.stringify(v.replace(/[\r\n]+/g, " "))
-        : f[0] === "peer-identity" || isSecretField(f) || spacedPorts ? JSON.stringify(v) : v;
-      if (isSecretField(f) && !updateKey) {{
+        : f[0] === "peer-identity" || isSecretField(f, path) || spacedPorts ? JSON.stringify(v) : v;
+      if (isSecretField(f, path) && !updateKey) {{
         reviewMasks.set(`set ${{path}} ${{f[0]}} ${{argument}}`, `set ${{path}} ${{f[0]}} ••••••`);
       }}
       push(`set ${{path}} ${{f[0]}} ${{argument}}`);
@@ -6342,7 +6431,36 @@ function fieldLines(fields, widgets, path, before) {{
 // the browser is the one state the console must never look calm about.
 const dirty = new Set();
 
-function settingsPanel(boxId, fields, current, path, label, form) {{
+// A page is drawn again whenever a slow read ends, also under somebody who is
+// typing. A form in use stays as it is then: one that holds what was typed and
+// not staged, or that has the cursor. It is drawn anew once it is for something
+// else (another object, another appliance), and after [`forgetForms`].
+function keepForm(box, path, typed) {{
+  const subject = target + " " + path;
+  const at = document.activeElement;
+  if (box.dataset.form === subject && !box.classList.contains("hidden")
+    && (typed || (box.contains(at) && at.matches("input,select,textarea")))) return true;
+  box.dataset.form = subject;
+  delete box.dataset.typed;
+  return false;
+}}
+// What was typed and not staged goes, when the page is asked to load again and
+// when the session ends.
+function forgetForms() {{
+  dirty.clear();
+  for (const form of document.querySelectorAll("[data-form]")) delete form.dataset.typed;
+}}
+// Capturing, as the controls made of several parts send events that do not bubble.
+for (const kind of ["input", "change"]) {{
+  document.addEventListener(kind, (event) => {{
+    const box = event.target.closest?.("[data-form]");
+    if (box) box.dataset.typed = "yes";
+  }}, true);
+}}
+
+function settingsPanel(boxId, fields, read, path, label, form) {{
+  if (keepForm($(boxId), path, dirty.has(boxId))) return;
+  const current = readFields(fields, read);
   if (!configReadable && !Object.keys(current || {{}}).length) return unreadable(boxId);
   const box = $(boxId);
   box.textContent = "";
@@ -6486,20 +6604,26 @@ function firstGroup(fields) {{
 // a screenshot, in a support ticket — a pre-shared key or a private key printed
 // across a row is a secret nobody meant to hand out. The value is still there
 // to be edited; it is simply not on the board.
-const SECRETS = [
-  "psk", "password", "hashed-password", "private-key", "preshared-key",
-  "auth-key", "secret", "passphrase", "macsec-key", "subscription-key", "enrollment-token",
-  "ao-key", "bfd-auth-key", "totp", "peer-identity",
-];
+//
+// The names are the ones the redaction uses (`redact.rs`). The last word of a
+// setting decides: `wwan password` is a password.
+const SECRETS = {secrets};
+// Names that stand for a secret in one place only: elsewhere a `key` is the
+// number of a GRE tunnel and a `community` a BGP route tag.
+const SECRET_ONLY_UNDER = {{ key: "system ha-witness", community: "services snmp" }};
+function isSecretSetting(path, key) {{
+  const name = String(key).split(" ").pop(), only = SECRET_ONLY_UNDER[name];
+  return SECRETS.includes(name) && (!only || (path + " ").startsWith(only + " "));
+}}
 
 // One classification owns both readback redaction and editing. Otherwise adding
 // a credential to an ordinary settings mask silently creates a plaintext input.
-function isSecretField(field) {{
-  return field[4] === "secret" || SECRETS.includes(field[0]);
+function isSecretField(field, path = fieldPath) {{
+  return field[4] === "secret" || isSecretSetting(path, field[0]);
 }}
 
-function shown(key, value) {{
-  if (!SECRETS.includes(key)) return value;
+function shown(field, value, path = fieldPath) {{
+  if (!isSecretField(field, path)) return value;
   return value ? "set" : "";
 }}
 
@@ -6510,7 +6634,9 @@ function shown(key, value) {{
 // and the rest is one click away in the editor anyway.
 function objectColumns(o) {{
   const out = [];
-  for (const f of o.fields) {{
+  // A detail such as `offload gro` must not push the zone or the address out.
+  const detail = (f) => f[0].includes(" ");
+  for (const f of [...o.fields.filter((f) => !detail(f)), ...o.fields.filter(detail)]) {{
     if (f[0] === "#") continue;
     if (!o.rows.some((r) => r[f[0]])) continue;
     out.push(f);
@@ -6544,7 +6670,7 @@ function objectCard(o, row, cols, span) {{
     [el("span", {{ class: "val", text: row.name }})]));
   if (o.live) tr.append(el("td", {{}}, [o.live.cell(row)]));
   for (const f of cols) {{
-    const v = shown(f[0], row[f[0]]);
+    const v = shown(f, row[f[0]], path);
     tr.append(el("td", {{}}, [el("span", {{ class: "val dim", text: v || "—" }})]));
   }}
 
@@ -6553,6 +6679,13 @@ function objectCard(o, row, cols, span) {{
   const editrow = el("tr", {{ class: "editrow hidden" }});
   const cell = el("td", {{ colspan: String(span) }});
   editrow.append(cell);
+  const open = o.open?.get(path);
+  if (open) {{
+    cell.append(...open.parts);
+    editrow.dataset.form = target + " " + path;
+    editrow.dataset.typed = open.typed;
+    editrow.classList.remove("hidden");
+  }}
 
   const edit = el("button", {{
     class: "btn", text: "Edit",
@@ -6575,12 +6708,16 @@ function objectCard(o, row, cols, span) {{
             return;
           }}
           banner("");
+          // The list may have been drawn again around this editor.
+          delete stageit.closest("tr").dataset.typed;
           stage(`${{o.noun}} ${{row.name}}`, lines);
         }},
       }});
       const foot = el("div", {{ class: "maskfoot" }}, [stageit]);
       if (more) foot.append(more);
       cell.append(grid, foot);
+      editrow.dataset.form = target + " " + path;
+      delete editrow.dataset.typed;
       editrow.classList.remove("hidden");
     }},
   }});
@@ -6754,15 +6891,28 @@ function tableFilter(tbody, noun, total) {{
   return el("div", {{ class: "tblfilter" }}, [input, tally]);
 }}
 
-function renderObjects(o) {{
+function renderObjects(list) {{
+  const o = {{ ...list, rows: list.rows.map((row) => readFields(list.fields, row)) }};
   if (!configReadable && !o.rows.length) {{
-    unavailableCreation(o, "Read the configuration successfully before creating an object.");
+    const panel = o.addId && $(o.addId);
+    if (!panel || !keepForm(panel, o.path("<n>"), panel.dataset.typed))
+      unavailableCreation(o, "Read the configuration successfully before creating an object.");
     return unreadable(o.listId);
   }}
-  const list = $(o.listId);
-  list.textContent = "";
+  const host = $(o.listId);
+  // The editors in use move into the new list, with the cursor.
+  const cursor = host.contains(document.activeElement) ? document.activeElement : null;
+  o.open = new Map();
+  for (const row of o.rows) {{
+    const path = o.path(row.name);
+    const editor = [...host.querySelectorAll("tr.editrow")]
+      .find((tr) => tr.dataset.form === target + " " + path);
+    if (editor && keepForm(editor, path, editor.dataset.typed))
+      o.open.set(path, {{ parts: [...editor.firstElementChild.childNodes], typed: editor.dataset.typed || "" }});
+  }}
+  host.textContent = "";
   if (!o.rows.length) {{
-    list.append(emptyState({{
+    host.append(emptyState({{
       text: o.empty || ("No " + o.noun.toLowerCase() + " configured."),
       hint: o.emptyHint,
       // Only where creation is on offer: a list whose parent is missing
@@ -6784,9 +6934,10 @@ function renderObjects(o) {{
     head.append(el("th", {{}}));
     const tbody = el("tbody", {{}});
     for (const row of o.rows) for (const tr of objectCard(o, row, cols, span)) tbody.append(tr);
-    list.append(el("div", {{ class: "tblwrap" }}, [
+    host.append(el("div", {{ class: "tblwrap" }}, [
       el("table", {{ class: "otbl" }}, [el("thead", {{}}, [head]), tbody]),
     ]));
+    if (cursor?.isConnected) cursor.focus({{ preventScroll: true }});
   }}
 
   if (o.addId) {{
@@ -6855,6 +7006,7 @@ function renderAddPanel(o) {{
   // Rebuilt each refresh so its selects carry the vocabulary as it is now, not
   // as it was when the page loaded.
   const box = $(o.addId);
+  if (keepForm(box, o.path("<n>"), box.dataset.typed)) return;
   box.textContent = "";
   box.setAttribute("role", "region");
   box.setAttribute("aria-label", o.toggleLabel || "New " + o.noun.toLowerCase());
@@ -7348,6 +7500,7 @@ const BGP_GLOBAL = [
   // unconfigurable and the refusal took the rest of the batch with it.
   ["multipath", "Multipath"],
   ["ebgp-require-policy", "Require policy", ["", "true", "false"]],
+  ["fast-external-failover", "End session on link failure", ["", "true", "false"]],
   // A confederation is one AS to the outside and several inside it, which is how
   // a large network runs iBGP without a full mesh or a reflector.
   //
@@ -7396,6 +7549,9 @@ const BGP_NEIGHBOR = [
   ["bfd-auth-type", "BFD authentication",
     ["", "simple", "keyed-md5", "meticulous-md5", "keyed-sha1", "meticulous-sha1"]],
   ["bfd-auth-key-id", "BFD key id"], ["bfd-auth-key", "BFD key"],
+  // Unset is an answer of its own: the routing daemon decides from the session.
+  ["bfd-multihop", "BFD over several hops", ["", "true", "false"]],
+  ["bfd-min-ttl", "BFD minimum TTL"],
 ];
 const BGP_AGGREGATE = [["summary-only", "Suppress more specifics", ["", "true", "false"]]];
 const BGP_ROA = [["origin-as", "Origin AS"], ["max-length", "Maximum length"]];
@@ -8395,7 +8551,7 @@ const SVC_PPPOE_SERVER = [
   ["pool-start", "First pool address"], ["max-sessions", "Max sessions"],
   ["dns", "Offer DNS", null, "list"],
   ["service-name", "Service name"], ["ac-name", "Concentrator name"],
-  ["mtu", "Session MTU"],
+  ["mtu", "Session MTU"], ["zone", "Zone"],
 ];
 // A subscriber of the concentrator above. `password` is a secret the appliance
 // redacts on read, so the field is write-only in the ordinary way.
@@ -8471,6 +8627,8 @@ const IGP_OSPF = [
   ["interface", "Interfaces", null, "list"], ["area", "Area"],
   ["network-type", "Network type", ["", "broadcast", "point-to-point"]],
   ["passive-interface", "Passive", null, "list"], ["vrf", "VRF"],
+  ["secondary-subnets", "Advertise every subnet", ["", "true", "false"]],
+  ["mtu-ignore", "Accept a larger MTU", ["", "true", "false"]],
   ["#", "How it is preferred"],
   ["cost", "Cost"], ["router-priority", "Priority"],
   ["stub-area", "Stub areas", null, "list"], ["nssa-area", "NSSA areas", null, "list"],
@@ -8496,6 +8654,7 @@ const IGP_OSPF3 = [
   ["interface", "Interfaces", null, "list"], ["area", "Area"],
   ["network-type", "Network type", ["", "broadcast", "point-to-point"]],
   ["instance-id", "Instance id"],
+  ["mtu-ignore", "Accept a larger MTU", ["", "true", "false"]],
   ["#", "How it is preferred"],
   ["cost", "Cost"], ["router-priority", "Priority"],
   ["#", "What it carries in"],
@@ -8625,9 +8784,12 @@ const IGP_RIPNG = [
   ["interface", "Interfaces", null, "list"], redist("rip"),
   ["redistribute-metric", "Redistribute metric"],
 ];
+const BABEL_LINK = [["rxcost", "Receive cost"]];
 const IGP_BABEL = [
   ["interface", "Interfaces", null, "list"], ["network", "Networks", null, "list"], ["router-id", "Router id"],
   redist("babel"), ["redistribute-metric", "Redistribute metric"],
+  ["max-neighbors", "Neighbour limit"], ["max-routes", "Route limit"],
+  ["max-routes-per-neighbor", "Route limit per neighbour"],
   ["bfd", "BFD", ["", "true", "false"]], ["vrf", "VRF"],
 ];
 const MULTICAST = [
@@ -8686,6 +8848,9 @@ const IGP_BFD = [
   ["auth-type", "Auth",
     ["", "simple", "keyed-md5", "meticulous-md5", "keyed-sha1", "meticulous-sha1"]],
   ["auth-key", "Auth key"], ["auth-key-id", "Key id"],
+  ["#", "Neighbours several hops away"],
+  ["multihop min-tx", "Multihop min TX (ms)"], ["multihop min-rx", "Multihop min RX (ms)"],
+  ["multihop detect-mult", "Multihop detect multiplier"],
 ];
 
 
@@ -9176,6 +9341,19 @@ async function refreshRouting() {{
     settingsPanel(box, fields, fieldsOf(ls, path), path, label, shape);
   }}
 
+  renderObjects({{
+    listId: "babeliflist", required: "rxcost", toggleId: "togglebabelif",
+    toggleLabel: "New link cost", addId: "addbabelifpanel", noun: "Link cost",
+    fields: BABEL_LINK, nameHint: "eth2", nameLabel: "Interface",
+    nameHelp: "Babel runs on it. Reset the cost here, or take the link off Babel in the list above.",
+    path: (n) => `protocols babel interface ${{n}}`,
+    off: (r) => ({{ label: "Reset",
+                   lines: [`delete protocols babel interface ${{r.name}} rxcost`] }}),
+    rows: entriesUnder(ls, ["protocols", "babel", "interface"]),
+    badge: (r) => ({{ text: "cost " + r.rxcost }}),
+    empty: "Every link has the default cost of 256.",
+  }});
+
   // The two protocols that have objects as well as settings.
   renderObjects({{
     listId: "routelist", form: FORMS.route, required: "via",
@@ -9345,6 +9523,7 @@ async function refreshServices() {{
 const EVPN = [
   ["vtep-ip", "Tunnel endpoint address"],
   ["underlay-interface", "Underlay link"],
+  ["additional-underlay-interface", "Further underlay links", null, "each"],
   ["encapsulation", "Encapsulation", ["", "vxlan", "geneve"]],
   ["#", "The tunnel it builds"],
   ["udp-port", "UDP port"],
@@ -9406,23 +9585,11 @@ async function refreshEvpn() {{
 }}
 
 async function refreshHa() {{
-  await showInto("vrrpshow", "/api/v1/show/vrrp");
-  renderObjects({{
-    listId: "vrrplist", form: FORMS.vrrp, required: "virtual-address", toggleId: "togglevrrp", toggleLabel: "New", addId: "addvrrppanel", noun: "Group",
-    fields: VRRP, nameHint: "wan-vip",
-    path: (n) => `protocols vrrp ${{n}}`,
-    rows: entriesUnder(await leaves(), ["protocols", "vrrp"]),
-    // The priority is what decides who holds the address, so it is the badge —
-    // and a group without a virtual address holds nothing at all.
-    badge: (r) => r["virtual-address"]
-      ? {{ text: "prio " + (r.priority || "100") }}
-      : {{ text: "no address", cls: "warn" }},
-    empty: "No virtual router groups configured.",
-  }});
-
+  // The forms before the list of groups: rendering it makes its "New" live, and
+  // what is drawn above it afterwards would move the button from under the pointer.
+  const ls = await leaves();
   // The pair's own settings live under `system`, one level, so they are read
   // the same way BGP's router settings are rather than as objects with names.
-  const ls = await leaves();
   const under = (node) => fieldsOf(ls, node);
   settingsPanel("haform", HA, under("system ha"), "system ha", "HA", FORMS.ha);
   settingsPanel("hawitnessform", HA_WITNESS, under("system ha-witness"),
@@ -9435,6 +9602,19 @@ async function refreshHa() {{
     "conntracksyncform", CONNTRACK_SYNC, under("system conntrack-sync"),
     "system conntrack-sync", "Connection sync",
   );
+  renderObjects({{
+    listId: "vrrplist", form: FORMS.vrrp, required: "virtual-address", toggleId: "togglevrrp", toggleLabel: "New", addId: "addvrrppanel", noun: "Group",
+    fields: VRRP, nameHint: "wan-vip",
+    path: (n) => `protocols vrrp ${{n}}`,
+    rows: entriesUnder(ls, ["protocols", "vrrp"]),
+    // The priority is what decides who holds the address, so it is the badge —
+    // and a group without a virtual address holds nothing at all.
+    badge: (r) => r["virtual-address"]
+      ? {{ text: "prio " + (r.priority || "100") }}
+      : {{ text: "no address", cls: "warn" }},
+    empty: "No virtual router groups configured.",
+  }});
+  await showInto("vrrpshow", "/api/v1/show/vrrp");
 }}
 
 // The interface list comes from the config, so the picker offers the interfaces
@@ -9444,6 +9624,9 @@ async function refreshHa() {{
 async function refreshTrace() {{
   const ls = await leaves();
   const names = [...new Set(ls.filter((l) => l.path[0] === "interface").map((l) => l.path[1]))];
+  // One link stands for all sessions of a server.
+  if (ls.some((l) => l.node === "vpn openconnect")) names.push("vpn00");
+  if (ls.some((l) => l.node === "services pppoe-server")) names.push("sub0");
   const sel = $("tr-iface");
   const chosen = sel.value;
   sel.textContent = "";
@@ -10243,6 +10426,7 @@ function settingPlace(key) {{
 // instead of pretending to have found a field that is not on screen.
 async function gotoSetting(hit) {{
   focusDestination = false;
+  for (const last of document.querySelectorAll(".field.found")) last.classList.remove("found");
   const [v, tab] = String(hit[1]).split(":");
   view = v;
   if (tab) tabs[v] = tab;
@@ -10545,7 +10729,7 @@ const ABOUT = {{
   wan: "Which uplink carries new connections, and what happens when one fails.",
   ipsec: "Site-to-site IKEv2 tunnels.",
   wireguard: "Site-to-site WireGuard interfaces and their peers.",
-  openconnect: "Configure remote-access VPN accounts and the zone used by connected clients.",
+  openconnect: "Remote-access VPN accounts, and the firewall zone of the clients. Without a zone the firewall's default action holds for them.",
   pki: "Local certificate authorities.",
   certs: "Issued certificates and what they are used for.",
   ids: "Detection, and what an alert is allowed to do about it.",
@@ -10996,7 +11180,7 @@ function signOut(message) {{
   stagedOpen = false;
   setupSteps = [];
   renderSetup();
-  dirty.clear();
+  forgetForms();
   target = "";
   view = "dashboard";
   panel = null;
@@ -11185,7 +11369,7 @@ $("applystaged").onclick = () => applyStaged(["commit", "save"]);
 // every one of them and writes nothing, which is how you find out that a change
 // would be refused before it touches the box.
 $("validate").onclick = () => applyStaged([]);
-$("refresh").onclick = () => refresh();
+$("refresh").onclick = () => {{ forgetForms(); refresh(); }};
 $("allcounters").onchange = () => refreshDashboard();
 $("groupkind").onchange = () => refreshGroups();
 // Opening the details, or coming back to the tab, shows current numbers at
@@ -12404,7 +12588,7 @@ mod tests {
         let html = page();
         assert!(html.contains("function reviewLine(cmd) {"));
         assert!(
-            html.contains("if (isSecretField(f) && !updateKey) {"),
+            html.contains("if (isSecretField(f, path) && !updateKey) {"),
             "fieldLines no longer records the protected lines it writes"
         );
         assert!(
@@ -12501,7 +12685,7 @@ mod tests {
         let html = page();
         // The one mention both editions keep: the key is a secret, so a key
         // typed into the command box is masked in the change dock.
-        let secret = r#""macsec-key", "subscription-key", "enrollment-token","#;
+        let secret = r#""macsec-key","subscription-key","enrollment-token","#;
         assert_eq!(
             html.matches(secret).count(),
             1,
@@ -12542,6 +12726,33 @@ mod tests {
             ));
             assert!(html.contains(r#"id="sys-update""#) && html.contains(r#"id="upchanlist""#));
         }
+    }
+
+    /// `key` and `community` are secrets in one place each, which the page has
+    /// to name. A second such setting needs a decision here, in
+    /// `SECRET_ONLY_UNDER` and in the redaction.
+    #[test]
+    fn a_key_or_a_community_is_a_secret_only_where_the_page_says_so() {
+        let settings: Vec<[String; 3]> = serde_json::from_str(&catalogue_for(false)).unwrap();
+        let mut named: Vec<&str> = settings
+            .iter()
+            .map(|[_, _, path]| path.as_str())
+            .filter(|path| path.ends_with(" key") || path.ends_with(" community"))
+            .collect();
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            [
+                "interface <name> key", // the number of a GRE tunnel
+                "policy route-map to-transit rule <name> set community", // a route tag
+                "protocols bgp community", // a route tag
+                "services snmp community",
+                "system ha-witness key",
+            ]
+        );
+        assert!(page().contains(
+            r#"const SECRET_ONLY_UNDER = { key: "system ha-witness", community: "services snmp" };"#
+        ));
     }
 
     /// The catalogue file is the Community console's. The Enterprise one adds

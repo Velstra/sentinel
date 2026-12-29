@@ -375,6 +375,7 @@ port = 443
 # graceful-restart = true
 # bfd = true
 # vrf = "blue"
+# mtu-ignore = true             # accept a neighbour with a larger interface MTU
 # [[protocols.ospf.interface]]
 # name = "eth1"
 # area = "0.0.0.1"
@@ -395,6 +396,8 @@ port = 443
 # min-tx = 250
 # min-rx = 250
 # detect-mult = 4
+# [protocols.bfd.multihop]      # a BGP neighbour behind other routers
+# min-tx = 1000
 # [protocols.multicast]
 # enabled = true
 # [[protocols.multicast.interface]]
@@ -1822,7 +1825,8 @@ pub struct Dns {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dnssec: Option<String>,
     /// Maximum number of cached DNS answers the LAN resolver (dnsmasq) keeps —
-    /// rendered as dnsmasq `cache-size=<n>`. Unset ⇒ dnsmasq's default (150).
+    /// rendered as dnsmasq `cache-size=<n>`. Unset ⇒ dnsmasq's default (150),
+    /// which is also the least it gets with `dnssec = "yes"`.
     #[serde(
         default,
         rename = "cache-size",
@@ -1907,6 +1911,14 @@ pub struct Evpn {
         skip_serializing_if = "Option::is_none"
     )]
     pub underlay_interface: Option<String>,
+    /// Interfaces besides [`Evpn::underlay_interface`] on which tunnel packets
+    /// may arrive: see [`crate::evpn::underlays`].
+    #[serde(
+        default,
+        rename = "additional-underlay-interface",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub additional_underlay_interfaces: Vec<String>,
     /// `vxlan` (RFC 7348, UDP/4789) or `geneve` (RFC 8926, UDP/6081).
     ///
     /// VXLAN is what every switch speaks. Geneve carries options VXLAN cannot,
@@ -2268,6 +2280,23 @@ pub struct Ospf {
     /// The VRF this OSPF instance runs in (a `[[protocols.vrf]]` name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrf: Option<String>,
+    /// Accept a neighbour whose interface MTU is larger than ours. The check
+    /// (RFC 2328 §10.6) keeps such an adjacency from forming, because packets
+    /// that do not fit would be lost.
+    #[serde(
+        default,
+        rename = "mtu-ignore",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub mtu_ignore: bool,
+    /// Whether the further subnets of an interface with several addresses are
+    /// advertised, too. Wren does unless this is `false`.
+    #[serde(
+        default,
+        rename = "secondary-subnets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secondary_subnets: Option<bool>,
 }
 
 /// One OSPF/OSPFv3 interface placed in a specific area (`[[…ospf.interface]]`).
@@ -2327,6 +2356,15 @@ pub struct Ospf3 {
     /// Run a BFD session to each Full neighbour for fast failure detection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bfd: bool,
+    /// Accept a neighbour whose interface MTU is larger than ours. The check
+    /// (RFC 2328 §10.6) keeps such an adjacency from forming, because packets
+    /// that do not fit would be lost.
+    #[serde(
+        default,
+        rename = "mtu-ignore",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub mtu_ignore: bool,
 }
 
 /// RIP-family configuration shared by RIPv2, RIPng and Babel: which interfaces to
@@ -2360,6 +2398,53 @@ pub struct Rip {
     /// only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrf: Option<String>,
+    /// Interfaces with a cost of their own (Babel only). Babel runs on them
+    /// whether or not `interfaces` lists them, too.
+    #[serde(default, rename = "interface", skip_serializing_if = "Vec::is_empty")]
+    pub interface: Vec<BabelInterface>,
+    /// The most neighbours Babel keeps, on all interfaces together, and the most
+    /// routes, of all neighbours and of one (Babel only). The daemon ignores what
+    /// goes beyond. Its defaults are 1024, 400000 and 100000.
+    #[serde(
+        default,
+        rename = "max-neighbors",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_neighbors: Option<u32>,
+    #[serde(
+        default,
+        rename = "max-routes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_routes: Option<u32>,
+    #[serde(
+        default,
+        rename = "max-routes-per-neighbor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_routes_per_neighbor: Option<u32>,
+}
+
+impl Rip {
+    /// The limits of Babel by name, each with its value if it is set.
+    fn limits(&self) -> [(&'static str, Option<u32>); 3] {
+        [
+            ("max-neighbors", self.max_neighbors),
+            ("max-routes", self.max_routes),
+            ("max-routes-per-neighbor", self.max_routes_per_neighbor),
+        ]
+    }
+}
+
+/// One Babel interface with settings of its own (`[[protocols.babel.interface]]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BabelInterface {
+    /// The interface name.
+    pub name: String,
+    /// What it costs to receive on this interface, 1 to 65534. The neighbours
+    /// use it as the cost of the link towards this box. Wren's default is 256.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rxcost: Option<u16>,
 }
 
 /// IS-IS configuration: the interfaces, this router's identity (system-id / area)
@@ -2952,6 +3037,15 @@ pub struct Bgp {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub ebgp_require_policy: bool,
+    /// Whether the session with a directly connected eBGP neighbour ends as soon
+    /// as its link goes down. It does unless this is `false`; it then waits for
+    /// the hold time or BFD.
+    #[serde(
+        default,
+        rename = "fast-external-failover",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fast_external_failover: Option<bool>,
     /// The VRF this BGP instance runs in (a `[[protocols.vrf]]` name). Unset runs
     /// BGP in the default VRF (main table).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3116,6 +3210,24 @@ pub struct BgpNeighbor {
         skip_serializing_if = "Option::is_none"
     )]
     pub bfd_auth_key: Option<String>,
+    /// Whether BFD with this neighbour is multihop (RFC 5883, UDP 4784) or
+    /// single-hop (UDP 3784). Unset, the routing daemon decides: multihop for
+    /// iBGP, `ebgp-multihop` and `ttl-security` above 1, unless the neighbour
+    /// is on a connected network.
+    #[serde(
+        default,
+        rename = "bfd-multihop",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bfd_multihop: Option<bool>,
+    /// The least TTL a multihop BFD packet of this neighbour may arrive with.
+    /// Unset, `ttl-security` decides, else any TTL will do.
+    #[serde(
+        default,
+        rename = "bfd-min-ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bfd_min_ttl: Option<u8>,
     /// Override this speaker's AS for THIS session only (like IOS/FRR
     /// `neighbor X local-as`): sent as My-AS in the OPEN, used for eBGP/iBGP
     /// classification and prepended on eBGP export toward this peer.
@@ -3435,6 +3547,29 @@ pub struct Bfd {
         skip_serializing_if = "Option::is_none"
     )]
     pub echo_interval: Option<u32>,
+    /// The timing of multihop sessions, which the values above are not for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multihop: Option<BfdMultihop>,
+}
+
+/// The timing of multihop BFD sessions (RFC 5883), `[protocols.bfd.multihop]`.
+/// Slower than single-hop by default, so that an IGP on the way can find
+/// another path first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BfdMultihop {
+    /// Desired Min TX Interval in milliseconds (default 1000).
+    #[serde(default, rename = "min-tx", skip_serializing_if = "Option::is_none")]
+    pub min_tx: Option<u32>,
+    /// Required Min RX Interval in milliseconds (default 1000).
+    #[serde(default, rename = "min-rx", skip_serializing_if = "Option::is_none")]
+    pub min_rx: Option<u32>,
+    /// Detect Mult — the session fails after this many missed intervals (default 3).
+    #[serde(
+        default,
+        rename = "detect-mult",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub detect_mult: Option<u8>,
 }
 
 /// Multicast (`[protocols.multicast]`): the IGMP/MLD querier (RFC 3376) and the
@@ -4107,8 +4242,8 @@ pub struct OpenConnectServer {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub default_route: bool,
-    /// The firewall zone the server's `vpn0` tun interface belongs to, so zone
-    /// rules apply to VPN clients. Optional (unset ⇒ no zone binding).
+    /// The firewall zone of the clients. What holds without one is decided in
+    /// [`crate::session_links`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     /// The users allowed to connect (`[[vpn.openconnect.user]]`). Each is a
@@ -6267,7 +6402,9 @@ pub struct BondOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary: Option<String>,
     /// Milliseconds between MII link checks. This is carrier detection: it
-    /// notices an unplugged cable and nothing else.
+    /// notices an unplugged cable and nothing else. Unset, the bond checks every
+    /// 100 ms, or not at all when ARP monitoring is configured; `0` turns the
+    /// checks off.
     #[serde(
         default,
         rename = "mii-interval",
@@ -6697,7 +6834,7 @@ pub struct PppoeServer {
     )]
     pub pool_start: Option<String>,
     /// How many sessions may be up at once, which is also how many addresses the
-    /// pool holds. Unset ⇒ 64.
+    /// pool holds. Unset ⇒ [`crate::session_links::DEFAULT_SUBSCRIBERS`].
     #[serde(
         default,
         rename = "max-sessions",
@@ -6725,6 +6862,10 @@ pub struct PppoeServer {
     /// once PPPoE's 8 bytes come off a 1500-byte Ethernet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtu: Option<u16>,
+    /// The firewall zone of the subscribers. What holds without one is decided
+    /// in [`crate::session_links`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
     /// The subscribers this concentrator will accept.
     #[serde(default, rename = "user", skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<PppoeUser>,
@@ -6736,7 +6877,14 @@ impl PppoeServer {
         self.interface.is_none()
             && self.local_address.is_none()
             && self.pool_start.is_none()
+            && self.zone.is_none()
             && self.users.is_empty()
+    }
+
+    /// How many sessions the server accepts at once.
+    pub fn sessions(&self) -> u16 {
+        self.max_sessions
+            .unwrap_or(crate::session_links::DEFAULT_SUBSCRIBERS)
     }
 
     /// Whether this box should be running a concentrator at all. Deliberately
@@ -7392,6 +7540,28 @@ impl BootLegacy {
             booted: None,
         }
     }
+
+    /// A value the load replaced or switched off. The message never holds a
+    /// secret, for the same reason as in [`Self::setting`].
+    fn changed(message: String) -> Self {
+        Self {
+            written: serde_json::json!({ "changed": message }),
+            message,
+            booted: None,
+        }
+    }
+
+    /// A key the load dropped because this version does not know it.
+    fn unknown(path: &str) -> Self {
+        Self {
+            message: format!(
+                "ignoring configuration key `{path}`, which this version of Sentinel does not \
+                 recognise (written by a newer version?)"
+            ),
+            written: serde_json::json!({ "unknown": path }),
+            booted: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -7628,6 +7798,14 @@ impl Schedule {
 
     /// Whether the window is open right now, in the box's local time.
     pub fn is_active_now(&self) -> bool {
+        unsafe extern "C" {
+            fn tzset();
+        }
+        // `localtime_r` alone keeps the zone it read first, and this process may
+        // have set another one since.
+        // SAFETY: no arguments; it reads the environment, which only unit tests
+        // change.
+        unsafe { tzset() };
         // SAFETY: `localtime_r` fills a caller-owned `tm` from a `time_t`; both
         // pointers are valid for the call.
         let now = unsafe { libc::time(std::ptr::null_mut()) };
@@ -7739,18 +7917,30 @@ enum UnknownKeys {
     /// An unknown key fails the parse, naming the key. For anything a person
     /// initiates.
     Reject,
-    /// An unknown key is logged and dropped. For a boot-time apply of a saved
-    /// config, where an unconfigured appliance is the worse outcome.
+    /// An unknown key is logged and dropped, and a value this version refuses
+    /// is neutralised with an error. For a boot-time apply of a saved config,
+    /// where an unconfigured appliance is the worse outcome.
     Warn,
+    /// As [`Self::Warn`] without a word: a service that reads the saved
+    /// configuration again and again. The boot has said it.
+    Quiet,
+    /// As [`Self::Quiet`], but an unknown key fails: whether an image may stay.
+    /// It would run without a setting another image applied.
+    Verdict,
 }
 
 impl UnknownKeys {
-    /// The same leniency, for a forbidden character in a received document:
-    /// only the boot-time apply neutralises rather than refuses.
+    /// Whether a value this version refuses is neutralised rather than refused.
+    fn tolerant(self) -> bool {
+        self != UnknownKeys::Reject
+    }
+
+    /// The same leniency, for a forbidden character in a received document.
     fn screen(self) -> crate::textcheck::Screen {
-        match self {
-            UnknownKeys::Reject => crate::textcheck::Screen::Refuse,
-            UnknownKeys::Warn => crate::textcheck::Screen::Neutralise,
+        if self.tolerant() {
+            crate::textcheck::Screen::Neutralise
+        } else {
+            crate::textcheck::Screen::Refuse
         }
     }
 }
@@ -7785,26 +7975,15 @@ impl Appliance {
     fn parse_toml_noted(toml_text: &str, unknown: UnknownKeys) -> Result<(Self, Vec<BootLegacy>)> {
         // The document as received, before serde has a chance to drop a field a
         // `skip_serializing_if` would later hide from `validate` (CTRL-08).
-        if let Some(neutralised) = crate::textcheck::screen_toml(toml_text, unknown.screen())? {
-            return Self::parse_json_noted(&neutralised, unknown);
+        if let Some(screened) = crate::textcheck::screen_toml(toml_text, unknown.screen())? {
+            return Self::parse_screened(screened, unknown);
         }
         let mut ignored = Vec::new();
         let de = toml::Deserializer::parse(toml_text).context("parsing TOML config")?;
-        let mut appliance: Appliance =
+        let appliance: Appliance =
             serde_ignored::deserialize(de, |path| ignored.push(path.to_string()))
                 .context("parsing TOML config")?;
-        Self::account_for_unknown(&ignored, unknown)?;
-        appliance.normalize();
-        let mut legacy = Vec::new();
-        if unknown == UnknownKeys::Warn {
-            crate::fieldcheck::quarantine(&mut appliance);
-            legacy = appliance.neutralise_for_boot_noted();
-            for note in &legacy {
-                eprintln!("error: {}", note.message);
-            }
-        }
-        appliance.validate()?;
-        Ok((appliance, legacy))
+        appliance.admitted(&ignored, unknown)
     }
 
     /// The JSON half of [`Self::parse_toml`].
@@ -7814,55 +7993,70 @@ impl Appliance {
 
     /// [`Self::parse_json`], also returning what a lenient load neutralised.
     fn parse_json_noted(json_text: &str, unknown: UnknownKeys) -> Result<(Self, Vec<BootLegacy>)> {
-        if let Some(neutralised) = crate::textcheck::screen_json(json_text, unknown.screen())? {
-            return Self::parse_json_noted(&neutralised, unknown);
+        if let Some(screened) = crate::textcheck::screen_json(json_text, unknown.screen())? {
+            return Self::parse_screened(screened, unknown);
         }
         let mut ignored = Vec::new();
         let mut de = serde_json::Deserializer::from_str(json_text);
-        let mut appliance: Appliance =
+        let appliance: Appliance =
             serde_ignored::deserialize(&mut de, |path| ignored.push(path.to_string()))
                 .context("parsing JSON config")?;
         de.end().context("trailing data after JSON config")?;
-        Self::account_for_unknown(&ignored, unknown)?;
-        appliance.normalize();
-        let mut legacy = Vec::new();
-        if unknown == UnknownKeys::Warn {
-            crate::fieldcheck::quarantine(&mut appliance);
-            legacy = appliance.neutralise_for_boot_noted();
-            for note in &legacy {
-                eprintln!("error: {}", note.message);
-            }
-        }
-        appliance.validate()?;
-        Ok((appliance, legacy))
+        appliance.admitted(&ignored, unknown)
     }
 
-    /// Turn the set of keys the schema did not recognise into a refusal or a
-    /// warning, per `mode`.
-    fn account_for_unknown(ignored: &[String], mode: UnknownKeys) -> Result<()> {
-        if ignored.is_empty() {
-            return Ok(());
+    /// Parse a document [`crate::textcheck`] took forbidden characters out of.
+    fn parse_screened(
+        (json, said): (String, Vec<String>),
+        unknown: UnknownKeys,
+    ) -> Result<(Self, Vec<BootLegacy>)> {
+        if unknown == UnknownKeys::Warn {
+            for message in &said {
+                eprintln!("error: {message}");
+            }
         }
-        match mode {
-            // "unknown field" is the phrasing the strict path has always used —
-            // an operator greps for it, and a test asserts it — so it is kept
-            // verbatim even though the check now lives here rather than in serde.
-            UnknownKeys::Reject => Err(UnknownSettings(ignored.to_vec()).into()),
+        let (appliance, later) = Self::parse_json_noted(&json, unknown)?;
+        let notes = said.into_iter().map(BootLegacy::changed);
+        Ok((appliance, notes.chain(later).collect()))
+    }
+
+    /// The second half of either parser: what a parsed document needs before it
+    /// may be used, with a note for all a lenient load left out or changed.
+    fn admitted(
+        mut self,
+        ignored: &[String],
+        unknown: UnknownKeys,
+    ) -> Result<(Self, Vec<BootLegacy>)> {
+        // "unknown field" is the phrasing the strict path has always used — an
+        // operator greps for it, and a test asserts it — so it is kept verbatim
+        // even though the check now lives here rather than in serde.
+        if !ignored.is_empty() && matches!(unknown, UnknownKeys::Reject | UnknownKeys::Verdict) {
+            return Err(UnknownSettings(ignored.to_vec()).into());
+        }
+        self.normalize();
+        let mut notes = Vec::new();
+        if unknown.tolerant() {
+            let refused = crate::fieldcheck::quarantine(&mut self);
+            let refused: Vec<_> = refused.into_iter().map(BootLegacy::changed).collect();
+            let legacy = self.neutralise_for_boot_noted();
             // A saved config is being applied, not checked. Name each dropped
             // key on stderr — systemd carries it into the journal, so a rollback
             // that silently ignored a newer field still leaves a trail — and
             // keep the rest of the configuration, which is the whole point:
             // coming up and warning beats coming up blank.
-            UnknownKeys::Warn => {
-                for path in ignored {
-                    eprintln!(
-                        "warning: ignoring configuration key `{path}`, which this version of \
-                         Sentinel does not recognise (written by a newer version?)"
-                    );
+            let dropped: Vec<_> = ignored.iter().map(|p| BootLegacy::unknown(p)).collect();
+            if unknown == UnknownKeys::Warn {
+                for note in &dropped {
+                    eprintln!("warning: {}", note.message);
                 }
-                Ok(())
+                for note in refused.iter().chain(&legacy) {
+                    eprintln!("error: {}", note.message);
+                }
             }
+            notes = [dropped, refused, legacy].concat();
         }
+        self.validate()?;
+        Ok((self, notes))
     }
 
     /// Fill in inferred VLAN `parent`/`vlan` from a `<parent>.<id>` interface name
@@ -7910,8 +8104,12 @@ impl Appliance {
     pub(crate) fn load_active_at(path: &Path, running: &Path) -> Result<Self> {
         match crate::session::Session::read_running_at(running)? {
             Some(text) => Self::from_toml(&text).context("validating active configuration"),
-            None => crate::session::Session::read_saved_at(path)?
-                .context("saved configuration is missing"),
+            // Nothing committed since boot: the box runs what it booted.
+            None => {
+                let text = crate::session::Session::read_running_at(path)?
+                    .context("saved configuration is missing")?;
+                Self::own(path, &text)
+            }
         }
     }
 
@@ -7947,10 +8145,18 @@ impl Appliance {
     /// [`Self::saved_lenient`], also returning each rule the load booted
     /// differently from how it is written — what `sentinel-boot` publishes.
     pub(crate) fn saved_lenient_noted(path: &Path, text: &str) -> Result<(Self, Vec<BootLegacy>)> {
+        Self::saved_noted(path, text, UnknownKeys::Warn)
+    }
+
+    fn saved_noted(
+        path: &Path,
+        text: &str,
+        unknown: UnknownKeys,
+    ) -> Result<(Self, Vec<BootLegacy>)> {
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            Self::parse_json_noted(text, UnknownKeys::Warn)
+            Self::parse_json_noted(text, unknown)
         } else {
-            Self::parse_toml_noted(text, UnknownKeys::Warn)
+            Self::parse_toml_noted(text, unknown)
         }
     }
 
@@ -7958,6 +8164,26 @@ impl Appliance {
     pub(crate) fn load_lenient_noted(path: &Path) -> Result<(Self, Vec<BootLegacy>)> {
         let text = read_config_text(path)?;
         Self::saved_lenient_noted(path, &text)
+    }
+
+    /// [`Self::load_lenient`] without a word, for a service of the box that reads
+    /// the saved configuration while it runs. Strict there would mean that a
+    /// value the boot tolerated stops alerts, refreshes or the update check
+    /// until somebody commits; loud would fill the journal at every read.
+    pub(crate) fn load_own(path: &Path) -> Result<Self> {
+        Self::own(path, &read_config_text(path)?)
+    }
+
+    /// [`Self::load_own`] for text already read from `path`.
+    pub(crate) fn own(path: &Path, text: &str) -> Result<Self> {
+        Self::saved_noted(path, text, UnknownKeys::Quiet).map(|(appliance, _)| appliance)
+    }
+
+    /// The saved configuration as this image boots it, for the verdict that
+    /// lets an image stay: what a commit would refuse is noted, a key this
+    /// version does not know is an error that names it.
+    pub(crate) fn load_for_verdict(path: &Path) -> Result<(Self, Vec<BootLegacy>)> {
+        Self::saved_noted(path, &read_config_text(path)?, UnknownKeys::Verdict)
     }
 
     /// The virtual IPv4 address a segment's clients should use as their gateway:
@@ -8797,12 +9023,14 @@ impl Appliance {
             }
         }
 
-        // Every rule's zones must be backed by at least one *assigned* interface,
+        // Every rule's zones must be backed by at least one *assigned* interface
+        // or by the sessions of a VPN or PPPoE server,
         // else the rule can never match — a common, silent misconfiguration.
         let zones_in_use: HashSet<&str> = self
             .interfaces
             .iter()
             .filter_map(|i| i.zone.as_deref())
+            .chain(crate::session_links::zones(self))
             .collect();
         // What a NIC is pinned to, and which offload switches it names.
         let mut vti_keys: HashSet<u32> = HashSet::new();
@@ -9496,6 +9724,25 @@ impl Appliance {
                 && rule.source_mac_group.is_none()
                 && matches!(rule.action, Action::Drop | Action::Reject)
             {
+                // The default of a zone judges what arrives through it only. For what
+                // leaves, the zones that send are the ones to close.
+                let zone = &rule.from;
+                let own_default = match rule.direction.as_deref() {
+                    Some("out") => Some(String::new()),
+                    Some("both") => Some(format!(
+                        "`firewall zone {zone} default-action drop` for what arrives through it, and "
+                    )),
+                    _ => None,
+                };
+                if let Some(own_default) = own_default {
+                    bail!(
+                        "rule {:?}: a drop or reject rule for what leaves through {zone} needs a \
+                         `proto`, and a port for tcp and udp. To close {zone} as a whole, set \
+                         {own_default}`default-action drop` on the zones that send to {zone}, and \
+                         accept what they need",
+                        rule.name
+                    );
+                }
                 bail!(
                     "rule {:?}: broad drop/reject rules are not supported yet — set \
                      `firewall zone {} default-action drop` instead, or give the rule proto/port",
@@ -10456,6 +10703,18 @@ impl Appliance {
         if let Some(rip) = &self.protocols.rip {
             check_vrf_ref(&rip.vrf, "rip vrf")?;
         }
+        for (name, section) in [
+            ("rip", &self.protocols.rip),
+            ("ripng", &self.protocols.ripng),
+        ] {
+            let Some(section) = section else { continue };
+            if !section.interface.is_empty() {
+                bail!("protocols {name}: only Babel has settings per interface");
+            }
+            if let Some((limit, _)) = section.limits().iter().find(|(_, v)| v.is_some()) {
+                bail!("protocols {name}: only Babel has {limit}");
+            }
+        }
         if let Some(ripng) = &self.protocols.ripng
             && (ripng.bfd
                 || ripng.vrf.is_some()
@@ -10473,6 +10732,23 @@ impl Appliance {
             }
             if let Some(rid) = &babel.router_id {
                 validate_ipv4(rid).with_context(|| "protocols babel router-id (dotted quad)")?;
+            }
+            for (limit, value) in babel.limits() {
+                if value == Some(0) {
+                    bail!("protocols babel {limit} must be 1 to {}", u32::MAX);
+                }
+            }
+            let mut named = HashSet::new();
+            for i in &babel.interface {
+                if !named.insert(&i.name) {
+                    bail!("protocols babel interface {}: listed twice", i.name);
+                }
+                if matches!(i.rxcost, Some(0 | u16::MAX)) {
+                    bail!(
+                        "protocols babel interface {}: rxcost must be 1 to 65534",
+                        i.name
+                    );
+                }
             }
         }
         if let Some(isis) = &self.protocols.isis {
@@ -10569,6 +10845,7 @@ impl Appliance {
                 bail!("protocols bfd min-rx must be >= 1 ms");
             }
         }
+        crate::bfd::validate_multihop(self)?;
         // Multicast: interface roles and IGMP versions.
         if let Some(mc) = &self.protocols.multicast {
             for i in &mc.interfaces {
@@ -10818,7 +11095,10 @@ impl Appliance {
         let mut seen_users = std::collections::BTreeSet::new();
         for login in &self.system.logins {
             let u = &login.username;
-            if matches!(u.as_str(), "root" | "nobody" | "sshd") || u.starts_with("systemd-") {
+            if matches!(u.as_str(), "root" | "nobody" | "sshd")
+                || u == crate::openconnect::WORKER_USER
+                || u.starts_with("systemd-")
+            {
                 bail!("system login {u:?}: reserved operating-system account");
             }
             if !seen_users.insert(u.as_str()) {
@@ -11758,11 +12038,6 @@ impl Appliance {
                     oc.certificate
                 );
             }
-            if let Some(z) = &oc.zone
-                && !zones_in_use.contains(z.as_str())
-            {
-                bail!("vpn openconnect: zone {z:?} has no interface");
-            }
             if oc.users.is_empty() {
                 bail!(
                     "vpn openconnect: at least one user is required (a server with no users \
@@ -12042,6 +12317,7 @@ impl Appliance {
                     }
                 }
             }
+            crate::evpn::check_additional_underlays(self)?;
             if let Some(enc) = &e.encapsulation
                 && !matches!(enc.as_str(), "vxlan" | "geneve")
             {
@@ -12495,8 +12771,19 @@ impl Appliance {
         out.extend(crate::fabric::credential_warnings(self));
         out.extend(crate::compile::destination_zone_warnings(self));
         out.extend(crate::compile::rule_key_warnings(self));
+        out.extend(crate::compile::capacity_warnings(self));
         out.extend(crate::spb::warnings(self));
+        out.extend(crate::vlan_tags::warnings(self));
+        out.extend(crate::carriers::warnings(self));
+        out.extend(crate::bond_zones::refusals(self));
+        out.extend(crate::bond_zones::warnings(self));
+        out.extend(crate::wren::multiwan_default_warning(self));
+        out.extend(crate::wren::replaced_static_warnings(self));
         out.extend(crate::bfd::warnings(self));
+        out.extend(crate::bgp_policy::warnings(self));
+        out.extend(crate::evpn::warnings(self));
+        out.extend(crate::evpn::underlay_warnings(self));
+        out.extend(crate::session_links::warnings(self));
         out.extend(self.compile_contract_warnings());
         // An encrypted upstream named by hostname cannot be reached until
         // something resolves that hostname, and that something has to be
@@ -12578,7 +12865,8 @@ impl Appliance {
                             && i.zone.as_deref() == Some(to.as_str())
                             && (i.address.as_deref().is_some_and(|a| a.contains('/'))
                                 || i.address6.as_deref().is_some_and(|a| a.contains('/')))
-                    });
+                    })
+                    || !crate::session_links::networks(self, to).is_empty();
                 if !addressed {
                     out.push(format!(
                         "rule {:?}: `to {to}` cannot be enforced — zone {to:?} has no \
@@ -14603,6 +14891,22 @@ port = 22
     }
 
     #[test]
+    fn a_babel_interface_has_one_entry() {
+        let entry =
+            |name: &str| format!("[[protocols.babel.interface]]\nname = {name:?}\nrxcost = 96\n");
+        let with = |second: &str| {
+            Appliance::from_toml(&format!(
+                "[system]\nhostname = \"r1\"\n[protocols]\nrouter-id = \"10.0.0.1\"\n{}{}",
+                entry("eth1"),
+                entry(second)
+            ))
+        };
+        with("eth2").unwrap();
+        let refused = with("eth1").unwrap_err().to_string();
+        assert!(refused.contains("babel interface eth1"), "{refused}");
+    }
+
+    #[test]
     fn rejects_duplicate_interfaces() {
         let toml = r#"
             [system]
@@ -15010,6 +15314,39 @@ port = "8000-8100"
         // Re-parse the saved form unchanged.
         let b = Appliance::from_toml(&out).unwrap();
         assert_eq!(b.rules[1].port, vec![PortSpec::Range(8000, 8100)]);
+    }
+
+    #[test]
+    fn a_refused_broad_drop_names_only_what_works_in_its_direction() {
+        let refusal = |direction: &str| {
+            let toml = format!(
+                "[system]\nhostname = \"fw\"\n\
+                 [[interface]]\nname = \"dmz0\"\nzone = \"dmz\"\n\
+                 [[rule]]\nname = \"closed\"\nfrom = \"dmz\"\naction = \"drop\"\n{direction}"
+            );
+            format!("{:#}", Appliance::from_toml(&toml).unwrap_err())
+        };
+        for inbound in ["", "direction = \"in\"\n"] {
+            let said = refusal(inbound);
+            assert!(
+                said.contains("set `firewall zone dmz default-action drop` instead"),
+                "{said}"
+            );
+        }
+        let (out, both) = (
+            refusal("direction = \"out\"\n"),
+            refusal("direction = \"both\"\n"),
+        );
+        for said in [&out, &both] {
+            assert!(said.contains("`proto`"), "{said}");
+            assert!(said.contains("the zones that send to dmz"), "{said}");
+        }
+        // The default of the rule's own zone covers what arrives through it only.
+        assert!(!out.contains("zone dmz default-action"), "{out}");
+        assert!(
+            both.contains("`firewall zone dmz default-action drop`"),
+            "{both}"
+        );
     }
 
     #[test]

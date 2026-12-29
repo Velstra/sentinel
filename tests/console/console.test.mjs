@@ -5,7 +5,7 @@
 // that looked fine: the page loaded, the layout was right, and the button did
 // nothing. Read the failures as "an operator cannot do X", not as unit noise.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { browser, signIn, sleep, test, check, equal, summary } from "./harness.mjs";
 import { instrument, walkAll, collect, sectionFields } from "./coverage.mjs";
@@ -249,6 +249,7 @@ const PANELS = [
   ["routing", "bgp", "togglebgp", "addbgppanel"],
   ["routing", "bgp", "toggleagg", "addaggpanel"],
   ["routing", "bgp", "toggleroa", "addroapanel"],
+  ["routing", "babel", "togglebabelif", "addbabelifpanel"],
   ["routing", "multicast", "togglemcastif", "addmcastifpanel"],
   ["routing", "vrf", "togglevrf", "addvrfpanel"],
   ["routing", "spb", "togglespbif", "addspbifpanel"],
@@ -369,6 +370,7 @@ await test("what a create panel stages is a command the appliance parses", async
     ["routing", "bgp", "toggleagg", "addaggpanel", "10.0.0.0/8",
       { "Suppress more specifics": "true" }],
     ["routing", "bgp", "toggleroa", "addroapanel", "192.0.2.0/24", { "Origin AS": "64500" }],
+    ["routing", "babel", "togglebabelif", "addbabelifpanel", "eth1", { "Receive cost": "96" }],
     ["routing", "multicast", "togglemcastif", "addmcastifpanel", "eth0",
       { "Role": "downstream" }],
     ["routing", "vrf", "togglevrf", "addvrfpanel", "tenant-a", { "Routing table id": "100" }],
@@ -528,6 +530,105 @@ await test("what a create panel stages is a command the appliance parses", async
   console.log(`       ${cases.length} creation panels accepted by API and installed CLI; saved configuration unchanged`);
 });
 
+await test("a setting with a name of several words is read back, and can be cleared", async () => {
+  // The appliance writes `rpki rtr` on one line and `pim rp-address` as a
+  // block. The masks looked for neither, so what was configured read as unset.
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, copyFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(tmpdir() + "/readback-");
+  const run = (lines) => {
+    copyFileSync(CONFIG, dir + "/config.toml");
+    const r = spawnSync(process.env.CONSOLE_BINARY,
+      ["configure", "--config", dir + "/config.toml", "--no-apply"],
+      { input: lines.join("\n") + "\nshow\n", encoding: "utf8", timeout: 15000,
+        env: { ...process.env, NO_COLOR: "1" } });
+    return (r.stdout || "") + (r.stderr || "");
+  };
+  const panel = (view, tab, box, node, values) => ({ view, tab, box, node, values });
+  const cases = [
+    panel("routing", "bgp", "bgpglobal", "protocols bgp", { "confederation id": "65010",
+      "confederation member": "65011", "rpki rtr": "192.0.2.9:3323", "rpki rtr-refresh": "600",
+      "rpki reject-invalid": "true" }),
+    panel("routing", "multicast", "mcastform", "protocols multicast", { "pim enabled": "true",
+      "pim rp-address": "10.0.0.1", "pim interface": "wg9,eth0", "pim hello-interval": "20",
+      "pim spt-threshold": "5" }),
+    panel("routing", "filters", "redistfilters", "protocols",
+      { "import static": "to-transit", "export kernel": "to-transit" }),
+    panel("routing", "bfd", "igp-bfd", "protocols bfd", { "multihop min-tx": "700",
+      "multihop min-rx": "800", "multihop detect-mult": "5" }),
+    panel("system", null, "sys-ident", "system",
+      { "console device": "ttyS0", "console speed": "115200", "metrics enable": "true" }),
+    panel("interfaces", null, null, "interface eth0", { "offload gro": "false",
+      "ethernet rx-ring": "512", "ip proxy-arp": "true", "ipv6 dad-transmits": "2" }),
+  ];
+  const bad = [];
+  try {
+    for (const c of cases) {
+      const lines = Object.entries(c.values)
+        .flatMap(([key, v]) => v.split(",").map((one) => `set ${c.node} ${key} ${one}`));
+      const shown = run(lines);
+      check(!/error:/i.test(shown), `the fixture for ${c.node} was refused: ${shown.slice(-600)}`);
+      const r = await page.evaluate(`(async () => {
+        const c = ${JSON.stringify(c)}, shown = ${JSON.stringify(shown)};
+        const wait = () => new Promise((r) => setTimeout(r, 300));
+        const real = window.fetch;
+        window.fetch = (url, opts) => String(url).endsWith("/show/configuration")
+          ? Promise.resolve(new Response(shown)) : real(url, opts);
+        try {
+          staged = []; dirty.clear(); renderStaged();
+          view = c.view; if (c.tab) tabs[c.view] = c.tab; panel = null; await refresh(); await wait();
+          let box = c.box && document.getElementById(c.box);
+          if (!box) {
+            box = document.getElementById("ifacelist");
+            const row = [...box.querySelectorAll("tr")].find((tr) => tr.textContent.includes("eth0"));
+            [...row.querySelectorAll("button")].find((b) => b.textContent === "Edit").click();
+            await wait();
+          }
+          const heads = [...box.querySelectorAll("th")].map((th) => th.textContent);
+          [...box.querySelectorAll("button")].find((b) => b.textContent.startsWith("Stage")).click();
+          await wait();
+          const untouched = stagedCommands();
+          staged = []; dirty.clear(); renderStaged();
+          // What the fields hold when Stage reads them; then empty them, as an
+          // operator would, and let the page write its commands.
+          const got = {};
+          const write = fieldLines;
+          fieldLines = (fields, widgets, ...rest) => {
+            fields.forEach((f, i) => {
+              if (!(f[0] in c.values)) return;
+              got[f[0]] = widgets[i].value;
+              widgets[i].value = "";
+            });
+            return write(fields, widgets, ...rest);
+          };
+          try {
+            [...box.querySelectorAll("button")].find((b) => b.textContent.startsWith("Stage")).click();
+          } finally { fieldLines = write; }
+          await wait();
+          const cleared = stagedCommands();
+          staged = []; dirty.clear(); renderStaged();
+          return { got, cleared, untouched, heads };
+        } finally { window.fetch = real; }
+      })()`);
+      if (r.untouched.length) bad.push(`${c.node}: untouched, but staged ${r.untouched}`);
+      if (!c.box && (!r.heads.includes("Zone") || r.heads.includes("GRO"))) {
+        bad.push(`a detail took a column from the interface list: ${r.heads}`);
+      }
+      for (const [key, v] of Object.entries(c.values)) {
+        if (r.got[key] !== v) bad.push(`${c.node} ${key}: ${JSON.stringify(r.got[key])}, not ${v}`);
+        if (!r.cleared.includes(`delete ${c.node} ${key}`)) bad.push(`${c.node} ${key}: not cleared`);
+      }
+      const after = run([...lines, ...r.cleared]);
+      if (/error:/i.test(after)) bad.push(`${c.node}: clearing was refused: ${after.slice(-300)}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
+  equal(bad, [], "settings the console does not read back");
+});
+
 // --- editing and saving -----------------------------------------------------
 
 await test("a settings mask stages only what changed", async () => {
@@ -592,6 +693,66 @@ await test("emptying a field removes the setting", async () => {
     return out;
   })()`);
   equal(staged, ["delete protocols ospf cost"], "clearing a field did not delete the setting");
+});
+
+// The form the handbook recommends for OSPF: a link with a setting of its own.
+for (const [proto, own] of [["ospf", "area 0.0.0.1"], ["ospf3", "area 0.0.0.1"], ["babel", "rxcost 96"]]) {
+  await test(`the ${proto} links are edited one by one and keep their settings`, async () => {
+    const before = readFileSync(CONFIG), node = `protocols ${proto} interface`;
+    try {
+      const r = await page.evaluate(`(async () => {
+        const wait = () => new Promise((r) => setTimeout(r, 300));
+        const commit = async (lines) => (await configure([...lines, "commit", "save"])).output;
+        const said = await commit(["set ${node} eth0", "set ${node} eth1 ${own}"]);
+        staged = []; dirty.clear(); renderStaged();
+        view = "routing"; tabs.routing = "${proto}"; panel = null; await refresh(); await wait();
+        const box = [...document.querySelectorAll("#igp-${proto} .field")]
+          .find((l) => l.querySelector("span").textContent === "Interfaces");
+        const boxes = [...box.querySelectorAll("input[type=checkbox]")];
+        const ticked = boxes.filter((i) => i.checked).map((i) => i.value).sort();
+        const other = boxes.find((i) => !i.checked);
+        boxes.find((i) => i.value === "eth0").click();
+        other.click();
+        [...document.querySelectorAll("#igp-${proto} button")].find((b) => b.textContent.startsWith("Stage")).click();
+        const lines = stagedCommands();
+        staged = []; dirty.clear(); renderStaged();
+        return { ticked, other: other.value, lines, said: said + await commit(lines) };
+      })()`);
+      equal(r.ticked, ["eth0", "eth1"], "the list does not show the links of the configuration");
+      equal(r.lines, [`delete ${node} eth0`, `set ${node} ${r.other}`], "two ticks changed other links");
+      const commands = await page.evaluate(`(async () => (await leaves())
+        .filter((l) => (l.path.join(" ") + " ").startsWith("${node} ")).map((l) => l.path.join(" ") + " " + l.value))()`);
+      equal(commands.sort(), [`${node} ${r.other}`, `${node} eth1 ${own}`].sort(),
+        "what is configured afterwards. The appliance said:\n" + r.said);
+    } finally {
+      writeFileSync(CONFIG, before);
+      await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+    }
+  });
+}
+
+await test("resetting a Babel link cost leaves Babel on the link", async () => {
+  const before = readFileSync(CONFIG);
+  try {
+    const r = await page.evaluate(`(async () => {
+      const wait = () => new Promise((r) => setTimeout(r, 300));
+      await configure(["set protocols babel interface eth1 rxcost 96", "commit", "save"]);
+      staged = []; dirty.clear(); renderStaged();
+      view = "routing"; tabs.routing = "babel"; panel = null; await refresh(); await wait();
+      const costs = document.getElementById("babeliflist").innerText;
+      document.querySelector("#babeliflist .btn.danger").click();
+      const lines = stagedCommands();
+      return { costs, lines, said: (await configure([...lines, "commit", "save"])).output };
+    })()`);
+    check(/eth1/.test(r.costs) && /96/.test(r.costs), "the link cost is not listed:\n" + r.costs);
+    equal(r.lines, ["delete protocols babel interface eth1 rxcost"], "Reset staged other commands");
+    const after = readFileSync(CONFIG, "utf8");
+    check(/\[protocols\.babel\]\s+interfaces = \["eth1"\]/.test(after) && !/rxcost/.test(after),
+      "Babel left the link, or kept its cost. The appliance said:\n" + r.said);
+  } finally {
+    writeFileSync(CONFIG, before);
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
 });
 
 // The region's identity is compared between bridges byte for byte, so a name
@@ -936,6 +1097,43 @@ await test("Apply stays locked while an apply runs, and works again after it", a
   equal(seen.reopened, false, "Apply could be pressed again while the first apply was running");
   equal(seen.after, { disabled: false, text: seen.resting, applying: false },
     "Apply did not come back after two applies that overlapped");
+});
+
+await test("pressing Apply again while an apply still runs leaves a button that works", async () => {
+  // As an operator does it, with the real button: on the dashboard, whose
+  // readings used to unlock it, and with a slow answer for the configuration.
+  const seen = await page.evaluate(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms)), real = window.fetch;
+    const button = document.getElementById("applystaged"), resting = button.textContent;
+    const until = async (what) => { for (let i = 0; i < 200 && !what(); i++) await wait(50); return !!what(); };
+    const close = () => { const d = document.getElementById("result"); if (d.open) d.close(); };
+    const change = (text) => stage("Interface eth1", ["set interface eth1 description " + text]);
+    let runs = 0;
+    window.fetch = async (url, opts) => {
+      if (String(url).endsWith("/configure")) runs++;
+      if (String(url).endsWith("/show/configuration")) await wait(500);
+      return real(url, opts);
+    };
+    try {
+      staged = []; dirty.clear(); view = "dashboard"; panel = null; await refresh();
+      close(); change("press-one"); button.click();
+      const answered = await until(() => document.getElementById("result").open);
+      close(); change("press-two"); renderWho();
+      button.click(); button.click();
+      const rested = await until(() => !applying && !button.disabled);
+      const between = { text: button.textContent === resting, disabled: button.disabled, runs };
+      if (!stagedCommands().length) change("press-two");
+      button.click();
+      const again = await until(() => document.getElementById("result").open);
+      await until(() => !applying); close();
+      return { answered, rested, between, again, text: button.textContent === resting, left: stagedCommands() };
+    } finally {
+      window.fetch = real; staged = []; dirty.clear(); renderStaged();
+    }
+  })()`);
+  equal(seen, { answered: true, rested: true, between: { text: true, disabled: false, runs: 1 },
+    again: true, text: true, left: [] }, "Apply after a second press");
+  check(/description = "press-two"/.test(readFileSync(CONFIG, "utf8")), "the later change was not applied");
 });
 
 // --- reading ----------------------------------------------------------------
@@ -1323,6 +1521,241 @@ await test("and the token is still a way in", async () => {
   check(inside, "the machine token no longer signs in");
 });
 
+await test("no list and no form shows a secret, and an untouched form keeps it", async () => {
+  // Every setting the redaction treats as a secret, each with its own value.
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(tmpdir() + "/secrets-");
+  const file = dir + "/config.toml";
+  const cli = (args, input, env = {}) => {
+    const r = spawnSync(process.env.CONSOLE_BINARY, args, { input, encoding: "utf8", timeout: 15000,
+      env: { ...process.env, NO_COLOR: "1", SENTINEL_CONFIG: file, ...env } });
+    check(r.status === 0, `sentinel ${args.join(" ")}: ${(r.stderr || "").slice(-600)}`);
+    return r.stdout;
+  };
+  const before = readFileSync(CONFIG);
+  try {
+    writeFileSync(file, '[system]\nhostname = "secrets"\n');
+    const lines = readFileSync(import.meta.dirname + "/every-secret.txt", "utf8").split("\n")
+      .filter((l) => l && !l.startsWith("#")).map((l) => "set " + l);
+    cli(["configure", "--config", file, "--no-apply"], [...lines, "save", "exit", ""].join("\n"));
+    const show = ["show", "configuration", "commands"];
+    const full = cli(show).split("\n");
+    const redacted = cli(show, "", { SENTINEL_REDACT: "secrets" }).split("\n");
+    equal(redacted.length, full.length, "the redacted view has other lines than the full one");
+    const secrets = full.filter((l, i) => l !== redacted[i]).map((l) => {
+      const words = l.split(" ");
+      return { path: words.slice(1, -2).join(" "), key: words.at(-2), value: words.at(-1) };
+    });
+    // A witness holds its members' secret or a key made from it, never both. The
+    // appliance shows the page neither, so only the name counts here.
+    secrets.push({ path: "system ha-witness", key: "key", value: "5ec2e7ab".repeat(8) });
+    // A bridge with an SPB key cannot have the config-sync peers of the fixture.
+    secrets.push({ path: "protocols spb", key: "auth-key", value: "zq-spb-auth-key" });
+    check(secrets.length > 25, `only ${secrets.length} secrets in the fixture`);
+    writeFileSync(CONFIG, readFileSync(file));
+    const r = await page.evaluate(`(async () => {
+      const secrets = ${JSON.stringify(secrets)};
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const bad = new Map(), masked = new Set(), staging = new Set();
+      const scan = (where) => {
+        // The document editor shows the document: it is opened to read it.
+        const skip = (n) => n.closest("script, style, #toml-candidate, #view-panel");
+        const seen = [];
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          if (!skip(n.parentElement)) seen.push(["text", n.data]);
+        }
+        for (const n of document.body.querySelectorAll("*")) {
+          // The coordinates of a chart hold any five digits sooner or later.
+          if (skip(n) || n.closest("svg")) continue;
+          const hides = n.matches("input[type=password]");
+          for (const a of n.attributes) {
+            if (!hides || a.name !== "value") seen.push(["attribute " + a.name, a.value]);
+          }
+          if (!n.matches("input, select, textarea")) continue;
+          if (!hides) seen.push(["field", n.value]);
+          else for (const s of secrets) if (n.value.includes(s.value)) masked.add(s.path + " " + s.key);
+        }
+        for (const s of secrets) for (const [how, text] of seen) {
+          const what = s.path + " " + s.key + " as " + how;
+          if (text.includes(s.value) && !bad.has(what)) bad.set(what, where);
+        }
+      };
+      const press = (button, where) => {
+        staged = []; button.click();
+        for (const c of stagedCommands()) staging.add(where + ": " + c.split(" ").slice(0, -1).join(" "));
+        staged = [];
+      };
+      for (const group of SECTIONS) for (const item of group.items) {
+        staged = []; dirty.clear(); renderStaged();
+        view = item.v; if (item.tab) tabs[item.v] = item.tab; panel = null;
+        await refresh(); await wait(120);
+        const where = item.v + (item.tab ? ":" + item.tab : "");
+        scan(where);
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (b.textContent === "Edit" && b.getClientRects().length) b.click();
+        }
+        await wait(60);
+        scan(where + " opened");
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (b.textContent.startsWith("Stage") && b.getClientRects().length) press(b, where);
+        }
+      }
+      // Every secret by its name, whether a page has it or not.
+      const named = secrets.filter((s) => {
+        const words = (s.path + " " + s.key).split(" ");
+        return !words.some((w, i) => i && isSecretField([words.slice(i).join(" ")], words.slice(0, i).join(" ")))
+          || !reviewLine("set " + s.path + " " + s.key + " " + s.value).endsWith("••••••")
+          || reviewLine("delete " + s.path + " " + s.key + " " + s.value).includes(s.value);
+      }).map((s) => s.path + " " + s.key);
+      staged = []; dirty.clear(); renderStaged();
+      return { bad: [...bad].map(([what, where]) => what + " on " + where), masked: [...masked], staging: [...staging], named };
+    })()`);
+    equal(r.bad, [], "secrets shown in clear");
+    equal(r.named, [], "secrets the console does not know as such");
+    equal(r.staging, [], "an untouched form staged a change");
+    // Not on any page, or not read back into one.
+    const unseen = secrets.map((s) => s.path + " " + s.key).filter((n) => !r.masked.includes(n));
+    console.log("       not in any form: " + unseen.join(", "));
+    check(r.masked.length > 15, `only ${r.masked.length} secrets reached a form`);
+  } finally {
+    writeFileSync(CONFIG, before);
+    rmSync(dir, { recursive: true, force: true });
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
+});
+
+await test("a tick list keeps an entry it does not know, and changes only what was ticked", async () => {
+  // OSPF may speak on a link that has no `interface` of its own, and the
+  // entries need not stand in the order the page offers them.
+  const shown = "interface eth0 {\n    zone lan\n}\ninterface eth1 {\n    zone lan\n}\n"
+    + "protocols {\n    ospf {\n        interface wg9\n        interface eth1\n        interface eth0\n    }\n}\n";
+  const r = await page.evaluate(`(async () => {
+    const wait = () => new Promise((r) => setTimeout(r, 300)), real = window.fetch;
+    window.fetch = (url, opts) => String(url).endsWith("/show/configuration")
+      ? Promise.resolve(new Response(${JSON.stringify(shown)})) : real(url, opts);
+    try {
+      const open = async () => {
+        staged = []; dirty.clear(); renderStaged();
+        view = "routing"; tabs.routing = "ospf"; panel = null; await refresh(); await wait();
+        const ticks = [...document.querySelectorAll("main .pick input[type=checkbox]")]
+          .filter((t) => t.getClientRects().length && ["wg9", "eth0", "eth1"].includes(t.value));
+        const box = ticks[0].closest(".pick");
+        let host = box;
+        while (![...host.querySelectorAll("button")].some((b) => b.textContent.startsWith("Stage"))) host = host.parentElement;
+        const stageIt = [...host.querySelectorAll("button")].find((b) => b.textContent.startsWith("Stage"));
+        return { box, ticks: ticks.filter((t) => box.contains(t)), stageIt };
+      };
+      let form = await open();
+      const ticked = form.ticks.filter((t) => t.checked).map((t) => t.value).sort();
+      form.stageIt.click();
+      const untouched = stagedCommands();
+      form = await open();
+      form.ticks.find((t) => t.value === "eth1").click();
+      form.stageIt.click();
+      const changed = stagedCommands();
+      return { ticked, untouched, changed };
+    } finally {
+      window.fetch = real; staged = []; dirty.clear(); renderStaged(); await refresh();
+    }
+  })()`);
+  equal({ ticked: r.ticked, staged: r.untouched }, { ticked: ["eth0", "eth1", "wg9"], staged: [] },
+    "an untouched list is not what the appliance has");
+  equal(r.changed, ["delete protocols ospf interface eth1"], "one tick changed more than itself");
+});
+
+await test("no tick list on any page loses, reorders or invents an entry", async () => {
+  // One of each kind: links that are not declared, accounts that do not exist,
+  // sources the list does not offer, addresses, and lists whose order counts.
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const lists = {
+    "protocols ospf interface": "wg9,eth1", "protocols ospf passive-interface": "wg9,eth1",
+    "protocols ospf redistribute": "static,ripng", "protocols ospf3 interface": "wg9,eth1",
+    "protocols isis interface": "wg9,eth1", "protocols rip interface": "wg9,eth1",
+    "protocols ripng interface": "wg9,eth1", "protocols babel interface": "wg9,eth1",
+    "protocols babel redistribute": "ripng,static", "protocols vrf red interface": "wg8,eth2",
+    "protocols vrrp g1 track-interface": "wg9,eth1", "services ids interface": "wg9,eth0",
+    "firewall group interface-group links interface": "wg9,eth1,eth0",
+    "firewall group user-group staff user": "bob,alice",
+    "system ha-witness member": "10.0.0.3,10.0.0.2",
+    "multiwan policy voip uplink": "eth1,eth0", "interface br0 member": "eth4,eth3",
+    "interface bond0 member": "eth6,eth5",
+  };
+  const dir = mkdtempSync(tmpdir() + "/ticks-"), file = dir + "/config.toml", before = readFileSync(CONFIG);
+  try {
+    writeFileSync(file, '[system]\nhostname = "ticks"\n');
+    const nics = [0, 1, 2, 3, 4, 5, 6].map((n) => `interface eth${n} description nic${n}`);
+    const lines = [...nics, "interface eth0 zone wan", "interface eth0 address 10.0.0.1/24",
+      "interface eth1 zone wan", "interface eth1 address 10.0.1.1/24", "protocols router-id 10.0.0.1",
+      "protocols isis area 49.0001", "protocols vrf red table 100", "protocols vrrp g1 interface eth0",
+      "protocols vrrp g1 vrid 5", "protocols vrrp g1 virtual-address 10.0.0.9",
+      "services ids ruleset /etc/qa.rules", "system ha-witness listen 10.0.0.1:5440",
+      "system ha-witness cluster console-ha-cluster-1", "system ha-witness key " + "0123456789abcdef".repeat(4),
+      "multiwan uplink eth0 gateway 10.0.0.254", "multiwan uplink eth1 gateway 10.0.1.254",
+      "interface br0 type bridge", "interface bond0 type bond",
+      ...Object.entries(lists).flatMap(([path, all]) => path.startsWith("firewall group")
+        ? [path + " " + all] : all.split(",").map((one) => path + " " + one))].map((l) => "set " + l);
+    const made = spawnSync(process.env.CONSOLE_BINARY, ["configure", "--config", file, "--no-apply"],
+      { input: [...lines, "save", "exit", ""].join("\n"), encoding: "utf8", timeout: 15000,
+        env: { ...process.env, NO_COLOR: "1" } });
+    const saved = readFileSync(file, "utf8");
+    check(/saved /.test(made.stdout + made.stderr) && saved.includes("wg9"),
+      `the fixture was refused: ${(made.stdout + made.stderr).slice(-600)}`);
+    writeFileSync(CONFIG, saved);
+    const r = await page.evaluate(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const read = {}, marks = new Set(), staging = new Set(), write = fieldLines;
+      // Every form hands its fields to fieldLines when it is staged.
+      fieldLines = (fields, widgets, path, before) => {
+        fields.forEach((f, i) => { if (widgets[i] && f[3]) read[path + " " + f[0]] = widgets[i].value; });
+        return write(fields, widgets, path, before);
+      };
+      const visit = async () => {
+        await refresh(); await wait(120);
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (b.textContent === "Edit" && b.getClientRects().length) b.click();
+        }
+        await wait(60);
+        for (const l of document.querySelectorAll("main .pickone")) {
+          if (l.textContent.includes("not declared")) marks.add(l.textContent);
+        }
+        for (const b of [...document.querySelectorAll("main button")]) {
+          if (!b.textContent.startsWith("Stage") || !b.getClientRects().length) continue;
+          staged = []; b.click();
+          for (const c of stagedCommands()) staging.add(c);
+        }
+        staged = []; dirty.clear(); renderStaged();
+      };
+      const kind = document.getElementById("groupkind"), kindWas = kind.value;
+      try {
+        for (const group of SECTIONS) for (const item of group.items) {
+          view = item.v; if (item.tab) tabs[item.v] = item.tab; panel = null;
+          for (const k of item.v === "groups" ? [...kind.options].map((o) => o.value) : [kindWas]) {
+            kind.value = k; await visit();
+          }
+        }
+        // One more tick goes to the end; the order of the others counts.
+        fieldPath = "multiwan policy voip"; fieldSubject = null;
+        const pick = multiPick(["eth0", "eth1", "eth2"], "eth1,eth0");
+        [...pick.querySelectorAll("input")].find((t) => t.value === "eth2").checked = true;
+        return { read, marks: [...marks].sort(), staging: [...staging], added: pick.value };
+      } finally { fieldLines = write; kind.value = kindWas; }
+    })()`);
+    const got = Object.fromEntries(Object.keys(lists).map((path) => [path, r.read[path]]));
+    equal({ staged: r.staging, got }, { staged: [], got: lists }, "untouched forms");
+    equal(r.marks, ["alice", "bob", "wg8", "wg9"].map((n) => n + " (not declared)"), "marked entries");
+    equal(r.added, "eth1,eth0,eth2", "the order after one more tick");
+  } finally {
+    writeFileSync(CONFIG, before);
+    rmSync(dir, { recursive: true, force: true });
+    await page.evaluate("(async () => { staged = []; dirty.clear(); renderStaged(); await refresh(); })()");
+  }
+});
+
 await test("the console sees the account's group and the groups themselves", async () => {
   // The renderer used to drop both, so an administrator with full access was
   // shown as having none and the permission groups did not exist on screen at
@@ -1400,6 +1833,8 @@ await test("the interface form follows the kind of link being made", async () =>
 await test("what already exists is offered rather than typed", async () => {
   const offered = await page.evaluate(`(async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms || 350));
+    // Not with what an earlier test typed.
+    forgetForms();
     view = "interfaces"; panel = null; await refresh(); await wait();
     const t = document.getElementById("toggleiface");
     if (!/cancel/i.test(t.textContent)) t.click();

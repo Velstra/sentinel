@@ -1,0 +1,20 @@
+Upstream commit: 5ef5406a0c622f419b700c06b179b7be0a6c9925
+Repository: git://thekelleys.org.uk/dnsmasq.git
+Author: Simon Kelley
+Subject: Fix possible DNSSEC bypass in prove_non_existence_nsec()
+---
+diff --git a/src/dnssec.c b/src/dnssec.c
+index 8b70aa4..29300f9 100644
+--- a/src/dnssec.c
++++ b/src/dnssec.c
+@@ -1292,7 +1292,9 @@ static int prove_non_existence_nsec(struct dns_header *header, size_t plen, unsi
+       GETSHORT(rdlen, p);
+       psave = p;
+ 
+-      if (!extract_name(header, plen, &p, workspace2, EXTR_NAME_EXTRACT, 0))
++      /* If the name is longer that rdlen, then our bitmap code gets
++	 very confused. Doing that deliberately can bypass type bitmap checks. */
++      if (!extract_name(header, plen, &p, workspace2, EXTR_NAME_EXTRACT, 0) || (p - psave > rdlen))
+ 	return DNSSEC_FAIL_BADPACKET;
+ 
+       /* If NSEC comes from wildcard expansion, use original wildcard

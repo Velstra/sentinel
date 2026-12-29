@@ -193,13 +193,17 @@ forward at once). Explicitly configured values are never
 changed. Two-node mode keeps 250 ms because its peer timeout (750–1200 ms) must
 span four leases inside the data plane's 1500 ms freshness budget.
 
+A changed `lease-ms` or `io-timeout-ms` restarts the routing daemon, a changed
+`io-timeout-ms` also the data-plane agent. With config-sync this happens on both
+members at nearly the same time, so expect an interruption and make the change in
+a maintenance window.
+
 > **Known limit, two-node mode:** a member with no peer (its partner is down)
 > drops its VIPs and takes them back whenever its data-plane agent or routing
 > daemon stalls for more than about 170 ms (measured: each of three 300 ms
 > agent stalls withdrew the VIPs; the term was kept). Two-node mode has no
 > arbiter, and its 250 ms lease cannot grow inside its timing budget. Use
-> witness mode where HA has to ride out a loaded host or a heavy commit. The
-> fix for both modes is planned for 1.1.
+> witness mode where HA has to ride out a loaded host or a heavy commit.
 
 Timing is a safety parameter, not a latency claim: measure under load and test
 loss/recovery before changing it. A longer lease also lets an old owner keep

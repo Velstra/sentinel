@@ -1,6 +1,6 @@
 # One owner for the appliance clock. Sentinel renders its complete source list
 # into the confdir at boot/commit: custom upstreams replace public defaults.
-{ lib, ... }:
+{ config, lib, ... }:
 {
   services.timesyncd.enable = lib.mkForce false;
   services.chrony = {
@@ -24,6 +24,15 @@
     # config. No dependency on routability: chronyd retries unavailable sources.
     after = [ "sentinel-boot.service" ];
     wants = [ "sentinel-boot.service" ];
+    # The time servers are found without DNSSEC: with `services dns dnssec yes`
+    # and a wrong clock no signature is valid, and only they can correct it.
+    # systemd-timesyncd does the same. The setting is read in the process that
+    # asks, so chronyd has to ask resolved itself instead of through nsncd.
+    environment = {
+      SYSTEMD_NSS_RESOLVE_VALIDATE = "0";
+      LD_LIBRARY_PATH = config.system.nssModules.path;
+    };
+    serviceConfig.InaccessiblePaths = [ "-/run/nscd" ];
   };
   systemd.tmpfiles.rules = [ "d /run/sentinel/chrony.d 0755 root root -" ];
 }

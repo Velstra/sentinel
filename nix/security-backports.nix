@@ -21,9 +21,17 @@ let
   cfg = config.velstra.securityBackports;
 
   # Net-SNMP SMUX: unauthenticated peers could hold the agent (CVE-2026-89147).
+  # Besides the CVE, three upstream fixes that are only in 5.10: a use after
+  # free in the AgentX master (11c2c2092) and out-of-bounds reads in the
+  # display hints (30532763d) and the VACM object ids (e96e212a1).
   net-snmp = assert pkgs.net-snmp.version == "5.9.5.2";
     pkgs.net-snmp.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ./security-patches/net-snmp-CVE-2026-89147.patch ];
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/net-snmp-CVE-2026-89147.patch
+        ./security-patches/net-snmp-agentx-use-after-free.patch
+        ./security-patches/net-snmp-display-hint-bounds.patch
+        ./security-patches/net-snmp-vacm-oid-bounds.patch
+      ];
     });
 
   # Go dependencies of the ACME client and the encrypted-DNS forwarder. lego
@@ -31,11 +39,12 @@ let
   # golang.org/x/crypto 0.50.0, x/net 0.53.0, x/text 0.36.0, grpc 1.80.0 and
   # go-jose 4.1.4; its patch moves them to x/crypto 0.60.0, x/net 0.64.0,
   # x/text 0.44.0, grpc 1.85.0 and go-jose 4.1.9. dnsproxy 0.86.0 pins
-  # x/crypto 0.54.0, x/net 0.57.0, x/text 0.40.0 and grpc 1.82.0; its patch
-  # moves them to x/crypto 0.60.0, x/net 0.64.0, x/text 0.44.0 and grpc
-  # 1.85.0. Each patch is the go.mod/go.sum change of `go get` to the newest
-  # releases plus `go mod tidy`; no source file changes. The versions stay,
-  # so the store names keep their length.
+  # x/crypto 0.54.0, x/net 0.57.0, x/text 0.40.0, grpc 1.82.0 and golibs
+  # 0.35.13; its patch moves the first four to the same versions and golibs to
+  # 0.35.22 (GHSA-8xv2-p3c9-j63f; 0.35.21 does not have the fix yet). Each
+  # patch is the go.mod/go.sum change of `go get` to the newest releases plus
+  # `go mod tidy`; no source file changes. The versions stay, so the store
+  # names keep their length.
   #
   # Go 1.27.5. A Go program carries its own copy of the standard library, and
   # 1.27.4's has four High advisories (GO-2026-7037, GO-2026-7038,
@@ -60,7 +69,7 @@ let
       vendorHash = hash;
     });
   lego = goDeps "lego" ./security-patches/lego-deps.patch "sha256-toVj414IjS99/MbBLqHn4jxIfFjNfSL5ph0RayHbCL8=";
-  dnsproxy = goDeps "dnsproxy" ./security-patches/dnsproxy-deps.patch "sha256-TQ+rWVmmPlbGaORXXBfCkGngszsaI/6+pjHT4AUI6HU=";
+  dnsproxy = goDeps "dnsproxy" ./security-patches/dnsproxy-deps.patch "sha256-5XrFyFg8bTPwFqMpE4wKR3d28azS4EPPl157/TlSflc=";
 
   # libcap builds captree with its `go` input; the C library and tools are the
   # pin's. Same version, so every output is replaced like for like.
@@ -105,9 +114,19 @@ let
 
   # sudo: the mailer ran with the invoking user's group (CVE-2026-35535);
   # upstream 3e474c2, which also makes a failed uid/gid/groups change fatal.
+  # Double free when a command under intercept or log_subcmds skips the
+  # hello of the intercept library (CVE-2026-155025, upstream 508b567). A
+  # failed SSSD query for the global Defaults was ignored, so they did not
+  # apply (CVE-2026-155918, upstream 202323b and f18a2a7); the build has no
+  # SSSD support, so of that fix only the part in sudoers.c is compiled. No
+  # sudo release has either fix yet.
   sudo = assert pkgs.sudo.version == "1.9.17p2";
     pkgs.sudo.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ./security-patches/sudo-CVE-2026-35535.patch ];
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/sudo-CVE-2026-35535.patch
+        ./security-patches/sudo-CVE-2026-155025.patch
+        ./security-patches/sudo-CVE-2026-155918.patch
+      ];
     });
 
   # glibc: the pin is release/2.44/master at 2.44-79. The branch head 2.44-95
@@ -205,21 +224,66 @@ let
       ];
     });
   # Unbound (the DNS64 resolver; libunbound for GnuTLS' DANE): the pin has
-  # 1.26.2. 1.26.3 fixes four CVEs: a crafted answer from an authoritative
-  # server crashes the resolver (CVE-2026-129515), and three in the
-  # DNS-over-QUIC listener (CVE-2026-131913, CVE-2026-133557,
-  # CVE-2026-133569), which this build does not compile (no ngtcp2) and the
-  # appliance does not configure. Each patch is NLnet Labs' own
-  # patch_CVE-*.diff for 1.26.2, as published with its advisory; the version
-  # stays, so the store name keeps its length.
+  # 1.26.2. 1.26.3 is upstream's security release of 2026-12-09 (eleven CVEs);
+  # the four High and Critical ones were single patches in 1.0.9. Same length,
+  # so the store name keeps its length.
   unbound = assert pkgs.unbound.version == "1.26.2";
-    pkgs.unbound.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ map (name: ./security-patches + "/${name}") [
-        "unbound-1.26.2-CVE-2026-129515.patch"
-        "unbound-1.26.2-CVE-2026-131913.patch"
-        "unbound-1.26.2-CVE-2026-133557.patch"
-        "unbound-1.26.2-CVE-2026-133569.patch"
+    pkgs.unbound.overrideAttrs {
+      version = "1.26.3";
+      src = pkgs.fetchFromGitHub {
+        owner = "NLnetLabs";
+        repo = "unbound";
+        tag = "release-1.26.3";
+        hash = "sha256-BX+5+lZGgFFhGVGW8hAvSjrpT2jc8yOwhlSSTfqjgB4=";
+      };
+    };
+
+  # curl: the pin has 8.23.0. 8.24.0 fixes the fifteen High CVEs the image
+  # gate found in it, and is what nixpkgs' staging-26.11 already carries: its
+  # recipe with only the version and the source changed. Same length, so the
+  # store name keeps its length. curl.se's sha256 is fc218681...ebe4b174, and
+  # the signature is Daniel Stenberg's release key. With OpenSSL, 8.24.0
+  # refuses a server certificate that names its host in the Common Name only
+  # (no subjectAltName). The 1.0 line has a patch that keeps accepting it; the
+  # release notes of 1.1.0 say what to do first.
+  curl = assert pkgs.curl.version == "8.23.0";
+    pkgs.curl.overrideAttrs (_: {
+      version = "8.24.0";
+      src = pkgs.fetchurl {
+        urls = [
+          "https://curl.se/download/curl-8.24.0.tar.xz"
+          "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz"
+        ];
+        hash = "sha256-/CGGgXo5ZsyZVn2l1yhLzV7QU41lSmNPZm6+7uvksXQ=";
+      };
+    });
+
+  # SQLite: two heap overflows in FTS5, one when prefix lists are merged
+  # (CVE-2026-154740, upstream 2e21a28e8d) and one in a NEAR query on a table
+  # with 64 KiB pages (CVE-2026-154739, upstream 2f98790dd2), in every release
+  # up to 3.55.0. Each patch is the upstream commit without its fossil
+  # manifest; the second changes lines of the first, so the order matters.
+  # Of the test hunks one is left out: 3.54.1 already expects that result. The
+  # third patch only sets the results of three tests on a corrupt database to
+  # what upstream expects at that commit.
+  # Instead of SQLite's whole suite (about a million tests; it once hung a
+  # release run for hours) the build runs the four test files of the fixes.
+  sqlite = assert pkgs.sqlite.version == "3.54.1";
+    pkgs.sqlite.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [
+        ./security-patches/sqlite-3.54.1-CVE-2026-154740.patch
+        ./security-patches/sqlite-3.54.1-CVE-2026-154739.patch
+        ./security-patches/sqlite-3.54.1-fts5corrupt3-results.patch
       ];
+      checkPhase = ''
+        runHook preCheck
+        make testfixture
+        for name in fts5corrupt3 fts5corruptD fts5secure fts5misc; do
+          ./testfixture "ext/fts5/test/$name.test" | tee "$name.log"
+          grep -Eq "^0 errors out of ([2-9]|[0-9]{2,}) tests" "$name.log"
+        done
+        runHook postCheck
+      '';
     });
 
   # CPython 3.14.10 alone fetched FIPS-restricted digests for
@@ -257,7 +321,7 @@ in
     description = ''
       Rewrite the system closure to the backported Net-SNMP, libcap, lego,
       dnsproxy, Linux-PAM, libxcrypt, iproute2, cyrus-sasl, sudo, glibc,
-      nsncd, OpenSSL, Unbound and CPython builds.
+      nsncd, OpenSSL, Unbound, CPython, curl and SQLite builds.
       Disable only to compare against the unpatched pin.
     '';
   };
@@ -279,10 +343,12 @@ in
       ++ replace pkgs.nsncd nsncd
       ++ replace pkgs.openssl openssl
       ++ replace pkgs.unbound unbound
-      ++ replace pkgs.python3 python3;
+      ++ replace pkgs.python3 python3
+      ++ replace pkgs.curl curl
+      ++ replace pkgs.sqlite sqlite;
     system.build.securityBackports = {
       inherit net-snmp libxcrypt libcap lego dnsproxy linux-pam iproute2 cyrus_sasl sudo glibc getent
-        glibcLocales nsncd openssl unbound python3;
+        glibcLocales nsncd openssl unbound python3 curl sqlite;
     };
     assertions = map (program: {
       assertion = program.passthru.go.version or null == go.version;

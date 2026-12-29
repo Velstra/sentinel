@@ -22,7 +22,7 @@ flowchart LR
 
 ## Current boundaries
 
-| Path | Status in 1.0.0 |
+| Path | Status |
 | --- | --- |
 | Routed IPv4/IPv6 filtering | XDP ingress plus kernel routing and TC egress. Allowed traffic is **not** generally kernel-bypassed. |
 | Stateful TCP/UDP | Sequence-aware RST validation; XMAS, NULL, FIN-only and out-of-state packets dropped on stateful zones; TCP and UDP with IPv4 options refused on stateful zones. IPv6 and data-carrying RSTs are not checksum-verified; HA-imported state has no sequence window yet. |
@@ -32,10 +32,10 @@ flowchart LR
 | IPv6 | Filtering and routed forwarding; NPTv6 and NAT64 have their own checks. IPv6 SYNs are MSS-clamped like IPv4. IPv6 fragments are not NAT-translated; for the SYN proxy see below. |
 | Conntrack capacity | Sized from the box's memory, floor 16,384 connections; a reclaimer frees expired state. The 20,000-connection gate is a VM regression bound, not a supported hardware limit. |
 | Blocklist and GeoIP | Name sources only: they refuse what a listed address sends in, and the answers to connections the inside opened towards it pass (`blocklist-direction`). There is no outbound blocklist. The global blocklist is copied into each zone policy; `config check` refuses it past 262,144 entries in total, and there is no bulk removal command. |
-| SYN proxy | IPv4 only in 1.0; IPv6 SYNs to a protected port are not proxied, and `config check` names the zones where that applies (planned for 1.1). Scoped to the zones that admit the port (see the firewall handbook). Proxied connections lose window scaling, SACK and timestamps. |
+| SYN proxy | IPv4 only; IPv6 SYNs to a protected port are not proxied, and `config check` names the zones where that applies. Scoped to the zones that admit the port (see the firewall handbook). Proxied connections lose window scaling, SACK and timestamps. |
 | Masquerade ports | About 31,000 concurrent connections to one remote ip:port per public address; a new connection examines a fixed 128-port window and is refused, counted in `egress_nat_no_candidate`, when it finds none (`nat-cps`). |
-| Rule capacity | 8,192 rule-trie entries per address family, refused at `config check` and `commit`. |
-| VLANs on native XDP | A NIC that strips 802.1Q tags in hardware (rx-vlan-offload: ixgbe, i40e, ice, igc and others) hands native XDP on the parent an untagged frame, which the parent's zone then judges before the VLAN interface's own. Not reproducible on virtio. Until the data plane reads the stripped tag, turn the offload off on such a parent (`set interface <parent> offload rxvlan false`). |
+| Rule capacity | 8,192 rule-trie entries per address family, refused at `config check` and `commit`. A rule `to` a local zone takes one for each port and protocol and each address of the box; `commit` warns when fewer than eight more addresses would fit. |
+| VLANs on native XDP | A NIC that strips 802.1Q tags in hardware (rx-vlan-offload: ixgbe, i40e, ice, igc and others) hands native XDP on the parent an untagged frame, which the parent's zone then judges before the VLAN interface's own. Sentinel therefore switches the offload off on a card that has a zone and carries VLANs, and on the members of such a bond. If a card cannot switch it off, the commit and the boot warn and name the VLANs. `set interface <parent> offload rxvlan true` keeps it on, with a warning. |
 | XDP redirects | Fabric has explicit IPv4 FIB, load-balancer and overlay redirect paths. Those do **not** establish an established-flow fast path for the Sentinel router/NAT configuration. |
 | Generic/SKB XDP | Driver fallback, not native-XDP performance. Native mode and each NIC driver require separate qualification. |
 | HA | Experimental. The `ha-*`, `conntracksync` and `vrrp` checks cover witness and two-node election, failover with state, masquerade and SYN proxy failover; that is not clearance for every partition or witness-loss case. Rolling upgrades across a policy-digest change are not hitless (see the [1.0.0 release notes](../release-notes-1.0.0.md)). |

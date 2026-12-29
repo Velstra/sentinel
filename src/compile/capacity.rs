@@ -23,6 +23,10 @@ use crate::config::Appliance;
 
 /// `PORT_RULES`, `DST_RULES`, `PORT_RULES6`, `DST_RULES6`: 8192 entries each.
 const RULE_TRIE: usize = 8192;
+/// A box gets addresses while it runs: a lease, a line that dials in, a link that
+/// is new. Every one takes entries for all rules `to` a local zone. A commit
+/// warns when fewer than this many more would fit.
+const SPARE_ADDRESSES: usize = 8;
 /// `MAC_RULES`.
 const MAC_RULES: usize = 4096;
 /// `MAX_RULE_LIMITS`: rate-limited rules across all policies.
@@ -275,4 +279,49 @@ pub(crate) fn capacity_errors(appliance: &Appliance) -> Vec<String> {
     blocklists(&cfg, &mut errors);
     services(&cfg, &mut errors);
     errors
+}
+
+/// The map that the next few addresses of the box would fill first. The agent
+/// then writes nothing at all, so no map is ever half full, but it stays with
+/// the rules, links and addresses it had.
+pub(crate) fn capacity_warnings(appliance: &Appliance) -> Vec<String> {
+    let cfg = compile_with(appliance, Schedules::All);
+    let rules = || cfg.policies.iter().flat_map(|policy| &policy.port_rules);
+    if !rules().any(|rule| rule.dst_local) {
+        return Vec::new();
+    }
+    let local = local_estimate(appliance);
+    // By map: the entries in it, and how many more each new address takes.
+    let mut maps: BTreeMap<(&str, usize), (usize, usize)> = BTreeMap::new();
+    for rule in rules() {
+        let entries = trie_entries(rule, local);
+        for &(trie, n) in &entries {
+            let map = maps.entry((trie.map(), RULE_TRIE)).or_default();
+            map.0 += n;
+            map.1 += usize::from(rule.dst_local);
+        }
+        if rule.limit.is_some() {
+            let map = maps
+                .entry(("RULE_LIMITS (rate-limited rules)", RULE_LIMITS))
+                .or_default();
+            map.0 += limit_slots(rule, &entries);
+            map.1 += usize::from(rule.dst_local);
+        }
+    }
+    // A map that is too full now is an error, not a warning.
+    let spare = |((map, limit), (used, each)): ((_, usize), (usize, usize))| {
+        Some((limit.checked_sub(used)?.checked_div(each)?, map, each))
+    };
+    let first = maps.into_iter().filter_map(spare).min();
+    let first = first.filter(|&(spare, ..)| spare < SPARE_ADDRESSES);
+    let says = |(spare, map, each)| {
+        format!(
+            "data-plane capacity: {map} has room for {spare} more addresses of this box; each \
+             takes {each} entries, one for every port and protocol of the rules `to` a local \
+             zone. If a lease or a new link brings more, the firewall keeps the rules it has and \
+             takes over no new address or link until they fit. Use fewer or narrower rules `to` \
+             a local zone"
+        )
+    };
+    first.map(says).into_iter().collect()
 }

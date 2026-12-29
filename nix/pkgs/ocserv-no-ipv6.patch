@@ -1,0 +1,47 @@
+Switch IPv6 off on the tun device of a session.
+
+No session has IPv6. The kernel would give the device a random link-local address
+when it comes up, before any script of the server runs, and with it each login
+would bring this box an address that no rule of the firewall was written for
+(src/session_links.rs in sentinel). The kernel would also take IPv6 packets from a
+client. If the write fails, the session comes up with IPv6 and the log says why.
+
+It can go when ocserv has a setting for this (it has none in 1.6.1), or when the
+sessions get IPv6. If it does not apply to a new version, the build fails.
+--- a/src/tun.c
++++ b/src/tun.c
+@@ -651,6 +651,26 @@
+ }
+ #elif defined(__linux__)
+ /* Linux version */
++static void os_no_ipv6(main_server_st *s, struct proc_st *proc)
++{
++	char path[64 + IFNAMSIZ];
++	int fd, e;
++
++	snprintf(path, sizeof(path), "/proc/sys/net/ipv6/conf/%s/disable_ipv6",
++		 proc->tun_lease.name);
++	fd = open(path, O_WRONLY | O_CLOEXEC);
++	/* Without IPv6 there is no such file. */
++	if (fd == -1 && errno == ENOENT)
++		return;
++	if (fd == -1 || write(fd, "1", 1) != 1) {
++		e = errno;
++		mslog(s, NULL, LOG_WARNING, "%s: %s: %s",
++		      proc->tun_lease.name, path, strerror(e));
++	}
++	if (fd != -1)
++		close(fd);
++}
++
+ static int os_open_tun(main_server_st *s, struct proc_st *proc)
+ {
+ 	int tunfd, ret, e;
+@@ -690,6 +710,7 @@
+ 	memcpy(proc->tun_lease.name, ifr.ifr_name, IFNAMSIZ);
+ 	mslog(s, proc, LOG_DEBUG, "assigning tun device %s",
+ 	      proc->tun_lease.name);
++	os_no_ipv6(s, proc);
+ 
+ 	/* we no longer use persistent tun */
+ 	if (ioctl(tunfd, TUNSETPERSIST, (void *)0) < 0) {

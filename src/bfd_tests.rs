@@ -286,6 +286,14 @@ fn every_protocol_that_runs_bfd_is_asked_for() {
     assert_eq!(said(&off), [""; 0]);
 }
 
+/// Babel also runs on a link that only its own cost names.
+#[test]
+fn a_babel_link_with_a_cost_is_asked_for_too() {
+    let babel = "[protocols.babel]\nbfd = true\n[[protocols.babel.interface]]\nname = \"eth1\"\nrxcost = 96\n";
+    let all = said(&edge("drop", babel));
+    assert!(all.iter().any(|s| s.contains("babel on eth1")), "{all:?}");
+}
+
 /// Nothing is said about a neighbour whose way in is not known.
 #[test]
 fn a_neighbour_that_may_come_in_another_way_draws_no_warning() {
@@ -435,4 +443,194 @@ fn a_saved_key_that_can_be_used_is_no_note() {
     let (a, notes) = booted(&edge("accept", key));
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(rendered(&a)["bfd"]["auth-key"].as_str(), Some("k"));
+}
+
+/// `edge` with its neighbour moved to 192.0.2.9, on none of our links.
+fn far(remote_as: u32, more: &str) -> String {
+    edge("drop", more)
+        .replace("10.10.0.2", "192.0.2.9")
+        .replace("65002", &remote_as.to_string())
+}
+
+fn runs_multihop(text: &str) -> Option<bool> {
+    let a = Appliance::from_toml(text).expect("valid");
+    let bgp = a.protocols.bgp.as_ref().unwrap();
+    is_multihop(&a, bgp, &bgp.neighbors[0])
+}
+
+/// The same table as the routing daemon's `path_options`.
+#[test]
+fn the_kind_of_session_follows_what_the_routing_daemon_decides() {
+    // On the link: single-hop, whatever the session is.
+    let ibgp = edge("drop", "").replace("65002", "65001");
+    let link_local = ibgp.replace("10.10.0.2", "fe80::2");
+    for text in [&edge("drop", "ebgp-multihop = 4"), &ibgp, &link_local] {
+        assert_eq!(runs_multihop(text), Some(false), "{text}");
+    }
+    let forced = edge("drop", "bfd-multihop = true");
+    assert_eq!(runs_multihop(&forced), Some(true));
+    // Further away.
+    for (remote_as, more, multihop) in [
+        (65002, "", false),
+        (65002, "ebgp-multihop = 1", false),
+        (65002, "ebgp-multihop = 2", true),
+        (65002, "ttl-security = 3", true),
+        (65001, "", true),
+        (65001, "local-as = 65009", false),
+        (65009, "local-as = 65009", true),
+        (65001, "bfd-multihop = false", false),
+        (65002, "bfd-multihop = true", true),
+    ] {
+        let kind = runs_multihop(&far(remote_as, more));
+        assert_eq!(kind, Some(multihop), "{remote_as} {more}");
+    }
+    // The neighbour may be on the link that gets its address at run time.
+    let dhcp = far(65001, "").replace("\"10.20.0.1/24\"", "\"dhcp\"");
+    assert_eq!(runs_multihop(&dhcp), None);
+    assert_eq!(said(&dhcp), [""; 0]);
+}
+
+const OWN_KEY: &str = "bfd-auth-type = \"keyed-sha1\"\nbfd-auth-key = \"k\"";
+
+/// A multihop session needs its own port, and the lines open that one for the
+/// neighbour alone.
+#[test]
+fn a_multihop_session_is_named_with_its_port() {
+    let near = edge("drop", &format!("bfd-multihop = true\n{OWN_KEY}"));
+    let after = with_the_lines(&near);
+    assert_eq!(warnings(&after), [""; 0]);
+    assert_eq!(admitted(&after, "udp", 4784), ["10.10.0.2/32"]);
+    assert_eq!(admitted(&after, "udp", 3784), [""; 0]);
+
+    // One zone holds every link, so the neighbour comes in by it.
+    let one_zone = far(65001, OWN_KEY).replace("zone = \"lan\"", "zone = \"wan\"");
+    let after = with_the_lines(&one_zone);
+    assert_eq!(warnings(&after), [""; 0]);
+    assert_eq!(admitted(&after, "udp", 4784), ["192.0.2.9/32"]);
+}
+
+/// Which of two zones a far neighbour comes in by depends on the routes, so the
+/// warning names both and guesses none. If one lets it in, nothing is certain.
+#[test]
+fn a_far_neighbour_can_come_in_by_every_zone() {
+    let lan = "[zone.lan]\ndefault_action = \"drop\"\n";
+    let text = far(65001, &format!("{OWN_KEY}\n{lan}"));
+    let warned = said(&text);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    for part in [
+        "zones \"lan\", \"wan\" drop BFD (udp/4784) from bgp neighbor 192.0.2.9.",
+        "with the zone it arrives in as ZONE:",
+        "\n  set firewall rule bfd-multihop from ZONE",
+        "\n  set firewall rule bfd-multihop source 192.0.2.9/32",
+    ] {
+        assert!(warned[0].contains(part), "{part}: {warned:?}");
+    }
+    let rule = |zone: &str| {
+        format!(
+            "[[rule]]\nname = \"r\"\nfrom = \"{zone}\"\naction = \"accept\"\nproto = \"udp\"\n\
+             port = 4784\n"
+        )
+    };
+    for zone in ["lan", "wan"] {
+        let open = far(65001, &format!("{OWN_KEY}\n{lan}{}", rule(zone)));
+        assert_eq!(said(&open), [""; 0], "{zone}");
+    }
+    let accepting = text.replace(lan, &lan.replace("drop", "accept"));
+    assert_eq!(said(&accepting), [""; 0]);
+}
+
+/// Nothing arrives on the link that only holds the loopback address of iBGP, so
+/// it does not count as an open way in.
+#[test]
+fn a_dummy_link_is_no_way_in() {
+    let dummy = "[[interface]]\nname = \"loop0\"\ntype = \"dummy\"\naddress = \"10.255.0.1/32\"\n";
+    let lan = "[zone.lan]\ndefault_action = \"drop\"\n[zone.loop]\ndefault_action = \"accept\"\n";
+    let closed = format!("{OWN_KEY}\n{lan}");
+    let want = said(&far(65001, &closed));
+    assert_eq!(want.len(), 1, "{want:?}");
+    for zone in ["", "zone = \"loop\"\n"] {
+        let text = far(65001, &format!("{closed}{dummy}{zone}"));
+        assert_eq!(said(&text), want, "{zone:?}");
+    }
+}
+
+/// The provider assigns the address of a PPPoE line, so none is configured.
+#[test]
+fn a_far_neighbour_can_come_in_by_pppoe() {
+    let lan = "[zone.lan]\ndefault_action = \"drop\"\n[zone.dsl]\ndefault_action = \"DSL\"\n";
+    let line = "[[interface]]\nname = \"ppp0\"\ntype = \"pppoe\"\nparent = \"eth1\"\nzone = \"dsl\"\n\
+                [interface.pppoe]\nusername = \"u\"\npassword = \"p\"\n";
+    let with = |action: &str| {
+        let zones = lan.replace("DSL", action);
+        said(&far(65001, &format!("{OWN_KEY}\n{zones}{line}")))
+    };
+    let warned = with("drop");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains("zones \"dsl\", \"lan\", \"wan\" drop BFD"),
+        "{warned:?}"
+    );
+    assert_eq!(with("accept"), [""; 0]);
+}
+
+#[test]
+fn a_multihop_session_without_a_key_is_named() {
+    let open = |more: &str| said(&far(65001, more).replace("\"drop\"", "\"accept\""));
+    let warned = open("");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("neighbor 192.0.2.9: multihop BFD without a key"));
+    let key = "auth-type = \"keyed-sha1\"\nauth-key = \"k\"";
+    assert_eq!(open(OWN_KEY), [""; 0]);
+    assert_eq!(open(&format!("[protocols.bfd]\n{key}")), [""; 0]);
+    assert_eq!(open("bfd-multihop = false"), [""; 0]);
+}
+
+/// What `validate` refuses, on every load: no earlier version knew these settings.
+fn invalid(text: &str) -> String {
+    format!("{:#}", Appliance::from_toml(text).expect_err("refused"))
+}
+
+#[test]
+fn multihop_settings_the_routing_daemon_refuses_are_refused() {
+    for (more, why) in [
+        ("bfd-min-ttl = 0", "bfd-min-ttl must be 1..=255"),
+        (
+            "bfd-min-ttl = 250\nbfd-multihop = false",
+            "bfd-min-ttl is for multihop BFD",
+        ),
+        (
+            "[protocols.bfd.multihop]\nmin-tx = 0",
+            "multihop min-tx must be >= 1",
+        ),
+        (
+            "[protocols.bfd.multihop]\nmin-rx = 0",
+            "multihop min-rx must be >= 1",
+        ),
+        (
+            "[protocols.bfd.multihop]\ndetect-mult = 0",
+            "multihop detect-mult must be >= 1",
+        ),
+    ] {
+        let said = invalid(&far(65001, more));
+        assert!(said.contains(why), "{more}: {said}");
+    }
+    let link_local = edge("drop", "bfd-multihop = true").replace("10.10.0.2", "fe80::2");
+    assert!(invalid(&link_local).contains("not link-local"));
+}
+
+#[test]
+fn multihop_settings_are_rendered_and_unset_ones_are_not() {
+    let out = rendered(&Appliance::from_toml(&edge("accept", "[protocols.bfd]")).unwrap());
+    assert!(out["bfd"].get("multihop").is_none());
+    let n = &out["bgp"]["neighbor"][0];
+    assert!(n.get("bfd-multihop").is_none() && n.get("bfd-min-ttl").is_none());
+
+    let more = "bfd-multihop = true\nbfd-min-ttl = 250\n[protocols.bfd.multihop]\nmin-tx = 2000";
+    let out = rendered(&Appliance::from_toml(&far(65001, more)).unwrap());
+    let n = &out["bgp"]["neighbor"][0];
+    assert_eq!(n["bfd-multihop"].as_bool(), Some(true));
+    assert_eq!(n["bfd-min-ttl"].as_integer(), Some(250));
+    let multihop = out["bfd"]["multihop"].as_table().unwrap();
+    assert_eq!(multihop.len(), 1);
+    assert_eq!(multihop["min-tx"].as_integer(), Some(2000));
 }

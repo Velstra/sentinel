@@ -287,7 +287,7 @@ def observe(disk: str, phase: str, expected: dict) -> dict:
                         ("bless", "systemd-bless-boot.service")):
         units[label] = parse_properties(command(["systemctl", "show", unit]
                                         + [f"--property={name}" for name in PROPERTIES]))
-    journal = command(["journalctl", "--boot=0", "--unit=systemd-bless-boot.service", "--output=cat", "--no-pager"])
+    journal = command(["journalctl", "--boot=0", "--identifier=systemd-bless-boot", "--output=cat", "--no-pager"])
     validate_assessment(units, journal)
     fallback = {number: dict(partitions[number], sha256=file_sha(Path(disk + number), 4 * 1024**3, block=True))
                 for number in ("2", "3")}

@@ -61,6 +61,9 @@ struct Pending {
     /// decide that is acceptable, so writes stay blocked until one does.
     #[serde(default)]
     recovery_failed: bool,
+    /// What the operator should know before confirming: static routes that are not in use.
+    #[serde(default)]
+    warnings: Vec<String>,
 }
 
 /// How many times the timer reconciles the previous network before it stops.
@@ -268,7 +271,8 @@ pub(crate) fn ensure_boot_recovery(path: &Path) -> Result<()> {
 fn public(p: &Pending) -> Value {
     json!({"id":p.id,"revision":p.candidate_revision,"ready":p.ready,
         "reverting":p.deadline_ms==0,"timeout_seconds":p.timeout_seconds,"remaining_seconds":p.deadline_ms.saturating_sub(now_ms()).div_ceil(1000),
-        "recovery_attempts":p.recovery_attempts,"recovery_failed":p.recovery_failed})
+        "recovery_attempts":p.recovery_attempts,"recovery_failed":p.recovery_failed,
+        "warnings":p.warnings})
 }
 
 pub fn status(path: &Path) -> Result<Value> {
@@ -300,6 +304,17 @@ pub fn begin(path: &Path, candidate: &Appliance, act: &Apply, seconds: u32) -> R
             Ok(())
         },
     )
+}
+
+/// The configuration a journal calls running. Until the first commit after a
+/// boot it is the saved file, which is read as the boot read it: a value this
+/// version refuses must not block the change that fixes it.
+fn in_force(path: &Path, running: &str, saved: &str) -> Result<Appliance> {
+    if running == saved {
+        Appliance::own(path, running)
+    } else {
+        Appliance::from_toml(running)
+    }
 }
 
 fn begin_with(
@@ -335,7 +350,7 @@ fn begin_with(
     } else {
         saved.clone()
     };
-    let previous = Appliance::from_toml(&running)?;
+    let previous = in_force(path, &running, &saved)?;
     crate::admission::check(Some(&previous), candidate)?;
     if act.enabled {
         // The journal written below is what starts the independent recovery
@@ -370,6 +385,7 @@ fn begin_with(
         recovery_attempts: 0,
         retry_at_ms: 0,
         recovery_failed: false,
+        warnings: Vec::new(),
     };
     write(path, &pending)?;
     if act.enabled {
@@ -392,12 +408,28 @@ fn begin_with(
     Ok(json!({"applied":false,"saved":true,"pending":public(&pending)}))
 }
 
+/// How often a worker starts the firewall agent at most: twice for the change,
+/// for its rules and then for its links. If it fails after that, twice to undo
+/// it, and twice again if that has to be repeated from the saved configuration.
+const AGENT_STARTS: u32 = 2 + 2 + 2;
+/// What a worker needs for everything else: networkd, the services, routing.
+const WORKER_REST: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long a worker may take before systemd ends it. The way back is part of
+/// it: ended in the middle of that, the box is on neither configuration until
+/// the recovery service has restored the old one. The agent may hang with the
+/// change, but not with the old configuration too, for then nothing can be
+/// restored: 6 x 90 + (15 + 90) + 180 = 825 s.
+const WORKER_LIMIT: std::time::Duration = crate::agent_start::LIMIT
+    .saturating_mul(AGENT_STARTS)
+    .saturating_add(crate::agent_start::HUNG)
+    .saturating_add(WORKER_REST);
+
 fn launch_worker(path: &Path, id: &str) -> Result<()> {
     let mut args = vec![
         format!("--unit=sentinel-provisional-{}", &id[..16]),
         "--collect".into(),
         "--property=Type=exec".into(),
-        "--property=RuntimeMaxSec=180s".into(),
+        format!("--property=RuntimeMaxSec={}s", WORKER_LIMIT.as_secs()),
         "--property=KillMode=control-group".into(),
     ];
     if let Some(path) = std::env::var_os("PATH") {
@@ -444,6 +476,7 @@ fn complete_with(
                 Path::new(session::Session::RUNNING),
                 &candidate.to_toml()?,
             )?;
+            pending.warnings = crate::pending_routes::report(candidate);
         }
         pending.deadline_ms = now_ms() + u64::from(pending.timeout_seconds) * 1000;
         pending.ready = true;
@@ -467,7 +500,7 @@ pub fn apply_pending(path: &Path, id: &str, act: &Apply) -> Result<()> {
         crate::ha::revision(&candidate)? == pending.candidate_revision,
         "provisional journal revision mismatch"
     );
-    let previous = Appliance::from_toml(&pending.running)?;
+    let previous = in_force(path, &pending.running, &pending.saved)?;
     // Re-check the protected journal before publishing its candidate, including
     // journals written by an earlier executable. Admission failure uses the
     // same owned recovery path as a failed reconciliation, never a new write.
@@ -519,7 +552,7 @@ pub fn confirm(path: &Path, id: &str, act: &Apply) -> Result<Value> {
         crate::ha::revision(&candidate)? == pending.candidate_revision,
         "configuration changed outside the pending transaction"
     );
-    let previous = Appliance::from_toml(&pending.saved)?;
+    let previous = Appliance::own(path, &pending.saved)?;
     // Queue the durable HA outbox before removing recovery protection. The
     // worker shares apply.lock, so it cannot publish until this commit returns.
     if act.enabled {
@@ -630,13 +663,16 @@ fn recover_with(
         // renders being the confirmed one.
         system::install_config_file(path, &pending.saved)?;
         if !booting {
-            let previous = Appliance::from_toml(&pending.running)?;
+            let previous = in_force(path, &pending.running, &pending.saved)?;
             apply(&previous).context("restoring the previous working network configuration")?;
             if act.enabled {
-                system::install_config_file(
-                    Path::new(session::Session::RUNNING),
-                    &pending.running,
-                )?;
+                // RUNNING is read strictly: from a saved file only the boot
+                // took, it gets what the box runs of it.
+                let running = match Appliance::from_toml(&pending.running) {
+                    Ok(_) => pending.running.clone(),
+                    Err(_) => previous.to_toml()?,
+                };
+                system::install_config_file(Path::new(session::Session::RUNNING), &running)?;
             }
         }
         clear(path)
@@ -878,6 +914,16 @@ mod tests {
         Appliance::from_toml(
             "[system]\nhostname='working'\n[[interface]]\nname='wan0'\nzone='wan'\naddress='198.18.110.11/24'\n[[rule]]\nname='telnet'\nfrom='wan'\nto='wan'\nproto='tcp'\nport=23\naction='reject'\n",
         ).unwrap()
+    }
+    /// The outer limit has to leave room for all that the worker waits for, the
+    /// way back included.
+    #[test]
+    fn a_worker_outlives_every_wait_of_a_commit_and_of_its_way_back() {
+        use crate::agent_start::{HUNG, LIMIT};
+        let (forward, back, again) = (2 * LIMIT, HUNG + 2 * LIMIT, 2 * LIMIT);
+        let rest = std::time::Duration::from_secs(180);
+        assert!(WORKER_LIMIT >= forward + back + again + rest);
+        assert_eq!(WORKER_LIMIT.as_secs(), 825);
     }
     #[test]
     fn destination_zone_admission_precedes_journal_persistence_and_reconciliation() {

@@ -25,6 +25,19 @@ pub(crate) const SSH_LOG_LEVELS: [&str; 9] = [
     "QUIET", "FATAL", "ERROR", "INFO", "VERBOSE", "DEBUG", "DEBUG1", "DEBUG2", "DEBUG3",
 ];
 
+/// `max-sessions` of the PPPoE server: the firewall needs room for the link of
+/// each session.
+pub(crate) fn pppoe_sessions(sessions: u16) -> Result<()> {
+    let most = crate::session_links::MAX_SUBSCRIBERS;
+    if !(1..=most).contains(&sessions) {
+        bail!(
+            "services pppoe-server max-sessions {sessions}: must be 1 to {most}, the firewall has \
+             no room for more links"
+        );
+    }
+    Ok(())
+}
+
 /// networkd's `TransmitHashPolicy=` values.
 pub(crate) const BOND_HASH_POLICIES: [&str; 6] = [
     "layer2",
@@ -326,6 +339,15 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
+        fallback: "the PPPoE server accepts as many sessions as the limit allows",
+        find: |a| errors(a.services.pppoe_server.max_sessions.map(pppoe_sessions)),
+        neutralise: |a| {
+            if let Some(sessions) = &mut a.services.pppoe_server.max_sessions {
+                *sessions = (*sessions).clamp(1, crate::session_links::MAX_SUBSCRIBERS);
+            }
+        },
+    },
+    Rule {
         fallback: "that PPPoE uplink is disabled",
         find: |a| {
             errors(a.interfaces.iter().filter(|i| !i.disabled).filter_map(|i| {
@@ -397,28 +419,26 @@ pub(crate) fn validate(appliance: &Appliance) -> Result<()> {
 }
 
 /// Boot-time only: switch off whatever a saved configuration from before these
-/// rules breaks, loudly, so the appliance comes up with the rest of it instead
-/// of with nothing. Returns the messages it printed (for tests).
+/// rules breaks, so the appliance comes up with the rest of it instead of with
+/// nothing. Returns a message for each, for the caller to make heard.
 pub(crate) fn quarantine(appliance: &mut Appliance) -> Vec<String> {
-    let mut printed = Vec::new();
+    let mut said = Vec::new();
     for rule in RULES {
         let found = (rule.find)(appliance);
         if found.is_empty() {
             continue;
         }
         for message in found {
-            let line = format!(
-                "error: {message}. The saved configuration predates this check, so {} (at \
+            said.push(format!(
+                "{message}. The saved configuration predates this check, so {} (at \
                  boot and in this session). Fix the setting or commit as is to save that; \
                  `config check` refuses the saved file until then.",
                 rule.fallback
-            );
-            eprintln!("{line}");
-            printed.push(line);
+            ));
         }
         (rule.neutralise)(appliance);
     }
-    printed
+    said
 }
 
 #[cfg(test)]

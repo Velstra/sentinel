@@ -1,3 +1,4 @@
+evpn additional-underlay-interface
 evpn advertise-mac
 evpn advertise-prefix
 evpn encapsulation
@@ -304,6 +305,8 @@ protocols bfd
 protocols bfd-auth-key
 protocols bfd-auth-key-id
 protocols bfd-auth-type
+protocols bfd-min-ttl
+protocols bfd-multihop
 protocols bgp
 protocols blackhole
 protocols bridge-priority
@@ -329,6 +332,7 @@ protocols evpn
 protocols export
 protocols ext-community
 protocols extended-nexthop
+protocols fast-external-failover
 protocols flowspec
 protocols flowspec-enforce
 protocols flowspec-min-prefix
@@ -353,7 +357,10 @@ protocols link-state
 protocols local-as
 protocols max-length
 protocols max-lsps
+protocols max-neighbors
 protocols max-prefix
+protocols max-routes
+protocols max-routes-per-neighbor
 protocols mcid-check
 protocols mcid-name
 protocols mcid-revision
@@ -364,6 +371,7 @@ protocols min-tx
 protocols mld
 protocols mode
 protocols mt-id
+protocols mtu-ignore
 protocols multicast-entries
 protocols multipath
 protocols network
@@ -398,6 +406,8 @@ protocols router-priority
 protocols rp-address
 protocols rtr
 protocols rtr-refresh
+protocols rxcost
+protocols secondary-subnets
 protocols shutdown
 protocols sp-source-id
 protocols spt-threshold

@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/1f27efa7aff781c3588f081b788a7a29f245ead6";
+      url = "github:Velstra/fabric/c9ebfaca37206444c52aadd7eab46429c663852f";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -40,7 +40,7 @@
     # The Wren routing daemon (BGP/OSPF/IS-IS/RIP/Babel/VRRP control plane).
     # Source only — stable Rust, built with nixpkgs' rustc (no flake of its own).
     wren = {
-      url = "github:Velstra/wren/4528944b6ad069555d4b11229a393c3f8b90d01f";
+      url = "github:Velstra/wren/7343e55e5f0a58e911ea91320f683df273f23590";
       flake = false;
     };
   };
@@ -81,7 +81,7 @@
       kernelOverlay = final: prev: {
         linuxPackages_6_18 = sentinelKernel prev;
         linux_6_18 = (sentinelKernel prev).kernel;
-      } // replaceOverlay final prev // compatOverlay final prev;
+      } // replaceOverlay final prev // compatOverlay final prev // serviceUpdates final prev;
       # Base-roll compatibility (nixos-26.11): what a saved 1.0 configuration
       # relies on stays as it was. lego 5 changed its CLI and state layout
       # (nix/pkgs/lego-4.nix); strongSwan 6.1 is built without IKEv1, which
@@ -91,7 +91,10 @@
         strongswan = prev.strongswan.overrideAttrs (old: {
           configureFlags = old.configureFlags ++ [ "--enable-ikev1" ];
         });
+        ocserv = final.callPackage ./nix/pkgs/ocserv.nix { };
       };
+      # Network services newer than the pin.
+      serviceUpdates = import ./nix/service-updates.nix;
       # system.replaceDependencies with a store-hash rewrite
       # (nix/replace-direct-dependencies.nix). Only build-support changes, so
       # no package rebuilds; nix/security-backports.nix requires it.
@@ -225,8 +228,9 @@
             sourceFilter path type
             && !(lib.hasSuffix ".nix" path)
             # Browser drivers are not Rust inputs. Keep the golden CLI field
-            # inventory: grammar_walk's unit test really reads that one file.
-            && !(lib.hasPrefix "tests/console/" rel && rel != "tests/console/cli-fields.txt")
+            # inventory and the list of secrets: unit tests really read them.
+            && !(lib.hasPrefix "tests/console/" rel
+              && !(builtins.elem rel [ "tests/console/cli-fields.txt" "tests/console/every-secret.txt" ]))
             && !(builtins.elem (baseNameOf path) [ "flake.lock" "nix" "docs" ".github" ".gitattributes" "README.md" "CHANGELOG.md" ]);
         };
         cargoLock.lockFile = ./Cargo.lock;
@@ -402,6 +406,11 @@
         [ "firewall" ]
         ++ lib.optional (builtins.pathExists "${fabric}/velstra-config/src/spb.rs") "spb"
       );
+      # Whether the pinned agent has the programs that judge IPv6 for frames
+      # delivered after decapsulation; the verifier checks ask for them then.
+      guestV6 = lib.hasInfix "fn velstra_guest_v6" (
+        builtins.readFile "${fabric}/velstra-ebpf/src/main.rs"
+      );
       # Shortest path bridging end to end needs both halves in the image.
       spbPinned = lib.hasInfix "spb" wrenFeatures && lib.hasInfix "spb" velstraFeatures;
 
@@ -477,7 +486,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-ypqiTcj1qtTEZC4eWPq893DD5hQiXQe2nh8sb8Y40CA=";
+      ebpfHash = "sha256-9jqA6pXR5gSt4RRGbqkSm/rLFjnQUivptGsRC5UWX6M=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
@@ -795,6 +804,20 @@
             SystemCallFilter = [ "@system-service" ];
             PrivateDevices = true;
           };
+          # `radio-session LINK PROGRAM ARGS...`: hostapd or wpa_supplicant, held
+          # until the firewall is active on the link when the rendered file says
+          # so. Without the zone's mark nothing filters the link, as configured.
+          radioSession = pkgs.writeShellScript "radio-session" ''
+            link=$1
+            shift
+            ${pkgs.gnugrep}/bin/grep -qx '# waits for the firewall' "/run/sentinel/wireless/$link.conf"
+            case $? in
+              0) exec ${sentinel}/bin/sentinel run-hooked "$link" -- "$@" ;;
+              1) exec "$@" ;;
+            esac
+            echo "<3>$link: cannot tell whether the link waits for the firewall, so the radio is not started" >&2
+            exit 1
+          '';
         in
         {
           # Retain the appliance's LTS kernel ABI across base upgrades. The
@@ -933,7 +956,25 @@
               bind-dynamic = true;
               interface = "lo";
               conf-dir = "/run/sentinel/dnsmasq.d/,*.conf";
+              # The root's keys, as dnsmasq ships them. Only read with
+              # `dnssec`, which the drop-in adds for `services dns dnssec yes`;
+              # without them dnsmasq refuses to start then.
+              conf-file = "${pkgs.dnsmasq}/share/dnsmasq/trust-anchors.conf";
+              # A box with an empty battery boots with an old clock, and no
+              # signature is valid then. Until the clock is past the time of
+              # this file, dnsmasq checks signatures but not their dates.
+              dnssec-timestamp = "/run/dnsmasq-clock/image";
             };
+          };
+          # The file carries the date of the image's nixpkgs: a clock before it
+          # is wrong. Made anew at every start and never kept, so a clock that
+          # once ran ahead leaves no date in the future behind.
+          systemd.services.dnsmasq = {
+            serviceConfig.RuntimeDirectory = "dnsmasq-clock";
+            preStart = lib.mkBefore ''
+              install -m 0644 -o dnsmasq /dev/null /run/dnsmasq-clock/image
+              touch -d @${toString nixpkgs.lastModified} /run/dnsmasq-clock/image
+            '';
           };
           # PPPoE client (roadmap C5): one templated `pppd` per `type = pppoe`
           # session. Sentinel renders the peer options to
@@ -951,11 +992,89 @@
             ];
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.ppp}/bin/pppd file /run/sentinel/ppp/peers/%i nodetach";
+              # A session of a zoned link is dialled once the data plane runs,
+              # not to be ended again by the script below. The wait belongs to
+              # the main process: as an ExecStartPre it would hold up whoever
+              # starts the unit, a commit or the boot.
+              ExecStart = "${pkgs.writeShellScript "pppoe-session" ''
+                peer=/run/sentinel/ppp/peers/$1
+                if grep -q '^net-pre-up-script ' "$peer"; then
+                  # pppd goes on without a script that it cannot run or that root
+                  # does not own.
+                  for script in $(sed -n 's/^net-[a-z-]*-script //p' "$peer"); do
+                    if ! [ -x "$script" -a -O "$script" ]; then
+                      echo "<3>$1: $script is missing or not owned by root; the line stays down" >&2
+                      exit 1
+                    fi
+                  done
+                  if ! ${sentinel}/bin/sentinel await-firewall --session "$1"; then
+                    echo "<3>$1: the wait for the firewall failed; the line stays down" >&2
+                    exit 1
+                  fi
+                fi
+                exec ${pkgs.ppp}/bin/pppd file "$peer" nodetach
+              ''} %i";
+              SyslogIdentifier = "pppd";
               Restart = "on-failure";
               RestartSec = "5s";
             };
           };
+          # Run by pppd for a session of a zoned link, before it logs in and again
+          # before it raises the link. pppd ignores the result, so whatever keeps
+          # the wait from succeeding ends the session here. TERM and not HUP: after
+          # a HUP pppd dials again at once, after a TERM it exits and the unit dials
+          # after a pause, which grows with every try. OBJECT_PID files the message
+          # under the unit of pppd for `journalctl -u`.
+          environment.etc."sentinel/pppoe-pre-up".mode = "0555"; # a copy, owned by root
+          environment.etc."sentinel/pppoe-pre-up".source = pkgs.writeShellScript "pppoe-pre-up" ''
+            why=$(${sentinel}/bin/sentinel await-hooks "$1" 2>&1) && exit
+            kill -TERM "$PPPD_PID"
+            ${pkgs.util-linux}/bin/logger --journald <<EOF
+            MESSAGE=$1: ''${why#Error: }. Check: systemctl status velstra
+            PRIORITY=3
+            SYSLOG_IDENTIFIER=pppd
+            OBJECT_PID=$PPPD_PID
+            EOF
+          '';
+          # The same for a session of the PPPoE server: end it unless its link is
+          # filtered. The subscriber dials again by itself.
+          environment.etc."sentinel/pppoe-session-pre-up".mode = "0555"; # as above
+          environment.etc."sentinel/pppoe-session-pre-up".source =
+            pkgs.writeShellScript "pppoe-session-pre-up" ''
+              why=$(${sentinel}/bin/sentinel await-session "$1" 2>&1) && exit
+              kill -TERM "$PPPD_PID"
+              ${pkgs.util-linux}/bin/logger --journald <<EOF
+              MESSAGE=''${why#Error: }
+              PRIORITY=3
+              SYSLOG_IDENTIFIER=pppd
+              OBJECT_PID=$PPPD_PID
+              EOF
+            '';
+          # What `pppoe-server` starts for each session in place of pppd. The
+          # firewall knows the link of session <n> as `sub<n>`
+          # (src/session_links.rs), so `unit <n>` becomes that name.
+          environment.etc."sentinel/pppoe-session".source = pkgs.writeShellScript "pppoe-session-server" ''
+            # pppd goes on without a script that it cannot run or that root does
+            # not own.
+            script=/etc/sentinel/pppoe-session-pre-up
+            if ! [ -x "$script" -a -O "$script" ]; then
+              # `pppoe-server` closes stderr.
+              ${pkgs.util-linux}/bin/logger -t pppd -p daemon.err \
+                "session refused: $script is missing or not owned by root"
+              exit 1
+            fi
+            args=()
+            while [ $# -gt 0 ]; do
+              if [ "$1" = unit ] && [ $# -gt 1 ]; then
+                args+=(ifname "sub$2")
+                shift 2
+              else
+                args+=("$1")
+                shift
+              fi
+            done
+            exec ${pkgs.ppp}/bin/pppd "''${args[@]}"
+          '';
           # PPPoE server (roadmap C17): the BNG role — this box terminating
           # subscriber sessions rather than dialling one. `pppoe-server` listens
           # on the subscriber-facing link and hands each session it accepts to
@@ -1878,6 +1997,9 @@
           # `Restart=on-failure` with no start-rate limit: a fresh commit can race
           # the driver bringing the interface up, and a radio that gave up after
           # five tries is a network that is missing for no reason anybody can see.
+          #
+          # Both programs raise their link, so `radio-session` has them wait for
+          # the firewall where the link has a zone; Sentinel marks the file.
           systemd.services."sentinel-hostapd@" = {
             description = "Wireless access point on %i (hostapd)";
             after = [
@@ -1888,7 +2010,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart = "${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
+              ExecStart = "${radioSession} %i ${pkgs.hostapd}/bin/hostapd /run/sentinel/wireless/%i.conf";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1903,8 +2025,7 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
-              ExecStart =
-                "${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
+              ExecStart = "${radioSession} %i ${pkgs.wpa_supplicant}/bin/wpa_supplicant -c /run/sentinel/wireless/%i.conf -i %i";
               Restart = "on-failure";
               RestartSec = 5;
             };
@@ -1926,7 +2047,7 @@
             ];
             wantedBy = [ ];
             unitConfig.StartLimitIntervalSec = 0;
-            path = [ pkgs.modemmanager ];
+            path = [ pkgs.modemmanager sentinel ];
             serviceConfig = {
               Type = "exec";
               ExecStart = "/bin/sh /run/sentinel/wwan/%i.sh";
@@ -1972,6 +2093,16 @@
             }
           '';
 
+          # The ocserv processes that talk to the clients run as a user of their own
+          # (src/openconnect.rs). They reach the security module through a socket
+          # in the runtime directory, which they may enter but not list.
+          users.users.sentinel-ocserv = {
+            isSystemUser = true;
+            group = "sentinel-ocserv";
+            description = "OpenConnect client connections";
+          };
+          users.groups.sentinel-ocserv = { };
+
           # OpenConnect (roadmap C17): ocserv terminates TLS road-warrior clients
           # from the rendered /run/sentinel/ocserv/ocserv.conf. Present but idle —
           # `wantedBy = []` so it does NOT auto-start at boot; Sentinel renders the
@@ -1992,6 +2123,8 @@
             unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "exec";
+              RuntimeDirectory = "ocserv";
+              RuntimeDirectoryMode = "0711";
               ExecStart = "${pkgs.ocserv}/bin/ocserv --foreground --config /run/sentinel/ocserv/ocserv.conf";
               # Every session ended with the server, whether or not a disconnect
               # script ran for it: reconcile user groups. Queued, not waited for —
@@ -2041,6 +2174,7 @@
             "d /run/sentinel/dnsmasq.d 0755 root root -"
             # The radio configs carry the pre-shared key, so the directory is
             # 0700 and each file inside it 0600.
+            "d /run/sentinel/waiting 0755 root root -"
             "d /run/sentinel/wireless 0755 root root -"
             "d /run/sentinel/wwan 0755 root root -"
             "d /run/wpa_supplicant 0750 root root -"
@@ -2110,7 +2244,7 @@
           ./nix/security-backports.nix
           # The same backports inside the UKI's initrd.
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay serviceUpdates ]; }
           # The verity image build reads `config.nixpkgs.hostPlatform` (efiArch);
           # define it explicitly (this nixpkgs' `nixosSystem` doesn't set it from
           # the `system` arg).
@@ -2132,7 +2266,7 @@
           # pin's: 1.0.0's ISO shipped glibc 2.42-103 and Linux 6.18.63.
           ./nix/security-backports.nix
           ./nix/initrd-backports.nix
-          { nixpkgs.overlays = [ replaceOverlay compatOverlay ]; }
+          { nixpkgs.overlays = [ replaceOverlay compatOverlay serviceUpdates ]; }
           { boot.kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages; }
           { nixpkgs.hostPlatform = system; }
         ];
@@ -2143,7 +2277,19 @@
       # network). Edits the hostname and asserts it changed via hostnamectl while
       # the data plane stays up.
       #   nix build .#checks.x86_64-linux.commit -L
-      checks.${system} = {
+      #
+      # A check that needs no VM belongs in the list below rather than in the
+      # catalog: a release has one job per exported check and at most 256 jobs.
+      checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } {
+        host-checks = [
+          "apps-evaluate" "boothealth-unit" "console-ha-mode" "console-harness-unit"
+          "console-health" "console-layout" "contract" "fabric-napt-unit"
+          "ha-bound-unit" "image-gate-unit" "legacy-filter-unit" "management-tls"
+          "react-ui" "seed-image-unit" "source-cohort" "source-patches-unit"
+          "state-growth-unit" "test-registry" "uplink-ready-unit"
+        ];
+        security-floors = [ "image-security-floor" "initrd-security-floor" "iso-security-floor" ];
+      } {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
         # while the pinned wren and agent both carry SPB; a null name leaves
@@ -2189,6 +2335,7 @@
           kernelPackages = pkgs.linuxPackages_6_12;
           label = "6-12";
           spb = lib.hasInfix "spb" velstraFeatures;
+          inherit guestV6;
         };
         # The image's own kernel, not a look-alike: the object must load on
         # exactly what ships.
@@ -2197,8 +2344,11 @@
           kernelPackages = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages;
           label = "6-18";
           spb = lib.hasInfix "spb" velstraFeatures;
+          inherit guestV6;
         };
         ota-stage = import ./nix/ota-stage-test.nix { inherit pkgs self; };
+        # An update stays with a saved file a commit would refuse.
+        boot-keep = import ./nix/boot-keep-test.nix { inherit pkgs self; };
         ota-publication-failure = import ./nix/ota-stage-test.nix {
           inherit pkgs self;
           publicationFailure = true;
@@ -2211,6 +2361,35 @@
         ota-journal = import ./nix/ota-journal-test.nix { inherit pkgs self; };
         react-ui = sentinelFrontend;
         staticimport = import ./nix/static-import-test.nix { inherit pkgs self; };
+        # Multi-WAN sets the default route after a cold boot, whichever cable is in.
+        multiwan-boot = import ./nix/multiwan-boot-test.nix { inherit pkgs self; };
+        # A static default route beside multi-WAN is its fallback, not its rival.
+        multiwan-static = import ./nix/multiwan-static-test.nix { inherit pkgs self; };
+        # A PPPoE session comes up only once the data plane has hooked it.
+        #   nix build .#checks.x86_64-linux.pppoe-reconnect -L
+        pppoe-reconnect = import ./nix/pppoe-reconnect-test.nix { inherit pkgs self; };
+        # The same for a Wi-Fi link, as an access point and as a station.
+        radio-hold = import ./nix/radio-hold-test.nix { inherit pkgs self; };
+        # Links without a zone that only carry others.
+        carriers = import ./nix/carriers-test.nix { inherit pkgs self; };
+        # A trunk on a card that takes VLAN tags off in hardware.
+        vlan-strip = import ./nix/vlan-strip-test.nix { inherit pkgs self; };
+        vlan-strip-bond = import ./nix/vlan-strip-test.nix { inherit pkgs self; bond = true; };
+        # A tag with VLAN id 0 only carries a priority: the zone judges what is behind it.
+        vlan-priority-tags = import ./nix/vlan-priority-tags-test.nix { inherit pkgs self; };
+        # Virtio cards on which the driver does not run a native XDP program.
+        virtio-buffers = import ./nix/virtio-buffers-test.nix { inherit pkgs self; };
+        # No commit succeeds with a zoned link that is up and not filtered.
+        agent-restart = import ./nix/agent-restart-test.nix { inherit pkgs self; };
+        commit-hooks = import ./nix/commit-hooks-test.nix { inherit pkgs self; };
+        # A bond that does not configure carrier checks still loses a dead member.
+        bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
+        ospf-device-replaced = import ./nix/ospf-device-replaced-test.nix { inherit pkgs self; };
+        late-links = import ./nix/late-links-test.nix { inherit pkgs self; };
+        late-links-ha = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = true; };
+        late-links-vrrp = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = false; };
+        # One uplink without carrier must not take routing down on the other.
+        uplink-carrier-loss = import ./nix/uplink-carrier-loss-test.nix { inherit pkgs self; };
         ssh-persistence = import ./nix/ssh-persistence-test.nix { inherit pkgs self; };
         ssh-policy = import ./nix/ssh-policy-test.nix { inherit pkgs self; };
         archive-privacy = import ./nix/archive-privacy-test.nix { inherit pkgs self; };
@@ -2275,6 +2454,11 @@
         install-boot = import ./nix/install-boot-test.nix { inherit pkgs self; };
         install-wizard-ssh-key = import ./nix/install-wizard-key-test.nix { inherit pkgs self; };
         dhcp-late-client = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; };
+        # DNSSEC validation in the LAN resolver, and encrypted upstreams.
+        dns-dnssec = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "dnssec"; };
+        dns-dnssec-clock = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "clock"; };
+        dns-secure-upstream = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "secure"; };
+        dns-secure-upstream-clock = import ./nix/dns-upstream-test.nix { inherit pkgs self; mode = "secure-clock"; };
         dhcp-late-client-stateless = import ./nix/dhcp-late-client-test.nix { inherit pkgs self; stateful = false; };
         local-destination = import ./nix/local-destination-test.nix { inherit pkgs self; };
         # Audit 2026-11-27 P0-2: `to <zone>` fails closed (commit refused, boot neutralised).
@@ -2729,7 +2913,7 @@
         # deployed, not with whatever is on a developer's disk.
         #
         # No VM: `validate` parses and resolves without touching the kernel.
-        #   nix build .#checks.x86_64-linux.contract -L
+        #   nix build .#checks.x86_64-linux.host-checks.contract -L
         contract = pkgs.runCommand "sentinel-contract"
           {
             nativeBuildInputs = [ sentinel velstra pkgs.bash ];
@@ -2790,6 +2974,33 @@
             # silently widens to every zone.
             grep -q '2001:db8:1::/64' dataplane.toml
             grep -q '10.0.0.0/24' dataplane.toml
+
+            # EVPN with a further uplink that takes tunnel packets. The others in
+            # the zone of the underlay, a tenant port among them, take none.
+            printf '[system]\nhostname = "leaf"\n' > evpn.toml
+            sentinel configure --config evpn.toml --no-apply <<'CLI'
+            set interface eth0 zone underlay
+            set interface eth0 address 10.0.0.1/24
+            set interface eth1 zone underlay
+            set interface eth1 address 10.0.1.1/24
+            set interface eth2 zone wan
+            set interface eth2 address 10.0.2.1/24
+            set interface eth3 zone underlay
+            set protocols bgp local-as 65001
+            set protocols bgp neighbor 10.0.0.2 remote-as 65001
+            set protocols bgp neighbor 10.0.0.2 evpn true
+            set evpn vtep-ip 10.0.0.1
+            set evpn underlay-interface eth0
+            set evpn additional-underlay-interface eth2
+            set evpn instance red evi 100
+            set evpn instance red vni 10100
+            set evpn instance red interface eth3
+            commit
+            save
+            CLI
+            sentinel compile evpn.toml > overlay.toml
+            velstra validate overlay.toml | tee -a output
+            tr -d " \n" < overlay.toml | grep -qF 'underlay_ifaces=["eth0","eth2",]'
             cp output $out
           '';
 
@@ -4430,6 +4641,7 @@
             # The stand-in wins over the real ModemManager on the unit's PATH.
             systemd.services."sentinel-wwan@".path = lib.mkForce [
               fakeMmcli
+              self.packages.x86_64-linux.sentinel
               pkgs.gnused
               pkgs.gnugrep
               pkgs.coreutils
@@ -4442,7 +4654,7 @@
           fw.wait_for_unit("sentinel-boot.service")
 
           # The net device a modem would have provided.
-          fw.succeed("ip link add wwan0 type dummy && ip link set wwan0 up")
+          fw.succeed("ip link add wwan0 type dummy")
 
           fw.succeed(
               "su admin -c \"printf '%s\\n' "
@@ -4486,6 +4698,33 @@
               f"test $(grep -c -- '--simple-connect' /tmp/mmcli.log) -gt {before}",
               timeout=90,
           )
+
+          # (3b) Not while the firewall is away and the modem is a new device:
+          # the link stays down and is not dialled, until both are back.
+          fw.succeed(
+              "systemctl stop velstra.service && ip link delete wwan0 && ip link add wwan0 type dummy"
+          )
+          fw.sleep(12)
+          fw.succeed("echo registered > /tmp/mm.state")
+          fw.sleep(15)
+          fw.succeed("rm -f /tmp/mmcli.log")
+          fw.sleep(25)
+          fw.fail("grep -q -- '--simple-connect' /tmp/mmcli.log")
+          fw.fail("ip -br link show wwan0 | grep -q UP,")
+          shown = fw.succeed("sentinel show interfaces")
+          assert "wwan0: held: waiting for datapath" in shown, shown
+          fw.succeed("systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
+
+          # (3c) The packet filter goes while the bearer is up: the link goes down
+          # and says why, and is dialled again once the filter is back.
+          fw.succeed("systemctl stop velstra.service && rm /sys/fs/bpf/velstra/links/*wwan0")
+          fw.wait_until_fails("ip -br link show wwan0 | grep -q UP,", timeout=30)
+          fw.wait_until_succeeds("sentinel show interfaces | grep -q 'wwan0: held: waiting'", timeout=30)
+          fw.succeed("rm -f /tmp/mmcli.log && systemctl start velstra.service")
+          fw.wait_until_succeeds("grep -q -- '--simple-connect' /tmp/mmcli.log", timeout=60)
+          fw.succeed("ip -br link show wwan0 | grep -q UP,")
 
           # (4) With no PIN configured, none is sent — an attempt is spent off a
           # counter of three.
@@ -4803,6 +5042,10 @@
               "'set vpn openconnect certificate vpn-server' "
               "'set vpn openconnect pool 10.99.0.0/24' "
               "'set vpn openconnect routes 10.100.0.0/24' "
+              "'set vpn openconnect zone vpn' "
+              "'set firewall zone vpn default-action accept' "
+              "'set interface eth1 zone wan' "
+              "'set firewall zone wan default-action accept' "
               "'set vpn openconnect dns 10.99.0.1' "
               "'set vpn openconnect user vpnuser password vpnpass' "
               "commit save exit "
@@ -4857,6 +5100,14 @@
       # disconnect, never inherited by the next holder of an address, and
       # reconciled after missed events, an occtl failure and restarts.
       vpn-identity = import ./nix/vpn-identity-test.nix { inherit pkgs self; };
+
+      # VPN clients and PPPoE subscribers reach what their zone accepts and
+      # nothing else, from the first packet of a session on.
+      session-zones = import ./nix/session-zones-test.nix { inherit pkgs self; };
+
+      # What a VPN client talks to runs without privileges, and serves logins
+      # that way after a reload, a restart, a crash and a boot.
+      vpn-worker = import ./nix/vpn-worker-test.nix { inherit pkgs self; };
 
       # L7 reverse proxy / load balancer (roadmap C22): a Sentinel `fw` terminates
       # TLS on :443 (a leaf from the on-box PKI) and forwards to a `backend` node
@@ -10532,14 +10783,6 @@
           '';
         };
 
-        # Time-based firewall rules (roadmap C15): a port rule may carry a weekly
-        # local-time schedule and is compiled into the data plane ONLY while its
-        # window is open. The datapath has no wall clock (bpf_ktime_get_real_ns is
-        # unavailable), so the schedule is evaluated at COMPILE time in Sentinel,
-        # and a dynamically rendered `sentinel-fwsched.timer` re-runs the compile
-        # at each window boundary. The VM clock is pinned with `date -s` (NTP off)
-        # so the test is deterministic regardless of when it runs.
-        #   nix build .#checks.x86_64-linux.fwschedule -L
         # Domain groups (roadmap C15): DNS names resolved to addresses the rule
         # tables can match. Single node with a hosts entry as the name server, so
         # the check tests the resolve-merge-compile path rather than the internet.
@@ -10615,85 +10858,7 @@
 
         refresh-running = import ./nix/refresh-running-test.nix { inherit pkgs self; };
 
-        fwschedule = pkgs.testers.runNixOSTest {
-          name = "sentinel-fwschedule";
-          nodes.machine = {
-            imports = [ self.nixosModules.sentinel ./nix/test-network-seed.nix ];
-            virtualisation.memorySize = 2048;
-            # A deterministic wall clock: fix the zone to UTC and disable NTP so a
-            # `date -s` sticks for the length of the test (the sandbox has no
-            # network anyway, but this removes any doubt).
-            time.timeZone = "UTC";
-            services.timesyncd.enable = false;
-          };
-          testScript = ''
-            machine.wait_for_unit("multi-user.target")
-            machine.wait_for_unit("sentinel-boot.service")
-            machine.wait_for_unit("velstra.service")
-
-            # Pin the clock to Monday 2026-07-13 12:00:00 UTC — inside the
-            # 09:00-17:00 window the scheduled rule below declares. `%u` == 1
-            # confirms the guest agrees it is a Monday.
-            machine.succeed("date -s '2026-07-13 12:00:00'")
-            machine.succeed('test "$(date +%u)" = 1')
-
-            # Zone the discovered NIC and add a tcp/8443 accept rule that is only
-            # active Mon-Fri 09:00-17:00. `commit` applies live, `save` persists.
-            machine.succeed(
-                "su admin -c \"printf '%s\\n' "
-                "'set interface eth0 zone wan' 'set interface eth0 address dhcp' "
-                "'set firewall rule worktime from wan' "
-                "'set firewall rule worktime action accept' "
-                "'set firewall rule worktime proto tcp' "
-                "'set firewall rule worktime port 8443' "
-                "'set firewall rule worktime schedule days mon,tue,wed,thu,fri' "
-                "'set firewall rule worktime schedule start 09:00' "
-                "'set firewall rule worktime schedule end 17:00' "
-                "commit save exit "
-                "| sentinel configure\""
-            )
-
-            # The schedule persisted to the boot config.
-            machine.succeed("grep -q 'schedule' /var/lib/sentinel/appliance.toml")
-            machine.succeed("grep -q '09:00' /var/lib/sentinel/appliance.toml")
-
-            # Window OPEN (Mon 12:00): the rule is compiled into the data plane.
-            machine.succeed("grep -q 'port = 8443' /run/sentinel/velstra.toml")
-
-            # The dynamic timer was rendered with one OnCalendar per window edge.
-            machine.succeed("test -f /run/systemd/system/sentinel-fwsched.timer")
-            machine.succeed(
-                "grep -q 'OnCalendar=Mon,Tue,Wed,Thu,Fri 09:00' "
-                "/run/systemd/system/sentinel-fwsched.timer"
-            )
-            machine.succeed(
-                "grep -q 'OnCalendar=Mon,Tue,Wed,Thu,Fri 17:00' "
-                "/run/systemd/system/sentinel-fwsched.timer"
-            )
-            # The static oneshot the timer fires is present in the image.
-            machine.succeed("systemctl cat sentinel-fwsched.service >/dev/null")
-
-            # Move the clock PAST the window (Mon 20:00) and run the exact service
-            # the boundary timer triggers — `sentinel apply` re-compiles for the
-            # new time. With no config edit, the rule now falls outside its window
-            # and drops straight out of the data plane.
-            machine.succeed("date -s '2026-07-13 20:00:00'")
-            machine.succeed("systemctl start sentinel-fwsched.service")
-            machine.wait_for_unit("velstra.service")
-            machine.fail("grep -q 'port = 8443' /run/sentinel/velstra.toml")
-
-            # Deleting the schedule makes the rule unconditional again: even at
-            # 20:00 it is compiled in, and the now-unused timer is torn down.
-            machine.succeed(
-                "su admin -c \"printf '%s\\n' "
-                "'delete firewall rule worktime schedule' "
-                "commit save exit "
-                "| sentinel configure\""
-            )
-            machine.succeed("grep -q 'port = 8443' /run/sentinel/velstra.toml")
-            machine.fail("test -f /run/systemd/system/sentinel-fwsched.timer")
-          '';
-        };
+        fwschedule = import ./nix/fwschedule-test.nix { inherit pkgs self; };
 
         # Per-rule logging in the eBPF datapath: a 2-node client — fw. The fw's
         # WAN zone has TWO logged rules (a drop on tcp/9999, a pass on tcp/9997)

@@ -1,0 +1,18 @@
+Upstream commit: f4c93b61999d4347421a017d0794e60b8377cd41
+Repository: git://thekelleys.org.uk/dnsmasq.git
+Author: Simon Kelley
+Subject: Fix OOB 1 byte heap OOB read on DHCPv6 hostname code.
+---
+diff --git a/src/rfc3315.c b/src/rfc3315.c
+index 8daf696..e71f4fc 100644
+--- a/src/rfc3315.c
++++ b/src/rfc3315.c
+@@ -517,7 +517,7 @@ static int dhcp6_no_relay(struct state *state, int msg_type, unsigned char *inbu
+ 	   char *pq = daemon->dhcp_buff;
+ 	   
+ 	   pp = op;
+-	   while (*op != 0 && ((op + (*op)) - pp) < len)
++	   while ((op - pp) < len && *op != 0 && ((op + (*op)) - pp) < len)
+ 	     {
+ 	       memcpy(pq, op+1, *op);
+ 	       pq += *op;

@@ -6,6 +6,8 @@
 # from the repository root
 nix eval --json .#checks.x86_64-linux --apply builtins.attrNames   # list the current checks
 nix build .#checks.x86_64-linux.quickstart -L                      # run one VM check
+nix build .#checks.x86_64-linux.host-checks -L                     # run the small checks without a VM
+nix build .#checks.x86_64-linux.host-checks.contract -L            # run one of them
 ```
 
 ```mermaid
@@ -18,6 +20,8 @@ flowchart LR
 
 The flake, not a count copied here, defines the suite, including fixtures whose wiring and pins are still being integrated. A fixture file or standalone receipt does not mean the published package exposes it or uses the tested cohort; a configured check is not a passing test or release certificate.
 
+A release and a full regression run start one job per exported check, and GitHub allows 256 jobs in one matrix. `host-checks` therefore holds the small checks that need no VM, and `security-floors` those that read the package versions out of the image and the ISO (`nix/host-checks.nix`; the flake lists their members), and Public CI refuses a commit whose checks no longer fit. `nix eval --json .#checks.x86_64-linux.host-checks.members` prints the members.
+
 ## Merge gates
 
 What a pull request must show before it merges, and where the evidence is. Every gate reports on the pull request's head commit. A gate that did not run, a pending one or one that cannot find its evidence is not a pass.
@@ -25,7 +29,7 @@ What a pull request must show before it merges, and where the evidence is. Every
 | Required status | Workflow | Runs | Fails when |
 | --- | --- | --- | --- |
 | `rust` | Public CI | every pull request: `cargo fmt`, `check`, strict Clippy, workspace tests, host-side appliance fixture tests | any of them fails |
-| `repository-history`, `input-freshness-and-image-tools`, `release-signing-controls`, `source-sbom` | Public CI | every pull request: repository and release-tooling unit tests, input freshness, synthetic signing controls, source SBOM | any of them fails |
+| `repository-history`, `input-freshness-and-image-tools`, `release-signing-controls`, `source-sbom` | Public CI | every pull request: repository and release-tooling unit tests, input freshness, the plan of the release and regression checks, synthetic signing controls, source SBOM | any of them fails |
 | `Kernel verifier (6-12)`, `Kernel verifier (6-18)` | Public CI | every pull request: the exact eBPF object loads in each guest kernel (a VM on GitHub's runners) | the verifier rejects the object or the VM cannot run |
 | `console-ui` | Console UI | every pull request; the npm steps run when `ui/`, `src/management.js` or the gate's own files changed, otherwise the job passes with nothing to check | `npm ci`, `typecheck`, `format:check`, `test`, `check:assets` (the committed `ui/dist` bundle that Cargo embeds is what the sources build), `build`, or the build changed or added a file |
 | `appliance-evidence` | Appliance evidence | every pull request; no VM | the change touches anything outside `docs/`, `.github/`, the top-level documents (`README.md`, `CHANGELOG.md`, `LICENSE`, ...; `APPLIANCE_EXEMPT` in `scripts/merge_gates.py`) and host-only `tests/test_*.py`, and no successful `appliance/vm-regressions` status from an Appliance regressions run for exactly the head commit exists |
@@ -95,7 +99,7 @@ Allow substantial disk, memory and time; save logs and output paths before remov
 | Area | Check names | Scope |
 | --- | --- | --- |
 | Image and installation | `verified-boot`, `secureboot`, `install`, `install-iso`, `install-boot`, `install-boot-luks`, `install-boot-raid1` | Boot integrity, installer and installed-image regressions; Secure Boot uses test keys. |
-| Update and recovery | `update`, `updatechannel`, `update-release`, `update-job-observation`, `bootfallback`, `boothealth`, `missing-nic-boot`, `reboot` | Slot staging, signed release handling, boot assessment, missing-NIC factory exhaustion and console recovery. Read each fixture's scope before interpreting its result. |
+| Update and recovery | `update`, `updatechannel`, `update-release`, `update-job-observation`, `bootfallback`, `boothealth`, `boot-keep`, `missing-nic-boot`, `reboot` | Slot staging, signed release handling, boot assessment, missing-NIC factory exhaustion and console recovery. Read each fixture's scope before interpreting its result. |
 | Active configuration | `commit`, `commitconfirm`, `confirm-crash`, `confirm-failed-recovery`, `cli-edge`, `confighistory`, `refresh-running`, `api` | Apply/save, actual CLI termination, failed recovery admission and explicit retry, offline editing, invalid batches/addresses/durations, stale-session admission and management reads. |
 | Authentication lifecycle | `loginlifecycle`, `radius-interop`, `auth-bounds` | SSH/PAM account removal, stable identities, persistent TOTP replay, real FreeRADIUS PAP, source-bound HTTPS login limits and actual viewer/admin write authorization. |
 | Management ingress | `management-ingress` | Real IPv4/IPv6 SSH and HTTPS across interfaces; explicit destination ACLs block LAN access while management and same-port forwarded traffic remain available, including after reboot. Binding an address alone is not ingress isolation. |
@@ -115,6 +119,9 @@ Allow substantial disk, memory and time; save logs and output paths before remov
 | Local read-only observation | `observe-readonly` | Six exact SSH/sudo capabilities, protected data redaction, live BGP/NAT and API parity, privilege denials, account revocation and honest daemon failure. Not unrestricted CLI access. |
 | API observation error privacy | `api-show-disclosure` | Actual packaged binary and loopback HTTP: malformed private history cannot leak unknown historical secrets to account users or narrowed machine requests. Retains HTTP errors and valid-read redaction. |
 | Routing | `bgp`, `bgp-static-reload`, `ospf`, `ospfinterop`, `bfd`, `vrrp`, `staticimport` | Adjacencies, preserved BGP sockets during static-route edits, a third-party OSPFv2 peer and route recovery; not comprehensive protocol certification. |
+| Uplink without carrier | `uplink-carrier-loss` | One of two uplinks loses its carrier in the hypervisor while its interface stays up: static IPv4, static IPv6 and BGP routes over the other uplink, a route commit, a commit that restarts the routing daemon, a new route over the dead uplink that waits for the cable and is named, a restart of the daemon and a cold boot without the cable, and recovery once it is back. Plain Ethernet ports only, no VLAN or bond. |
+| Link made anew | `ospf-device-replaced` | A commit that changes the id of a VLAN deletes the link and makes it again under its name: OSPF and OSPFv3 find their neighbours again without a restart of the routing daemon, also after a commit that fails afterwards and makes the link anew on its way back. |
+| Late link | `late-links`, `late-links-ha`, `late-links-vrrp` | A link without a carrier while the box boots, one that is held until the firewall filters it, an interface that does not exist until later, and a PPPoE line with a zone that dials in anew, also again and again: OSPF comes up on them, and on the other links meanwhile, without a restart of the routing daemon. On an HA pair, with a witness and with plain VRRP: the virtual address stays where it is when such a link comes up on either member or on both. |
 | HA and synchronization | `ha-pair`, `ha-two-node`, `ha-failover`, `ha-two-node-flow`, `configsync` | Pairing, policy/state synchronization and selected failure cases. HA remains experimental. |
 | Nonpreempting HA rejoin | `ha-rejoin`, `ha-rejoin-contract` | Five disposable VMs with a continuously healthy witness and clean config-sync outboxes. Continuous existing/fresh TCP traffic, real VIP SNAT and incumbent role/deadline/NAT observations span the returning member's entire boot. Hard-failover losses are recorded separately; this is not witness-loss, queued-policy replay or final-image certification. |
 | Browser | `console`, `console-ux` | Browser interactions against a test API; complements the live packet checks. |
@@ -175,7 +182,7 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `nat` | Packet translations and stateful reverse-path handling. |
 | `fwgroups` | address and port groups expand at compile time to the full sources × ports product |
 | `fwdomain` | Resolves domain-group membership for firewall matching. |
-| `fwschedule` | a rule with a weekly schedule is in the data plane **only** inside its window |
+| `fwschedule` | a rule with a weekly schedule is in the data plane **only** inside its window, in the configured time zone: after a boot nobody follows with a commit, when the window ends, and when the clock is set during the boot or later |
 | `v6exthdr` | IPv6 extension headers do not bypass a rule — the chain is walked to the real protocol |
 | `icmptype` | Matches ICMP and ICMPv6 rules by message type. |
 | `rulescope` | Scopes rules by ingress interface within a zone. |
@@ -218,6 +225,8 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `vrrp` | two boxes share a virtual IP; the higher priority owns it and hands it over on loss |
 | `staticv6` | static routes are dual-stack — a v6 prefix reaches the kernel IPv6 FIB |
 | `multiwan` | health-checked uplink failover plus policy routing across two upstreams |
+| `multiwan-boot` | the default route after a cold boot with one DHCP and one static uplink: every cable in, either one out, none until later; and after it was removed by hand |
+| `multiwan-static` | a static default route beside multi-WAN: an uplink whose check fails with the cable in stays out of use for a minute, a third gateway takes over only when both uplinks are gone, and the static route is back in its place without multi-WAN |
 | `routingimport` | Checks route import policy against received prefixes. |
 | `ospfinterop` | Establishes an OSPF adjacency with the test peer and checks exchanged routes. |
 
@@ -226,12 +235,20 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | Check | Intended fixture scope |
 |---|---|
 | `l2` | a bridge and a bond, synthesised on the same networkd render path as VLANs |
+| `bond-member-loss` | active-backup and LACP bonds without carrier-check settings notice a member that lost its cable |
 | `c14` | MACVLAN and QinQ, the two remaining networkd-rendered L2 types |
 | `macsec` | 802.1AE link encryption comes up from a pre-shared key |
 | `l2tp` | a static L2TPv3 Ethernet pseudowire over the underlay |
 | `tunnel` | kernel GRE tunnels between two appliances |
 | `linkopts` | per-interface MTU (jumbo frames / PPPoE) and MAC cloning reach the link |
 | `linkbehaviour` | per-link forwarding, ARP and DHCP-client identity reach the kernel, and a mirror carries traffic |
+| `agent-restart` | restarting or killing the agent neither stops traffic nor lets refused traffic in, also on a link whose name has a dot |
+| `commit-hooks` | a commit fails and is undone when a link with a zone is up and not filtered; a bond member is down before it leaves; a VLAN zone that a bond cannot enforce, because of its mode or the card of a member, is refused at the commit and named after a boot |
+| `carriers` | a trunk port and a bridge without a zone let no IPv6 in without a VLAN tag, neither to the box nor through it: from the boot on, after the port came back and after commits; with an address the port has IPv6 |
+| `vlan-strip` | on an emulated card that takes VLAN tags off, the zone of a VLAN judges its traffic and not the zone of the parent, and a connection from the LAN into the VLAN works: after the commit that adds the VLAN, after the card came back and after a boot |
+| `vlan-strip-bond` | the same with the zone on a bond, for its members and for one that joins later |
+| `vlan-priority-tags` | a tag with VLAN id 0 changes nothing for TCP over IPv4: the zone of the interface judges the packet behind it, to the firewall on a plain card, one that takes tags off, a VLAN and its parent, a bond and a bridge, and through it from the plain card |
+| `virtio-buffers` | on virtio cards whose host offers no mergeable receive buffers, the zone judges the traffic of the card, of a VLAN on it and of a bond that such a card joins: at the first boot, after it joined, and after a reboot |
 | `vti` | Brings up a route-based IPsec/VTI path. |
 | `wireless` | Verifies wireless configuration rendering; test radio behavior with actual hardware. |
 | `wwan` | Verifies modem configuration rendering; carrier and hardware behavior require a modem. |
@@ -257,6 +274,8 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | Check | Intended fixture scope |
 |---|---|
 | `pppoe` | a PPPoE session against a real concentrator, plus MSS clamping |
+| `pppoe-reconnect` | twenty reconnects of a PPPoE session, more while the data plane reloads and restarts, while it does not hook the link and while it is stopped: a line with a zone logs in and comes up only when the firewall is active on it, is not dialled while the firewall does not run or a script of its is missing, and waits longer after every try, one without a zone comes up at once; a reconnect raises no other link |
+| `radio-hold` | a Wi-Fi link with a zone, as an access point and as a station on simulated radios, lets no packet in that no rule accepts: after the boot, when the card returns while the firewall is stopped, and after a new network name; a restart of the firewall does not drop the link, and a disabled radio is off; OSPF uses such a link again when it is ready |
 | `qos` | a CAKE shaper is live in the kernel at the configured bandwidth |
 
 ## VPN
@@ -267,6 +286,8 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `ipsec` | an IKEv2 site-to-site tunnel establishes and carries traffic between protected subnets |
 | `openconnect` | a road-warrior client dials in and reaches a host behind the box |
 | `vpn-identity` | a user group admits a member on connect and revokes on disconnect without a commit, never passes a reused address to the next user, and recovers after missed events, occtl failure and restarts |
+| `session-zones` | clients of the OpenConnect server and subscribers of the PPPoE server reach what their zone accepts and nothing else: counters behind and on the appliance see no refused packet from the first one of a session on, with a second session, with a link name that is used again and over a restart of the firewall; no session starts while the firewall does not run or beyond the limit; without a zone the default action holds |
+| `vpn-worker` | the process a VPN client talks to runs as a user of its own, with no capability and a system call filter, and cannot read the password hashes or the key; logins and traffic over TLS and DTLS work with it, also after a reload, a restart, a crash of the server and right after a boot; a cookie value that is too long gets an answer and disturbs no session |
 
 ## Services
 

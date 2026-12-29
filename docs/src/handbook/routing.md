@@ -46,6 +46,14 @@ set protocols static 192.168.50.0/24 via 10.0.0.254
 set protocols static 2001:db8:50::/48 via 2001:db8:0:1::254
 ```
 
+There is one static route per prefix and VRF. If a configuration holds several
+for the same prefix, the last one is used, whatever their metrics and distances,
+and a commit warns about it. In the CLI this happens when the same network is
+written in two ways, such as `10.0.0.0/8` and `10.1.2.3/8`. A second one with a higher
+metric is not a backup: use [multi-WAN](multiwan.md) for a failover between
+uplinks. `distance` ranks a static route against routes to the same prefix from
+other protocols.
+
 Routes belong in the configuration. Wren owns every kernel route tagged with a
 protocol it uses (`static`, `bgp`, `ospf`, `rip`, `isis`, `babel`) and removes
 any it did not install at its next reconcile, so a route added by hand with
@@ -55,6 +63,32 @@ configuration must carry another protocol, such as the default `boot`.
 ## BGP
 
 Match AS numbers with the peer; exchange only explicitly selected prefixes and policies (example at the top).
+
+### A policy for every eBGP neighbour {#bgp-policy}
+
+With `set protocols bgp ebgp-require-policy true` (off by default), an eBGP neighbour exchanges routes only in a direction that has a policy: `import` for what this box takes, `export` for what it sends. This counts for every address family of the session, so also for EVPN, FlowSpec, SR Policy and BGP-LS. iBGP neighbours and members of the same confederation need none.
+
+One policy per direction is enough for all families, and it matches unicast routes only. A route-map without a rule that denies by default therefore keeps unicast routes out and lets the other families pass:
+
+```text
+set policy route-map no-unicast default deny
+set protocols bgp neighbor 192.0.2.2 import no-unicast
+set protocols bgp neighbor 192.0.2.2 export no-unicast
+```
+
+A route-map that names a few unicast prefixes lets every route of the other families pass, too. To keep a family from a neighbour, do not switch it on there.
+
+`commit` warns about a neighbour that carries such a family and lacks a policy. `show ip bgp neighbors` counts the routes not taken for that reason as `policy-denied`.
+
+### When the link to a neighbour goes down {#fast-external-failover}
+
+The session with a directly connected eBGP neighbour ends at once, and its routes go. If there is no other path anyway, the session can wait for the link instead:
+
+```text
+set protocols bgp fast-external-failover false      # default: true
+```
+
+It then survives an interruption that is shorter than the hold time, if the neighbour keeps it as well. A neighbour that is really gone is only noticed when the hold time ends, or by BFD.
 
 ## OSPF (v2) & OSPFv3 (IPv6)
 
@@ -68,6 +102,22 @@ set protocols ospf redistribute static
 set protocols ospf3 interface eth1 area 0.0.0.0     # IPv6
 ```
 
+`delete protocols ospf interface eth1` takes OSPF off one interface. `delete protocols ospf interface eth1 area` keeps it there, in the area of `set protocols ospf area`.
+
+Of an interface with addresses in several subnets, OSPFv2 forms adjacencies in the first and advertises all of them, on a passive interface too. `set protocols ospf secondary-subnets false` advertises only the first. Another protocol on that interface, such as Babel, still announces them.
+
+If a neighbour stays in ExStart or Exchange, compare the MTU of both ends: a router accepts no neighbour whose interface MTU is larger than its own. Set the same MTU. Where that is not possible, `set protocols ospf mtu-ignore true` (also under `ospf3`) on the router with the smaller MTU accepts the neighbour. It applies to every OSPF interface, and packets larger than the MTU can still be lost.
+
+### A link that comes up late {#late-links}
+
+A routing protocol does not need all its links when the routing daemon starts. It runs
+on those that are ready and takes in another one when it has a carrier and an address,
+also a link that does not exist yet and a PPPoE line that dials in anew. Other links and
+their neighbours are not affected. `show ip ospf interfaces` lists the links OSPF uses.
+
+A link that goes down takes its neighbours and routes with it at once. One that keeps
+going down is held back for up to 30 seconds before it is used again.
+
 ## RIP / RIPng / Babel / IS-IS
 
 Limit it to the intended interfaces. Babel on a transit link:
@@ -75,7 +125,20 @@ Limit it to the intended interfaces. Babel on a transit link:
 ```text
 set protocols babel interface eth1
 set protocols babel network 10.0.0.0/24
+set protocols babel interface eth2 rxcost 512       # avoid this link
 ```
+
+`rxcost` is what it costs to receive on that interface, 1 to 65534, by default 256. The neighbours use it for the way towards this box; for the other direction, set it on the neighbour.
+
+Babel here has no authentication: run it only on links whose neighbours you trust. Limits keep a faulty neighbour from exhausting the box. What goes beyond them is ignored and logged:
+
+```text
+set protocols babel max-neighbors 1024              # on all interfaces together
+set protocols babel max-routes 400000               # of all neighbours together
+set protocols babel max-routes-per-neighbor 100000
+```
+
+These are the defaults. In a small network, lower `max-routes-per-neighbor`.
 
 ## VRRP (first-hop redundancy) {#vrrp}
 
@@ -110,6 +173,21 @@ The rule names the neighbour as its source: a BGP neighbour by its address, the 
 BGP itself needs TCP 179 on the end that accepts the connection. The end that opens it gets the answers without a rule, so BGP can be up while BFD is not. With `passive true` an end opens no connection and always needs the rule.
 
 **Keys.** `auth-type` and `auth-key` belong together, under `protocols bfd` for all sessions or as `bfd-auth-type` and `bfd-auth-key` on a BGP neighbour. `commit` refuses one without the other, an empty key, and a key over 16 bytes with the type `simple`. A configuration saved by an earlier version that holds such a key still boots: BFD runs without that key, as it did before, and `show system` names it.
+
+**A neighbour several hops away.** BFD then runs multihop (RFC 5883), on UDP 4784 instead of 3784, and the rule above has to name that port. If the neighbour can arrive in more than one zone, `commit` names them all and leaves the choice to you.
+
+```text
+set protocols bgp neighbor 192.0.2.9 bfd true
+set protocols bgp neighbor 192.0.2.9 bfd-auth-type meticulous-sha1
+set protocols bgp neighbor 192.0.2.9 bfd-auth-key <secret>
+set protocols bgp neighbor 192.0.2.9 bfd-min-ttl 253      # at most 3 hops
+```
+
+- Which kind a session is follows from BGP: multihop for iBGP, and for eBGP with `ebgp-multihop` or `ttl-security` above 1, unless the neighbour is on a connected network. `bfd-multihop true` or `false` overrides that. Both ends have to agree.
+- Set a key. Without one, whoever can send with the neighbour's address can take the session down, and `commit` warns about it. `bfd-min-ttl` only keeps out senders that are further away; it presumes that the neighbour sends with a TTL of 255.
+- `protocols bfd multihop` has a `min-tx`, `min-rx` (1000 ms) and `detect-mult` (3) of its own. They are slower than for single-hop, so that an IGP on the way can find another path first. They take effect when the routing daemon starts.
+
+> **Upgrading:** an iBGP session between loopback addresses used UDP 3784 before and uses 4784 now. Upgrade both ends together and change their firewall rules, or set `bfd-multihop false` until both are done. While the ends differ, BFD stays Down and BGP keeps running on its hold time.
 
 ## VRFs, multicast & policy
 
@@ -177,6 +255,13 @@ set protocols bgp rpki rtr 192.0.2.1:3323
 
 ## EVPN: one tenant network across several boxes
 
+> **No traffic between the boxes yet.** Sentinel exchanges the EVPN routes with its BGP neighbours, but its
+> firewall, which has to send and receive the tunnel traffic, does not get them. A host behind one box does not
+> reach a host behind another one, although `wren show evpn` lists the routes. The same holds for the networks of
+> an `ip-vrf` and for SRv6. `commit` warns about it. To connect the networks of two sites, use a [routed VPN](vpn.md), for example WireGuard.
+
+The settings below configure the exchange of the routes and the tunnel.
+
 ```text
 set protocols bgp local-as 65001
 set protocols bgp neighbor 10.0.0.2 remote-as 65001
@@ -216,11 +301,28 @@ set evpn ip-vrf blue advertise-prefix 10.20.0.0/24
 set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 ```
 
+### Links that take tunnel packets
+
+The box unwraps tunnel packets on the `underlay-interface` and drops them on every other interface, also on those in the same zone. If the packets of a peer can arrive on another uplink too, for example because the way back differs, name it. Both need a zone; without one the firewall does not run there, and no tunnel packet is taken:
+
+```text
+set evpn additional-underlay-interface eth2
+```
+
+> **Only networks between your own machines belong there.** Whoever can send from a peer's address on one of these links can put frames into any segment, whatever the firewall rules say. Keep guests and clients on an interface that is no underlay. `commit` names the other interfaces in the zone of the underlay, which take no tunnel packets, and warns when one that takes them has a DHCP server or relay, router advertisements, the captive portal, the PPPoE server or a wireless network.
+
+If such packets are dropped, the journal of `velstra.service` has a warning that begins with `tunnel packets of a peer arrive on eth2 and are dropped as untrusted`. The `underlay_ifaces` it speaks of is the list that Sentinel writes from the two settings; do not edit it.
+
+### Firewall rules for tunnel traffic
+
+Traffic that arrives through the tunnel enters by the underlay zone. A rule on the tenant zone reaches it only with `direction out` or `both`; without a direction it covers what the local tenant port sends. See [rule directions](firewall.md).
+
 ### What is refused, and why
 
 - no BGP router;
 - a route target that is not `rt:asn:value` (such as the bare `65001:100`);
-- a tenant port that is also the underlay;
+- a tenant port that is also the underlay, or a further one;
+- a further underlay without a zone;
 - two segments sharing a VNI, or an `ip-vrf` whose `l3-vni` collides with one;
 - an `ip-vrf` naming a VRF that does not exist.
 
@@ -231,6 +333,7 @@ set evpn ip-vrf blue router-mac 02:00:00:00:00:01
 | No BGP router | EVPN's control plane *is* BGP; without one the overlay would carry frames toward peers nobody ever announced. |
 | A route target that is not `rt:asn:value` | The routing daemon refuses it; accepting it would commit a configuration that does not start. |
 | A tenant port that is also the underlay | An interface cannot be both inside and outside the tunnel. |
+| A further underlay without a zone | The firewall does not run on it, and it is the firewall that unwraps the packets. |
 | A shared VNI | The VNI is the data plane's segment id; sharing it puts two tenants on one wire. |
 | A missing VRF | A type-5 route is imported into a routing table, which has to exist for the routes to land. |
 

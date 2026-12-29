@@ -42,6 +42,8 @@ stateDiagram-v2
 
 Sentinel holds a zoned data interface down until the data plane attaches; `sentinel show interfaces` gives the reason. Restore the data plane from the serial console or an independent management path before treating a held port as a cabling problem.
 
+The same holds for Wi-Fi and cellular links. The access point, the station or the modem connection starts once the firewall is active on the link, and again when the card or modem was unplugged and returns. Keep a wired way in: without the data plane there is no Wi-Fi.
+
 ### Keep a way in that does not depend on the data plane
 
 Keep a local or serial console, or a physically independent management interface, while changing data-plane attachment.
@@ -56,6 +58,10 @@ A name such as `eth1.20` infers the parent and VLAN. Set the protocol explicitly
 set interface eth1.20 zone iot          # infers parent eth1, vlan 20
 set interface eth1.20 address 10.0.20.1/24
 ```
+
+The parent needs no zone and no address of its own. Without them, and if no routing protocol or service uses it, Sentinel switches IPv6 off on it, so what arrives without a tag goes nowhere. The VLANs keep their IPv6. The same goes for a bridge and for the port below a PPPoE line. As soon as the parent has an address, give it a zone: a link without one is not filtered. `set system sysctl net.ipv6.conf.eth1.disable_ipv6 value 0` keeps IPv6 on without a zone; the commit warns about it.
+
+The zone of a port judges only what arrives without a tag. The zone of a **bridge** judges the traffic of its VLANs as well: with both in a zone, a connection from the VLAN needs a rule in each.
 
 ## Virtual interface types
 
@@ -96,13 +102,52 @@ set interface gre1 address 10.255.0.1/30
 The session runs over a physical parent with the ISP-assigned credentials; put zone and address on the appropriate logical interface.
 
 ```text
-set interface wan0 type pppoe
-set interface wan0 parent eth0             # the raw NIC the session runs over
-set interface wan0 zone wan
-set interface wan0 pppoe username user@isp
-set interface wan0 pppoe password <isp-password>
-set interface wan0 mtu 1492
+set interface ppp0 type pppoe
+set interface ppp0 parent eth0             # the raw NIC the session runs over
+set interface ppp0 zone wan
+set interface ppp0 pppoe username user@isp
+set interface ppp0 pppoe password <isp-password>
+set interface ppp0 mtu 1492
 ```
+
+A PPPoE line with a zone is dialled once the firewall runs, and logs in at the provider only when the firewall is active on the new device. If that takes longer than 20 seconds, the session is ended without a login and dialled again after a pause: 5 seconds at first, twice as long after every further try, 5 minutes at most. A commit that changes the line, or a restart of its unit (`systemctl restart sentinel-pppoe@<interface>`), starts at once; after any other commit the pause runs out first. While `velstra.service` does not run, the line is not dialled and stays down. `show interfaces` names a line that waits. The journal says what a line waits for (`journalctl -u sentinel-pppoe@ppp0`). Setting or removing the zone dials the line again once.
+
+## PPPoE server (access concentrator)
+
+The appliance can also be the other end: subscribers dial in on one of its links, log in and get an address.
+
+```text
+set services pppoe-server interface eth3              # the link the subscribers are on
+set services pppoe-server local-address 10.90.0.1     # their gateway
+set services pppoe-server pool-start 10.90.0.100      # the first address given out
+set services pppoe-server max-sessions 100            # 64 if not set, at most 512
+set services pppoe-server zone subscribers
+set services pppoe-server user alice password <secret>
+```
+
+The subscribers are in the zone of the server, not in the zone of `eth3`, and rules with `from subscribers` say what they reach. The zone needs no interface of its own. A rule with `to subscribers` means the addresses from `pool-start` on, as many as `max-sessions`, and the fixed addresses of users.
+
+**Without `zone`, the default action of the firewall holds for the subscribers.** If it is `drop` or `reject`, they can log in but reach nothing, the appliance included. If it is `accept`, they reach everything. `commit` names both cases, and a zone that refuses by default while no rule accepts anything from it.
+
+A session starts only once the firewall is active on its link. Until then the subscriber's router shows the line as still dialling, usually for a second or two, and for up to about ten if many dial in at the same moment, for example after a power cut. If that takes longer than 20 seconds, or while `velstra.service` does not run, it is ended before the login, and the journal says why (`journalctl -t pppd`). Only on a box where no interface has a zone, so that no firewall runs at all, are the subscribers not filtered; `commit` says so.
+
+`sentinel trace --in sub0 tcp 10.90.0.100 10.0.0.5 443` says what the rules do with a subscriber's packet. The links are called `sub0`, `sub1` and so on; no interface may have one of these names.
+
+Where the firewall runs, a subscriber can send only from the address of its session, whatever `source-validation` its zone has. What comes from any other source is dropped and counted as `dropped_spoofed`. This needs routing, which is on unless `system sysctl net.ipv4.ip_forward` switches it off.
+
+A network behind a subscriber has to be translated to that address there, or routed: give the subscriber a fixed `address`, and the network a static route to it. A rule for connections into that network names it with `destination`, because `to subscribers` covers only the addresses of the sessions:
+
+```text
+set services pppoe-server user alice address 10.90.0.50
+set protocols static 192.168.77.0/24 via 10.90.0.50
+set firewall rule to-alice from lan
+set firewall rule to-alice destination 192.168.77.0/24
+set firewall rule to-alice proto tcp
+set firewall rule to-alice port 443
+set firewall rule to-alice action accept
+```
+
+Subscribers get IPv4 only. The server does not negotiate IPv6 and the links have no IPv6 address. Where the firewall runs, IPv6 packets from a subscriber are dropped.
 
 ## IPv6 addressing & prefix delegation
 
@@ -230,10 +275,28 @@ set interface bond0 bond hash-policy layer3+4
 set interface bond0 bond lacp-rate fast
 set interface bond0 bond min-links 2
 set interface bond0 bond primary eth3
-set interface bond0 bond mii-interval 100
+```
+
+A bond checks the carrier of its members every 100 ms, so a member that loses its cable is taken out of use. `mii-interval` sets another interval in milliseconds, and `0` turns the checks off.
+
+```text
+set interface bond0 bond mii-interval 250
+```
+
+A static or active-backup bond can probe an address behind the switch instead, which also notices a link that is up and carries nothing. Use one or the other: a bond with both `mii-interval` and `arp-interval` is not created.
+
+```text
 set interface bond0 bond arp-interval 2000
 set interface bond0 bond arp-target 10.0.0.1
 ```
+
+A VLAN on a bond can have a zone of its own only if the firewall runs in the driver of the bond. Otherwise the zone of the bond judges the traffic of the VLAN first, and `commit` asks for the same zone on both. That is so for:
+
+- the modes `balance-tlb`, `balance-alb` and `broadcast`, and `hash-policy vlan+srcmac`;
+- a member that is a virtio card without mergeable receive buffers (QEMU: `mrg_rxbuf=off`), a Hyper-V or Azure card (`hv_netvsc`) or a VMware card (`vmxnet3`);
+- a member whose driver has no native XDP. Only the firewall finds that out, so such a commit is applied and then undone.
+
+If you replace such a card, commit the new members with the same zone on both, save and reboot. Then the VLAN can get its own zone.
 
 ## Cellular (`wwan`)
 

@@ -6,6 +6,61 @@ const page = await browser({width:1440,height:1000});
 try {
   await page.goto(process.env.CONSOLE_URL);
   await signIn(page, process.env.CONSOLE_TOKEN);
+  // The list of groups is below the forms. A form that is filled after the
+  // button is live moves it from under the pointer, and the click is lost.
+  await test('"New" for a group is live only once the forms above it are drawn', async () => {
+    const forms = await page.evaluate(`(async()=>{
+      const button=document.querySelector('#togglevrrp');
+      const ids=['haform','hawitnessform','configsyncform','conntracksyncform'];
+      for(const id of ids)document.querySelector('#'+id).textContent='';
+      button.disabled=true;button.setAttribute('data-config-loading','');
+      const live=new Promise(done=>{const watch=new MutationObserver(()=>{
+        if(button.disabled)return;
+        watch.disconnect();done(ids.map(id=>document.querySelector('#'+id).childElementCount));
+      });watch.observe(button,{attributes:true});});
+      // The configuration arrives over the network, so what is drawn after an
+      // await is a task later at the earliest.
+      const read=leaves;leaves=async(...a)=>{await new Promise(r=>setTimeout(r,20));return read(...a);};
+      try{goto('ha');await refreshHa();return await live;}finally{leaves=read;}
+    })()`);
+    check(forms.length===4 && forms.every(n=>n>0), 'forms drawn when the button went live: '+JSON.stringify(forms));
+  });
+  // A page is drawn again when a slow read ends, on the next visit as well.
+  await test('what is being typed on the HA page survives a late redraw', async () => {
+    const seen = await page.evaluate(`(async()=>{
+      const read=leaves;
+      const saved=parseConfig('protocols {\\nvrrp wan-vip {\\ninterface eth0\\nvirtual-address 192.0.2.1/24\\npriority 120\\n}\\n}');
+      leaves=async()=>{await new Promise(r=>setTimeout(r,20));return saved;};
+      const type=(input,value)=>{input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));};
+      const ha=()=>[...document.querySelectorAll('#haform .field')][HA.findIndex(f=>f[0]==='heartbeat-listen')].querySelector('.secretfield,.num,select,input');
+      const editor=()=>document.querySelector('#vrrplist tr.editrow:not(.hidden)');
+      const priority=()=>[...editor().querySelectorAll('.field')].find(f=>f.textContent.includes('Priority')).querySelector('input');
+      const name=()=>document.querySelector('#addvrrppanel input');
+      try{
+        goto('ha');await refreshHa();
+        const late=refreshHa();
+        type(ha(),'192.0.2.1:5441');
+        document.querySelector('#togglevrrp').click();type(name(),'lan-vip');
+        [...document.querySelectorAll('#vrrplist button')].find(b=>b.textContent==='Edit').click();
+        priority().focus();type(priority(),'150');
+        await late;
+        const kept={ha:ha().value,name:name()?.value,priority:editor()&&priority().value,
+          cursor:!!editor()&&document.activeElement===priority()};
+        if(!editor())return{kept,commands:[],after:null};
+        // Staging the editor ends that, also in the list drawn around it.
+        [...editor().querySelectorAll('button')].find(b=>b.textContent==='Stage').click();
+        const commands=stagedCommands();
+        document.activeElement.blur();
+        document.querySelector('#refresh').click();
+        await new Promise(r=>setTimeout(r,20));await refreshHa();
+        return{kept,commands,after:{ha:ha().value,name:name().value,editor:!!editor(),dirty:dirty.size}};
+      }finally{leaves=read;staged=[];renderStaged();dirty.clear();}
+    })()`);
+    check(JSON.stringify(seen.kept)===JSON.stringify({ha:'192.0.2.1:5441',name:'lan-vip',priority:'150',cursor:true}),
+      'typed values after the redraw: '+JSON.stringify(seen));
+    check(seen.commands.join()==='set protocols vrrp wan-vip priority 150', 'staged from the kept editor: '+JSON.stringify(seen));
+    check(JSON.stringify(seen.after)===JSON.stringify({ha:'',name:'',editor:false,dirty:0}), 'after stage and reload: '+JSON.stringify(seen));
+  });
   await test('HA exposes both explicit election modes and the total-partition warning', async () => {
     const result = await page.evaluate(`(async()=>{
       goto('ha'); await refresh();

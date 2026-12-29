@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -463,6 +464,15 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release.time, "time", return_value=186401), self.assertRaises(ValueError):
             release.validate_checks(safety + [receipt], safety_names + ["first"], "a" * 40, "42-1")
 
+    def test_host_checks_keeps_the_unit_checks_a_release_requires(self):
+        # `host-checks` is required as a whole, so the catalog says nothing
+        # about a member that is gone from the bundle and from the flake.
+        flake = (ROOT / "flake.nix").read_text()
+        members = re.search(r"^ +host-checks = \[([^\]]*)\];$", flake, re.MULTILINE)
+        self.assertIsNotNone(members)
+        members = re.findall(r'"([^"]+)"', members[1])
+        self.assertLessEqual({"image-gate-unit", "seed-image-unit"}, set(members))
+
     def test_verifier_checks_cover_exactly_the_supported_kernels(self):
         # 6.12 ships, 6.18 is the 1.1 target; 6.6 is no longer supported.
         self.assertEqual(release.VERIFIED_KERNELS, ("6-12", "6-18"))
@@ -486,9 +496,17 @@ class ReleaseTests(unittest.TestCase):
             reduced = [name for name in names if name != missing]
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "mandatory safety"):
                 release.validate_checks([], reduced, "a" * 40, "42-1")
-        for malformed in (None, [], [1], names + [names[0]], ["bad/name"], ["x"] * 257):
+        for malformed in (None, [], [1], names + [names[0]], ["bad/name"]):
             with self.subTest(catalog=malformed), self.assertRaises(ValueError):
                 release.validate_catalog(malformed)
+
+    def test_a_catalog_holds_at_most_the_256_jobs_of_a_matrix(self):
+        """Distinct, valid names with every mandatory check: only the size differs."""
+        names = sorted(release.REQUIRED_SAFETY_CHECKS)
+        full = names + [f"check-{n}" for n in range(256 - len(names))]
+        release.validate_catalog(full)
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            release.validate_catalog(full + ["one-more"])
 
 
 class StallWatchdogTests(unittest.TestCase):

@@ -77,6 +77,7 @@ set firewall zone lan default-action accept    # trust the LAN
 Assign interfaces to zones first, then override only the zones that differ from the global default.
 
 - **`block-icmp`** refuses new inbound ICMP, even where a rule accepts it. Answers still arrive: echo replies to pings the firewall or a LAN host sent, and ICMP errors about a tracked connection (packet-too-big and fragmentation-needed included, so path-MTU discovery works). Outbound ICMP is not affected.
+- **`default-action` and `block-icmp` judge what arrives through the zone**, not what other zones send to it. A zone with `default-action drop` still receives everything a zone with `default-action accept` sends. To protect it, close the zones that send and accept what they need. A single service can be refused at the zone itself, with a rule that has [`direction out`](#rules), a `proto` and, for TCP and UDP, a port. Such a rule also covers what the firewall itself sends to the zone, which closing other zones does not.
 - **IPv6 neighbour discovery and MLD** always pass on every zone, whatever its default action, rules or `block-icmp`; a zone needs no ICMPv6 rule for IPv6 to work.
 - **TCP/UDP with IPv4 options** is dropped on stateful zones: it cannot be tracked, proxied or translated (RFC 7126 practice). A stateless zone judges it by its rules.
 - **Address family:** an IPv4 address rule applies to IPv4 only, an IPv6 one to IPv6 only; a rule with no address applies to both unless `family` limits it.
@@ -102,6 +103,8 @@ set firewall rule mgmt-ssh action accept
 
 So `from wan proto tcp port 25 action drop` keeps SMTP out without stopping LAN hosts from sending mail.
 
+Traffic that arrives through an [EVPN tunnel](routing.md#evpn-one-tenant-network-across-several-boxes) enters by the underlay zone. A rule on the tenant zone reaches it only with `direction out` or `both`; without a direction it covers what the local tenant port sends.
+
 **A rule without `proto` is a zone default**, not a data-plane rule: `from lan action accept` sets zone `lan`'s default to accept. It cannot be narrowed (`to`, `source`, `destination`, groups, `family`, `direction` and `log` on it are refused), and it is refused itself when the zone sets `default-action` explicitly.
 
 **Overlapping rules** on the same zone, protocol, port and address hold one verdict: the stricter wins (`reject`, then `drop`, then `accept`), in either order, and `sentinel trace` reports that rule. Where the winner's `family` or `direction` does not cover the other's, `config check` says which part is not enforced; between two drop/reject rules the one entry covers both scopes instead, so what either denies stays denied.
@@ -123,7 +126,7 @@ Any other destination zone binds its configured connected prefixes, not the even
 | The accept names `to <zone>` and… | Why it cannot be enforced | Write instead |
 |---|---|---|
 | `source` or `source-group` | the source takes the rule's one address end | keep one end: drop `source` (the whole `from` zone toward the zone's subnets), or drop `to` (that source toward every zone) |
-| the zone has no static address (DHCP, PPPoE, none) | there is no subnet to match | `destination`/`destination-group`, or drop `to` and add a drop rule for the same port per subnet that must stay closed (below) |
+| the zone has no static address (DHCP, PPPoE uplink, none) and no VPN clients or PPPoE subscribers | there is no subnet to match | `destination`/`destination-group`, or drop `to` and add a drop rule for the same port per subnet that must stay closed (below) |
 | no `proto` (a broad accept) | it sets the `from` zone's default, which applies toward every zone | drop `to`, or give the rule a proto and port |
 | `source-mac-group` (also `destination`) | a device verdict has no destination | remove them |
 
@@ -220,9 +223,16 @@ Countries select prefixes from the GeoIP database in the image; review its cover
 
 - **Stopped:** hosts in a listed country connecting in, and their packets to connections they started.
 - **Not stopped:** LAN hosts reaching listed addresses; the answers are let back in. There is no outbound blocklist in this release: use `direction out` rules for the protocols and ports concerned.
-- **Newly listed** addresses lose the connections they opened at once, but keep answering ones opened towards them. On a `stateful false` zone there is no connection to answer, so they cannot answer anything.
+- **Newly listed** addresses can no longer go on with a connection they opened, but keep answering ones opened towards them. On a `stateful false` zone there is no connection to answer, so they cannot answer anything.
 
-The global blocklist (`set firewall blocklist`) works the same on every zone. Each zone's policy carries its own copy of the global blocklist and global GeoIP countries, so a global entry costs one data-plane entry per zone plus one; `config check` refuses a total over the [blocklist capacity](#inspect-state-map-occupancy).
+If the inside still sends on such a connection, it can go on after a reboot, or when a zone is removed or renamed. To stop the traffic to a listed address as well, add a route that discards it:
+
+```text
+set firewall zone wan block 203.0.113.66
+set protocols static 203.0.113.66/32 blackhole true
+```
+
+The global blocklist (`set firewall global block`) works the same on every zone. Each zone's policy carries its own copy of the global blocklist and global GeoIP countries, so a global entry costs one data-plane entry per zone plus one; `config check` refuses a total over the [blocklist capacity](#inspect-state-map-occupancy).
 
 ## Source validation (anti-spoofing)
 
@@ -299,14 +309,14 @@ Members are authenticated users, not addresses.
 
 ```text
 set firewall group user-group admins user alice,bob
-set firewall rule admin-ssh from lan
+set firewall rule admin-ssh from vpn
 set firewall rule admin-ssh source-group admins
 set firewall rule admin-ssh proto tcp
 set firewall rule admin-ssh port 22
 set firewall rule admin-ssh action accept
 ```
 
-Members are OpenConnect users; the group holds the addresses their sessions have right now. Membership changes with every session, without a commit:
+Members are OpenConnect users; the group holds the addresses their sessions have right now. The rule is `from` the [zone of the clients](vpn.md#openconnect-road-warrior). Membership changes with every session, without a commit:
 
 - **Connect:** the session's address joins its user's groups and leaves every other user's before ocserv hands the client its tunnel. An address reused from a previous session never carries that session's grants. If the firewall cannot be updated, the connection is refused.
 - **Disconnect:** the address leaves the groups.
@@ -338,7 +348,7 @@ A new connection examines a fixed window of 128 candidate ports, so opening it c
 
 No NAT can exceed 32,768. A closed connection keeps its port for the closing timeout (30 s by default), so one public address sustains roughly a thousand connections per second from fresh client ports to one remote service.
 
-When `egress_nat_no_candidate` grows, the remedy is more public addresses. In 1.0 masquerade translates to the one address of each uplink and has no address pool, so in practice: spread the traffic over another masquerading uplink. Logical expiry does not guarantee immediate physical reclamation; do not infer a supported connection limit from configured map sizes.
+When `egress_nat_no_candidate` grows, the remedy is more public addresses. Masquerade translates to the one address of each uplink and has no address pool, so in practice: spread the traffic over another masquerading uplink. Logical expiry does not guarantee immediate physical reclamation; do not infer a supported connection limit from configured map sizes.
 
 </details>
 

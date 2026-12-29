@@ -189,15 +189,19 @@ struct Grant {
 }
 
 fn appliance() -> Result<Appliance> {
-    let body = match system::read_owned_regular(
+    let read = match system::read_owned_regular(
         Path::new(crate::session::Session::RUNNING),
         2 * 1024 * 1024,
     )? {
-        Some(body) => body,
-        None => system::read_owned_regular(Path::new(DEFAULT_CONFIG), 2 * 1024 * 1024)?
-            .context("no active appliance configuration")?,
+        Some(body) => Appliance::from_toml(&body),
+        None => {
+            let saved = Path::new(DEFAULT_CONFIG);
+            let body = system::read_owned_regular(saved, 2 * 1024 * 1024)?
+                .context("no active appliance configuration")?;
+            Appliance::own(saved, &body)
+        }
     };
-    Appliance::from_toml(&body).context("invalid active observation configuration")
+    read.context("invalid active observation configuration")
 }
 
 fn grant(uid: u32, expected_name: &str) -> Result<(Grant, Appliance)> {

@@ -13,17 +13,24 @@ mod aaa;
 mod acme;
 mod admission;
 mod agent_contract;
+mod agent_start;
 mod alert;
 mod api;
 mod api_listener;
 mod api_session;
 mod api_throttle;
 mod archive;
+mod attached_hooks;
 mod bfd;
+mod bgp_policy;
+mod bond_zones;
 mod boot_entry;
 mod boot_fallback;
+#[cfg(test)]
+mod boot_tolerance_tests;
 mod build_info;
 mod capture;
+mod carriers;
 mod clock;
 mod cloud_seed;
 mod commit_guard;
@@ -36,15 +43,18 @@ mod dhcp_leases;
 mod diff;
 mod domain;
 mod escalate;
+mod evpn;
 mod fabric;
 mod factory_seed;
 mod feed;
 mod fieldcheck;
+mod filled_groups;
 mod fleet;
 mod grammar_walk;
 mod ha;
 mod health;
 mod held_links;
+mod hook_wait;
 mod identity;
 mod ids;
 mod image;
@@ -62,6 +72,7 @@ mod metrics;
 mod mutation;
 mod native_update;
 mod native_update_protocol;
+mod native_xdp;
 mod net;
 mod network_reconcile;
 mod observe;
@@ -69,6 +80,7 @@ mod openapi;
 mod openconnect;
 mod opwords;
 mod passwd;
+mod pending_routes;
 mod pki;
 mod portal;
 mod portmap;
@@ -84,6 +96,7 @@ mod safe_apply;
 mod secret_prompt;
 mod seed_refusal;
 mod session;
+mod session_links;
 mod spb;
 mod spb_cli;
 mod spb_dataplane;
@@ -103,6 +116,7 @@ mod update_observer;
 mod update_stage;
 mod velstra;
 mod verified_image;
+mod vlan_tags;
 mod webui;
 mod wgkey;
 mod wireless;
@@ -461,6 +475,10 @@ enum Command {
         /// printable without running that program.
         #[arg(long)]
         routing: bool,
+        /// Fill DNS, feed and VPN user groups with the addresses that this
+        /// runtime file was rendered with. For the boot verdict.
+        #[arg(long, hide = true, conflicts_with = "routing")]
+        filled_like: Option<PathBuf>,
     },
     /// Seed the running system from a config at boot: set the hostname and write
     /// the agent config (no reload — the agent starts after). Used by the
@@ -683,6 +701,13 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
     },
+    /// Alert once about settings the boot could not apply as saved. Run by
+    /// `sentinel-boot-notice.service`, not by hand.
+    #[command(hide = true)]
+    BootNotice {
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
+    },
     /// Recover an expired management transaction (independent systemd watchdog).
     ApplyRecovery {
         #[arg(long, default_value = DEFAULT_CONFIG)]
@@ -747,6 +772,49 @@ enum Command {
         /// Read when no committed snapshot is available.
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
+    },
+    /// Wait until the data plane filters a link that is about to come up. Run
+    /// by pppd through `/etc/sentinel/pppoe-pre-up`, not by hand.
+    #[command(hide = true)]
+    AwaitHooks { link: String },
+    /// Wait until the data plane filters the link of a session that somebody
+    /// opened at this box. Run by the servers of the VPN and of PPPoE before
+    /// they let the session start, not by hand.
+    #[command(hide = true)]
+    AwaitSession {
+        link: String,
+        /// Read when no committed snapshot is available.
+        #[arg(long, default_value = DEFAULT_CONFIG)]
+        config: PathBuf,
+    },
+    /// Wait until the data plane is ready for a zoned link that the program
+    /// after this one makes or raises. Run by that program's unit, not by hand.
+    #[command(hide = true)]
+    AwaitFirewall {
+        /// The link is a session whose device exists only once it is dialled.
+        #[arg(long)]
+        session: bool,
+        link: String,
+    },
+    /// Look whether the links that are up carry their packet hooks. Run as root by
+    /// a commit.
+    #[command(hide = true)]
+    CheckHooks {
+        #[arg(long = "member")]
+        members: Vec<String>,
+        links: Vec<String>,
+    },
+    /// Fail, and take a zoned link down, if the data plane no longer filters it.
+    /// Run by a modem's unit.
+    #[command(hide = true)]
+    StillHooked { link: String },
+    /// Run a program that raises a zoned link, once the data plane is active on
+    /// it and for as long as that device exists. Run by a radio's unit.
+    #[command(hide = true)]
+    RunHooked {
+        link: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
     },
     /// Alert when zoned links stay held down because the data plane has not
     /// hooked them. Run by `sentinel-link-watch.service`, not by hand.
@@ -823,6 +891,11 @@ enum ConfigAction {
         /// Omit for portable/offline configuration authoring.
         #[arg(long)]
         live: bool,
+        /// Judge the box's saved file as this image boots it, for the verdict
+        /// after an update: what a commit would refuse is a warning, a setting
+        /// this image does not know fails. Prints the configuration as booted.
+        #[arg(long)]
+        as_booted: bool,
     },
     /// Parse a config file and print a normalized summary.
     Show {
@@ -948,7 +1021,7 @@ async fn main() -> Result<()> {
             config,
             json,
         } => {
-            let appliance = Appliance::load(&config)?;
+            let appliance = load_named(&config)?;
             let held = trace_held_addresses(&config);
             let answer = trace::trace_holding(
                 &appliance,
@@ -1006,7 +1079,19 @@ async fn main() -> Result<()> {
         }
         Command::Clear { args } => clear_op(&args),
         Command::Config { action } => config_cmd(action),
-        Command::Compile { file, routing } => {
+        Command::Compile {
+            file,
+            routing,
+            filled_like,
+        } => {
+            if let Some(runtime) = filled_like {
+                // The saved file beside what the box runs of it: read as booted.
+                let appliance = Appliance::load_own(&file)?;
+                let runtime = std::fs::read_to_string(&runtime)
+                    .with_context(|| format!("reading {}", runtime.display()))?;
+                print!("{}", filled_groups::render_like(&appliance, &runtime)?);
+                return Ok(());
+            }
             let appliance = Appliance::load(&file)?;
             if routing {
                 print!("{}", wren::compile_wren(&appliance).to_toml()?);
@@ -1117,6 +1202,7 @@ async fn main() -> Result<()> {
             safe_apply::apply_pending(&config, &id, &live_apply(true))
         }
         Command::BootVerify { config } => boot_fallback::verify(&config, &live_apply(true)),
+        Command::BootNotice { config } => boot_fallback::alert_legacy(&config),
         Command::ApplyRecovery {
             config,
             watch: true,
@@ -1156,6 +1242,15 @@ async fn main() -> Result<()> {
         }
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
+        Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
+        Command::AwaitSession { link, config } => hook_wait::await_session(&link, &config),
+        Command::CheckHooks { members, links } => hook_wait::check_hooks(&links, &members),
+        Command::StillHooked { link } => hook_wait::still_hooked(&link),
+        Command::RunHooked { link, command } => hook_wait::run_hooked(&link, &command),
+        Command::AwaitFirewall { session, link } => {
+            hook_wait::await_firewall(&link, session);
+            Ok(())
+        }
         Command::BroadcastRelay => {
             system::ignore_sigpipe();
             relay::run()
@@ -1367,6 +1462,13 @@ fn configure(config: &std::path::Path, no_apply: bool) -> Result<()> {
     {
         eprintln!("{}", ui::red(&text));
     }
+    if act.enabled
+        && let Some(running) = held_links::running_appliance()
+    {
+        for refusal in bond_zones::refusals_here(&running, Some(&running)) {
+            eprintln!("{}", ui::red(&refusal));
+        }
+    }
 
     if std::io::stdin().is_terminal() {
         eprintln!("{}", ui::bold("Sentinel configuration mode"));
@@ -1500,14 +1602,14 @@ fn refresh_firewall() -> Result<()> {
     // the lock released again.
     for attempt in 0..2 {
         if let Ok(source) = firewall_refresh_source(saved, running)
-            && let Ok(intent) = Appliance::load_lenient(source)
+            && let Ok(intent) = Appliance::load_own(source)
         {
             repl::refresh_groups(&intent);
         }
         let lock = system::apply_lock()?;
         let source = firewall_refresh_source(saved, running)?;
         if attempt == 0
-            && let Ok(intent) = Appliance::load_lenient(source)
+            && let Ok(intent) = Appliance::load_own(source)
             && !(feed::unfetched(&intent).is_empty() && domain::unresolved(&intent).is_empty())
         {
             drop(lock);
@@ -1531,14 +1633,10 @@ fn refresh_firewall_locked() -> Result<()> {
         );
         return Ok(());
     }
-    let source = firewall_refresh_source(
-        std::path::Path::new(DEFAULT_CONFIG),
-        std::path::Path::new(session::Session::RUNNING),
-    )?;
-    // `apply` takes the same reentrant lock, so source selection, compile and
-    // reload cannot race a normal CLI/API apply or running-snapshot publisher.
-    apply(
-        source,
+    // The lock is held from the choice of the source to the reload, so neither
+    // can race a normal CLI/API apply or running-snapshot publisher.
+    apply_candidate(
+        &running_intent()?,
         std::path::Path::new(repl::DEFAULT_VELSTRA_OUT),
         Some(repl::DEFAULT_UNIT),
     )
@@ -1558,13 +1656,9 @@ fn firewall_refresh_source<'a>(
     }
 }
 
-/// Compile the appliance config, atomically install the Velstra agent config at
-/// `out`, and (if given) reload the systemd `unit` running the data plane.
-fn apply(file: &std::path::Path, out: &std::path::Path, reload: Option<&str>) -> Result<()> {
-    let _lock = system::apply_lock()?;
-    apply_candidate(&Appliance::load(file)?, out, reload)
-}
-
+/// Compile a configuration, atomically install the Velstra agent config at `out`,
+/// and (if given) reload the systemd `unit` running the data plane.
+///
 /// Caller holds apply.lock and either admitted this exact candidate or selected
 /// authoritative installed intent for an automatic refresh. Do not reread a
 /// user file after admission: it could have changed in between.
@@ -1601,7 +1695,7 @@ fn install_compiled(
     if let Some(w) = clock::schedule_warning(appliance) {
         eprintln!("warning: {w}");
     }
-    let rendered = compile::compile(appliance).to_toml()?;
+    let rendered = filled_groups::render(appliance)?;
     let previous = std::fs::read(out).ok();
     if skip_unchanged && previous.as_deref() == Some(rendered.as_bytes()) {
         return Ok(false);
@@ -1670,10 +1764,30 @@ fn identity_reconcile() -> Result<()> {
 
 /// The configuration in force, as the periodic refresh reads it.
 fn running_intent() -> Result<Appliance> {
-    Appliance::load(firewall_refresh_source(
-        std::path::Path::new(DEFAULT_CONFIG),
-        std::path::Path::new(session::Session::RUNNING),
-    )?)
+    let saved = std::path::Path::new(DEFAULT_CONFIG);
+    let running = std::path::Path::new(session::Session::RUNNING);
+    intent_in_force(saved, running)
+}
+
+/// RUNNING, else the saved file as the boot applied it: until the first commit
+/// that is what the box runs, a value this version refuses included.
+fn intent_in_force(saved: &std::path::Path, running: &std::path::Path) -> Result<Appliance> {
+    let source = firewall_refresh_source(saved, running)?;
+    if source == saved {
+        Appliance::load_own(source)
+    } else {
+        Appliance::load(source)
+    }
+}
+
+/// A configuration named on the command line. The box's own is read as the box
+/// runs it, any other one strictly.
+fn load_named(path: &std::path::Path) -> Result<Appliance> {
+    if path == saved_config_path() {
+        Appliance::load_own(path)
+    } else {
+        Appliance::load(path)
+    }
 }
 
 /// The running firewall as [`identity::sessions`] updates it: the live
@@ -1776,19 +1890,26 @@ fn apply_boot(
     if let Some(warning) = redact::stored_marker_warning(&selected) {
         eprintln!("warning: {warning}");
     }
+    // The agent does not run yet.
+    for refusal in bond_zones::refusals_here(&selected, None) {
+        journal::note(journal::Severity::Error, "sentinel-boot", &refusal);
+    }
+
+    // Rules with a schedule are compiled for the local time.
+    net::apply_timezone(&appliance);
 
     // Compile BOTH configs before writing either, so a compile error can't leave
     // a half-seeded system (velstra written, wren missing). Rendering is pure and
     // has no side effects, so this is the cheap point to fail atomically.
-    let rendered = compile::compile(&appliance)
-        .to_toml()
-        .context("compiling firewall config")?;
+    let rendered = filled_groups::render(&appliance)?;
     let wren_rendered = wren::compile_wren(&appliance)
         .to_toml()
         .context("compiling routing config")?;
 
     net::preflight_login_accounts(&appliance)?;
     system::write_compiled(out, rendered.as_bytes())?;
+    // The data plane starts after this unit.
+    vlan_tags::keep(&appliance);
 
     // Routing: seed the Wren config too (the daemon starts after, so no reload).
     system::write_compiled(wren_out, wren_rendered.as_bytes())?;
@@ -2097,7 +2218,7 @@ fn local_update_pubkey(flag: Option<&str>) -> Option<String> {
     if let Some(k) = flag {
         return Some(k.to_string());
     }
-    if let Ok(appliance) = Appliance::load(saved_config_path().as_path()) {
+    if let Ok(appliance) = Appliance::load_own(saved_config_path().as_path()) {
         // The ACTIVE channel's key, resolved the same way `update check` would
         // — a box subscribed to a channel verifies local images against that
         // channel's key, not against whichever entry happens to come first.
@@ -2125,8 +2246,7 @@ const DEFAULT_RELEASE_KEY: &str = "/etc/sentinel/release.pem";
 /// exactly is missing.
 fn load_update_channel() -> Result<config::UpdateChannel> {
     let saved = saved_config_path();
-    let path = saved.as_path();
-    let appliance = Appliance::load(path)?;
+    let appliance = Appliance::load_own(&saved)?;
     appliance
         .update
         .ok_or_else(|| {
@@ -2672,6 +2792,7 @@ fn show_zones() -> Result<()> {
     // optional and may name a zone no interface is in — that block simply has
     // no effect, and saying so is more useful than hiding it.
     let mut names: Vec<String> = a.interfaces.iter().filter_map(|i| i.zone.clone()).collect();
+    names.extend(session_links::zones(&a).map(str::to_owned));
     names.extend(a.firewall_zone_names());
     names.sort();
     names.dedup();
@@ -2698,11 +2819,15 @@ fn show_zones() -> Result<()> {
             ),
         };
         println!("zone {name}");
-        if members.is_empty() {
+        let sessions = session_links::members(&a, name);
+        if members.is_empty() && sessions.is_empty() {
             println!("    interfaces  (none — this zone has a posture but no members,");
             println!("                 so nothing is in it and no rule may name it)");
-        } else {
+        } else if !members.is_empty() {
             println!("    interfaces  {}", members.join(", "));
+        }
+        if !sessions.is_empty() {
+            println!("    sessions    {}", sessions.join(", "));
         }
         println!("    default     {action}  ({source})");
         println!(
@@ -2927,8 +3052,10 @@ fn show_multiwan() -> Result<()> {
 /// switched off. Silent when the running configuration cannot be read.
 fn show_held_links() {
     if let Some(appliance) = held_links::running_appliance() {
-        let dark = held_links::dark(&appliance, held_links::link_down);
+        // A radio or a modem is named below, with its reason.
+        let dark = held_links::dark(&appliance, held_links::link_down, |_| false);
         print!("{}", held_links::show_lines(&dark));
+        print!("{}", hook_wait::show_lines(&appliance));
     }
 }
 
@@ -2961,6 +3088,11 @@ fn show_op(args: &[String]) -> Result<()> {
                     "factory default; the first-boot configuration found was refused: {why}"
                 );
                 println!("config:     {}", ui::red(&text));
+            }
+            if let Some(running) = held_links::running_appliance() {
+                for refusal in bond_zones::refusals_here(&running, Some(&running)) {
+                    println!("config:     {}", ui::red(&refusal));
+                }
             }
             print!("firewall:   ");
             run_show(&system::bin("systemctl"), &["is-active", "velstra.service"])?;
@@ -3042,7 +3174,7 @@ fn show_op(args: &[String]) -> Result<()> {
         ["ha"] => {
             let mut status: serde_json::Value = serde_json::from_str(&velstra::query("ha-status")?)
                 .context("reading the data plane's HA status")?;
-            if let Ok(config) = config::Appliance::load(&saved_config_path())
+            if let Ok(config) = config::Appliance::load_own(&saved_config_path())
                 && let Some(ha) = config.system.ha.filter(|h| h.enabled)
             {
                 status["configured_mode"] = ha.mode.as_str().into();
@@ -3779,7 +3911,7 @@ fn alert_unit(unit: &str, config: &std::path::Path) -> Result<()> {
         );
         return Ok(());
     }
-    let a = match Appliance::load(config) {
+    let a = match Appliance::load_own(config) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("alert: could not read {}: {e:#}", config.display());
@@ -4208,9 +4340,15 @@ fn config_cmd(action: ConfigAction) -> Result<()> {
             print!("{}", config::EXAMPLE);
             Ok(())
         }
-        ConfigAction::Check { file, live } => {
+        ConfigAction::Check {
+            file,
+            live,
+            as_booted: true,
+        } => check_as_booted(&file, live),
+        ConfigAction::Check { file, live, .. } => {
             let appliance = Appliance::load(&file)?;
             bfd::refuse_unusable_keys(&appliance)?;
+            session_links::refuse_unusable(&appliance)?;
             compile::check_capacity(&appliance)?;
             // The same verdict commit, save and the boot seed ask for.
             match agent_contract::check(&appliance)? {
@@ -4264,6 +4402,22 @@ fn config_cmd(action: ConfigAction) -> Result<()> {
     }
 }
 
+/// Whether this image can run the box's saved configuration, which is another
+/// question than whether a commit would admit it.
+fn check_as_booted(file: &std::path::Path, live: bool) -> Result<()> {
+    let (appliance, notes) = Appliance::load_for_verdict(file)?;
+    compile::check_capacity(&appliance)?;
+    agent_contract::check(&appliance)?;
+    if live {
+        net::validate_present_interfaces(&appliance, &system::discover_interfaces())?;
+    }
+    for note in notes {
+        eprintln!("warning: {}", note.message);
+    }
+    print!("{}", appliance.to_toml()?);
+    Ok(())
+}
+
 /// Connect to a Velstra controller and print its ports — a working first use of
 /// the shared `velstra-proto` wire types.
 /// Gather this box's counters and hand them to a controller.
@@ -4281,7 +4435,7 @@ async fn report(
     let node_id = node.unwrap_or_else(system::current_hostname);
     let interfaces = metrics::interface_counters().unwrap_or_default();
     let firewall = velstra::parse_stats(&velstra::query("stats").unwrap_or_default());
-    let rules = match Appliance::load(config) {
+    let rules = match load_named(config) {
         Ok(appliance) => {
             let compiled = compile::compile(&appliance);
             let flows = compile::parse_flows(

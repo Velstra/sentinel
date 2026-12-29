@@ -19,6 +19,8 @@ OTHER = "other"
 # `sentinel config check --live` names this when the saved configuration is
 # valid but this box lacks a configured NIC.
 MISSING_NICS = b"configured physical interfaces are missing"
+# And this when the file holds a setting this image does not know.
+UNKNOWN = b"not a setting this version of Sentinel knows"
 
 
 def trial_boot(path: Path = BOOT_COUNT, uki_directory: Path = Path("/boot/EFI/Linux"),
@@ -106,13 +108,23 @@ def query(path: str, request: bytes | None = None) -> bytes:
 def link_failures(desired: dict, compiled: dict, links: list[dict]) -> list[str]:
     actual = {link["ifname"]: link for link in links}
     failures = []
+    # A PPPoE line has a device only while the provider answers.
+    offline = {interface["name"] for interface in desired.get("interface", [])
+               if interface.get("type") == "pppoe" and interface["name"] not in actual}
+    # The program of a radio or a modem takes its link down for reasons of its own.
+    own_program = {interface["name"] for interface in desired.get("interface", [])
+                   if "wireless" in interface or "wwan" in interface}
     for interface in desired.get("interface", []):
         if interface.get("disabled", False):
             continue
         name = interface["name"]
+        if name in offline:
+            continue
         if name not in actual:
             failures.append(f"{name}: configured interface is missing")
             continue
+        if name in own_program and "UP" not in actual[name].get("flags", []):
+            continue  # It gets its addresses when it comes up.
         addresses = actual[name].get("addr_info", [])
         for field in ("address", "address6"):
             value = interface.get(field)
@@ -127,6 +139,8 @@ def link_failures(desired: dict, compiled: dict, links: list[dict]) -> list[str]
                 failures.append(f"{name}: configured {field} is not reconciled")
     for interface in compiled.get("interface", []):
         name = interface["name"]
+        if name in offline:
+            continue
         link = actual.get(name, {})
         xdp = link.get("xdp", {})
         # Pinned iproute2 uses numeric mode (1=driver, 2=generic, 3=offload),
@@ -134,7 +148,8 @@ def link_failures(desired: dict, compiled: dict, links: list[dict]) -> list[str]
         program = xdp.get("prog", {}).get("id", 0)
         if xdp.get("mode") not in (1, 2, 3) or type(program) is not int or program <= 0:
             failures.append(f"{name}: XDP attachment is missing")
-        if interface.get("activate", False) and "UP" not in link.get("flags", []):
+        if (interface.get("activate", False) and name not in own_program
+                and "UP" not in link.get("flags", [])):
             failures.append(f"{name}: link is still held down")
     return failures
 
@@ -183,6 +198,13 @@ def pending(desired: dict, compiled: dict, systemctl: str, ip: str,
     return failures
 
 
+def rendered(sentinel: str, config: Path, runtime: Path) -> dict:
+    """What `config` renders to, with the groups `runtime` was filled with."""
+    result = subprocess.run([sentinel, "compile", "--filled-like", str(runtime), str(config)],
+                            capture_output=True, timeout=15, check=True)
+    return tomllib.loads(result.stdout.decode())
+
+
 def verify(config: Path, runtime: Path, sentinel: str, systemctl: str,
            ip: str, timeout: float) -> bool:
     return assess(config, runtime, sentinel, systemctl, ip, timeout) is None
@@ -192,7 +214,9 @@ def assess(config: Path, runtime: Path, sentinel: str, systemctl: str,
            ip: str, timeout: float) -> str | None:
     """None when the boot is healthy, else the failure class."""
     original = config.read_bytes()
-    result = subprocess.run([sentinel, "config", "check", "--live", str(config)],
+    # As this image boots the file, not as a commit would admit it: a value a
+    # newer version refuses is reported by the boot and does not undo an update.
+    result = subprocess.run([sentinel, "config", "check", "--live", "--as-booted", str(config)],
                             capture_output=True, timeout=15, check=False)
     if result.returncode:
         stderr = result.stderr or b""
@@ -202,18 +226,27 @@ def assess(config: Path, runtime: Path, sentinel: str, systemctl: str,
             print("boot health: " + line[line.index(MISSING_NICS):].decode(errors="replace")
                   + " (`show interfaces` lists the NICs this box has)", file=sys.stderr)
             return HARDWARE
+        for line in stderr.splitlines():
+            if UNKNOWN in line:
+                # Names of settings only. The boot has printed them as well.
+                print("boot health: the saved configuration has an "
+                      + line[line.find(b"unknown field"):].decode(errors="replace")
+                      + ". Remove it, or `commit` and `save` on the image that is to stay "
+                      "(which leaves it out where it is not known), then update again",
+                      file=sys.stderr)
+                return OTHER
         print("boot health: saved configuration failed validation", file=sys.stderr)
         return OTHER
-    result = subprocess.run([sentinel, "compile", str(config)],
-                            capture_output=True, timeout=15, check=True)
-    desired = tomllib.loads(original.decode())
-    compiled = tomllib.loads(result.stdout.decode())
+    desired = tomllib.loads(result.stdout.decode())
     deadline = time.monotonic() + timeout
     while True:
         if config.read_bytes() != original:
             print("boot health: configuration changed during assessment", file=sys.stderr)
             return OTHER
         try:
+            # Rendered anew each time: a group refresh, a VPN session or a
+            # schedule can change the runtime while this waits.
+            compiled = rendered(sentinel, config, runtime)
             failures = pending(desired, compiled, systemctl, ip, runtime)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             # Never echo raw tool output: it may contain configuration secrets.

@@ -237,6 +237,8 @@ pkgs.testers.runNixOSTest {
         core.wait_until_succeeds(f"test -s /tmp/{name}.pcap", timeout=10)
 
     def stop_capture():
+        # The last frames can still be on their way to the file.
+        core.sleep(2)
         # Matched by process name: `pgrep -f` would find the shell running it.
         core.succeed("pkill -INT -x tshark")
         core.wait_until_succeeds("! pgrep -x tshark && ! pgrep -x dumpcap", timeout=20)

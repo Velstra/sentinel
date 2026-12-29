@@ -367,24 +367,24 @@ pub fn unit_active(unit: &str) -> bool {
 /// `restart` (not reload) is used deliberately: adding/removing a
 /// `DNSStubListenerExtra=` listener requires resolved to re-bind its sockets,
 /// which a reload (SIGHUP) does not do. Callers gate this to `ApplyMode::Live`
-/// only — at boot the drop-in is written and resolved reads it on its own start
-/// (a restart from the pre-networkd sentinel-boot would deadlock).
+/// only: the pre-networkd sentinel-boot must not wait for a service, so its unit
+/// queues the restart of resolved, which runs before it, without waiting.
 pub fn reload_resolved() -> Result<()> {
     service_restart("systemd-resolved.service")
 }
 
 /// Restart chrony so a freshly written confdir drop-in takes effect. A restart
 /// (not reload) is used because chrony only reloads *sources* live; `server` /
-/// `allow` directives in a confdir file are applied on start. Live-mode only
-/// (see [`reload_resolved`]).
+/// `allow` directives in a confdir file are applied on start. Live-mode only: at
+/// boot chronyd starts after the drop-in is written.
 pub fn reload_chrony() -> Result<()> {
     service_restart("chronyd.service")
 }
 
 /// Restart dnsmasq so a freshly written conf-dir drop-in takes effect (new
 /// `interface=`/`server=`/`address=` lines need a re-read + re-bind, which a
-/// SIGHUP does not fully do for interface bindings). Live-mode only (see
-/// [`reload_resolved`]).
+/// SIGHUP does not fully do for interface bindings). Live-mode only: at boot
+/// dnsmasq starts after the drop-in is written.
 pub fn reload_dnsmasq() -> Result<()> {
     service_restart("dnsmasq.service")
 }
@@ -1727,6 +1727,14 @@ pub fn ignore_sigpipe() {
     }
 }
 
+/// Whether systemd reports the unit as active. Needs no privilege.
+pub(crate) fn service_active(unit: &str) -> bool {
+    Command::new(bin("systemctl"))
+        .args(["is-active", "--quiet", unit])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub fn service_restart(unit: &str) -> Result<()> {
     run_priv("systemctl", &["restart", unit])
 }
@@ -2058,6 +2066,9 @@ fn curl_request_with_header(
         "-f".into(),
         "--max-time".into(),
         timeout_secs.to_string(),
+        // An answer may take longer than it takes to see that nobody is there.
+        "--connect-timeout".into(),
+        timeout_secs.min(10).to_string(),
         "--max-filesize".into(),
         "8388608".into(),
         "-X".into(),
@@ -2278,8 +2289,25 @@ pub fn curl_get_plain(url: &str, timeout_secs: u32) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub fn curl_put_config(url: &str, token: &str, body_file: &Path, pin: Option<&str>) -> Result<()> {
-    curl_request(url, Some(token), "PUT", Some(body_file), 10, pin).map(|_| ())
+/// How long the receiver of a configuration may take to answer: it applies it first, and
+/// then waits a moment for static routes that are not in use yet.
+const CONFIG_ACK_SECS: u32 = 20;
+
+/// Send a configuration and return the receiver's answer.
+pub fn curl_put_config(
+    url: &str,
+    token: &str,
+    body_file: &Path,
+    pin: Option<&str>,
+) -> Result<String> {
+    curl_request(
+        url,
+        Some(token),
+        "PUT",
+        Some(body_file),
+        CONFIG_ACK_SECS,
+        pin,
+    )
 }
 
 /// Make systemd re-read unit files after Sentinel wrote/removed one under

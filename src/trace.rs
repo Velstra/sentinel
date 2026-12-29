@@ -25,7 +25,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::compile::{Policy, PortRule, VelstraConfig, compile};
-use crate::config::Appliance;
+use crate::config::{Appliance, Interface};
 
 /// The packet being asked about, as it arrives on the box.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,9 +122,32 @@ pub fn trace_holding(
     held: &[(String, IpAddr)],
 ) -> anyhow::Result<Trace> {
     let cfg = compile(appliance);
+    let appliance = &with_session_links(appliance, &q.in_interface);
     let mut walk = Walk::new(appliance, &cfg, q)?;
     walk.held = held.to_vec();
     walk.run()
+}
+
+/// The configuration with one link of each server for VPN clients or PPPoE
+/// subscribers, holding the addresses of its sessions, as the box looks while
+/// somebody is logged in. It is the link `asked` for, if that is one of them.
+fn with_session_links(appliance: &Appliance, asked: &str) -> Appliance {
+    let mut with = appliance.clone();
+    for server in crate::session_links::filtered(appliance) {
+        let mut links = server.links(appliance);
+        let first = links.next();
+        let Some(name) = links.find(|link| link == asked).or(first) else {
+            continue;
+        };
+        // A link has one address, so one entry for each network.
+        with.interfaces
+            .extend(server.networks.iter().map(|network| {
+                let link =
+                    serde_json::json!({ "name": name, "zone": server.zone, "address": network });
+                serde_json::from_value::<Interface>(link).expect("an interface needs only its name")
+            }));
+    }
+    with
 }
 
 /// Whether an ICMPv6 message of `kind` from `src` is link control the data
@@ -275,6 +298,21 @@ impl<'a> Walk<'a> {
             );
             return Outcome::Final("drop", "interface disabled".into());
         }
+        if iface.zone.is_none() && self.cfg.interfaces.iter().any(|i| i.name == iface.name) {
+            let default = self.cfg.default_action;
+            self.step(
+                "ingress",
+                format!(
+                    "{} is the link of a session whose server has no zone, so the default \
+                     action of the firewall holds ({default})",
+                    iface.name
+                ),
+            );
+            return match default {
+                "pass" => Outcome::Continue,
+                refused => Outcome::Final(refused, "default".into()),
+            };
+        }
         let Some(zone) = iface.zone.clone() else {
             self.step(
                 "ingress",
@@ -329,10 +367,12 @@ impl<'a> Walk<'a> {
 
     /// uRPF: is the source reachable back through the link it arrived on?
     fn source_validation(&mut self) -> Outcome {
-        let Some(policy) = self.policy() else {
-            return Outcome::Continue;
+        let own = |i: &crate::compile::Interface| i.strict_source && i.name == self.q.in_interface;
+        let mode = if self.cfg.interfaces.iter().any(own) {
+            "strict"
+        } else {
+            self.policy().map_or("disable", |p| p.source_validation)
         };
-        let mode = policy.source_validation;
         if mode == "disable" || mode.is_empty() {
             return Outcome::Continue;
         }
@@ -1191,6 +1231,51 @@ to = "10.9.0.10:80"
             },
         )
         .unwrap()
+    }
+
+    /// VPN clients are asked about like everybody else, in both directions.
+    #[test]
+    fn a_session_link_has_the_zone_of_its_server() {
+        let server = "[[pki.ca]]\nname = \"ca\"\ncommon-name = \"ca\"\n\
+                      [[pki.certificate]]\nname = \"vpn\"\nca = \"ca\"\ncommon-name = \"vpn\"\n\
+                      [[rule]]\nname = \"vpn-web\"\nfrom = \"people\"\nproto = \"tcp\"\nport = 443\naction = \"accept\"\n\
+                      [vpn.openconnect]\ncertificate = \"vpn\"\npool = \"10.99.0.0/24\"\nzone = \"people\"\n\
+                      [[vpn.openconnect.user]]\nname = \"a\"\npassword = \"pw\"\n";
+        let zoned = format!("{BOX}\n{server}");
+        let ask = |toml: &str, iface: &str, src: &str, dst: &str, port| {
+            let query = Query {
+                in_interface: iface.into(),
+                proto: "tcp".into(),
+                src: src.parse().unwrap(),
+                dst: dst.parse().unwrap(),
+                port,
+                src_mac: None,
+                icmp_type: None,
+            };
+            trace(&Appliance::from_toml(toml).unwrap(), &query)
+        };
+        let found = ask(&zoned, "vpn05", "10.99.0.9", "10.0.0.5", 443).unwrap();
+        assert_eq!((found.verdict, &*found.decided_by), ("pass", "vpn-web"));
+        assert_eq!(found.ingress_zone.as_deref(), Some("people"));
+        let refused = ask(&zoned, "vpn00", "10.99.0.9", "10.0.0.5", 22).unwrap();
+        assert_eq!(refused.verdict, "drop");
+        // Only from the addresses of its sessions, although the zone asks for nothing.
+        let forged = ask(&zoned, "vpn00", "10.0.0.7", "10.0.0.5", 443).unwrap();
+        assert_eq!(
+            (forged.verdict, &*forged.decided_by),
+            ("drop", "source validation")
+        );
+        let back = ask(&zoned, "lan0", "10.0.0.5", "10.99.0.9", 80).unwrap();
+        assert_eq!(back.egress_zone.as_deref(), Some("people"));
+
+        // Without a zone, the default action of the firewall.
+        let bare = zoned
+            .replace("zone = \"people\"\n", "")
+            .replace("from = \"people\"", "from = \"lan\"");
+        let refused = ask(&bare, "vpn00", "10.99.0.9", "10.0.0.5", 443).unwrap();
+        assert_eq!((refused.verdict, &*refused.decided_by), ("drop", "default"));
+        // Not a session's name.
+        assert!(ask(&zoned, "vpn0128", "10.99.0.9", "10.0.0.5", 443).is_err());
     }
 
     /// HA-01/DP-16/PROV-03: `to firewall` reaches what the box holds live, a

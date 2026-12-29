@@ -95,6 +95,8 @@ export interface Pending {
   recovery_attempts?: number;
   /** Recovery gave up; only an explicit accept (or a reboot) ends it. */
   recovery_failed?: boolean;
+  /** Static routes of the applied configuration that are not in use. */
+  warnings?: string[];
 }
 export interface SystemUnit {
   unit: string;

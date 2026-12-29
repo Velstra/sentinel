@@ -37,3 +37,5 @@ target/
 /example-appliance.transaction.lock
 /premium-audit.json
 __pycache__/
+# Written by tests/console when it runs.
+/screenshots/

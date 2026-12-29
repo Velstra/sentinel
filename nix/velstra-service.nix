@@ -147,6 +147,13 @@ in
         ${cfg.sentinel}/bin/sentinel apply-boot \
           --config /var/lib/sentinel/appliance.toml \
           --out /run/sentinel/velstra.toml
+        # resolved runs since sysinit.target, before this unit, so it has not
+        # read the upstreams written above and asks its built-in public servers.
+        # Queued, not waited for: nothing here may wait for another service.
+        if [ -e /run/systemd/resolved.conf.d/10-sentinel-dns.conf ]; then
+          systemctl --no-block try-restart systemd-resolved.service \
+            || echo "<3>the box's own resolver does not use the configured upstreams"
+        fi
       '';
     };
 
@@ -190,6 +197,27 @@ in
         TimeoutStartSec = 300;
         StandardError = "journal+console";
         ExecStart = "${cfg.sentinel}/bin/sentinel boot-verify --config /var/lib/sentinel/appliance.toml";
+      };
+    };
+
+    # Say it once to the configured alert targets when the boot could not apply
+    # the saved configuration as written. No unit failed, so OnFailure= is
+    # silent. Not a oneshot: multi-user.target must not wait for the network, and
+    # a notice that reaches nobody is not a failed boot (`-`).
+    systemd.services.sentinel-boot-notice = {
+      description = "Alert about saved settings this image could not apply";
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "sentinel-boot.service"
+        "sentinel-boot-late.service"
+      ];
+      unitConfig = {
+        ConditionPathExists = "/run/sentinel/boot-legacy.json";
+        RequiresMountsFor = [ "/var/lib/sentinel" ];
+      };
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "-${cfg.sentinel}/bin/sentinel boot-notice --config /var/lib/sentinel/appliance.toml";
       };
     };
 

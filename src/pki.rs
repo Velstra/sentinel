@@ -297,6 +297,7 @@ fn subject(cn: &str, org: Option<&str>) -> String {
 /// The x509 v3 extension file for a leaf: a non-CA cert with the usage-derived
 /// extended key usage and the subject alternative names. Each SAN has passed
 /// [`crate::config::validate_san`], so it is already a safe `DNS:`/`IP:` token.
+/// A server certificate without any gets its common name.
 fn extfile_body(cert: &Certificate) -> String {
     let eku = match cert.usage.as_deref() {
         Some("client") => "clientAuth",
@@ -307,13 +308,28 @@ fn extfile_body(cert: &Certificate) -> String {
     s.push_str("basicConstraints = CA:FALSE\n");
     s.push_str("keyUsage = critical, digitalSignature, keyEncipherment\n");
     s.push_str(&format!("extendedKeyUsage = {eku}\n"));
-    if !cert.subject_alt_names.is_empty() {
-        s.push_str(&format!(
-            "subjectAltName = {}\n",
-            cert.subject_alt_names.join(", ")
-        ));
+    let names = if cert.subject_alt_names.is_empty() && eku == "serverAuth" {
+        common_name_as_san(&cert.common_name).into_iter().collect()
+    } else {
+        cert.subject_alt_names.clone()
+    };
+    if !names.is_empty() {
+        s.push_str(&format!("subjectAltName = {}\n", names.join(", ")));
     }
     s
+}
+
+/// The common name of a server as a subject alternative name: clients look for
+/// the host there and not in the subject (RFC 9525 §2). `None` for one that is
+/// neither an address nor a host name, such as `Example VPN`.
+fn common_name_as_san(common_name: &str) -> Option<String> {
+    let tag = if common_name.parse::<std::net::IpAddr>().is_ok() {
+        "IP"
+    } else {
+        "DNS"
+    };
+    let san = format!("{tag}:{common_name}");
+    crate::config::validate_san(&san).is_ok().then_some(san)
 }
 
 /// Render the ACME account descriptor to `acme/account.conf` when an account is
@@ -411,6 +427,46 @@ mod tests {
         let body = extfile_body(&cert(Some("client"), &[]));
         assert!(body.contains("extendedKeyUsage = clientAuth"), "{body}");
         assert!(!body.contains("subjectAltName"), "{body}");
+    }
+
+    fn named(usage: Option<&str>, common_name: &str) -> String {
+        extfile_body(&Certificate {
+            common_name: common_name.into(),
+            ..cert(usage, &[])
+        })
+    }
+
+    #[test]
+    fn a_server_certificate_without_names_gets_its_common_name() {
+        for usage in [None, Some("server")] {
+            for (common_name, san) in [
+                ("vpn.example.com", "DNS:vpn.example.com"),
+                ("fw", "DNS:fw"),
+                ("10.0.0.1", "IP:10.0.0.1"),
+                ("2001:db8::1", "IP:2001:db8::1"),
+            ] {
+                let body = named(usage, common_name);
+                let line = format!("\nsubjectAltName = {san}\n");
+                assert!(body.contains(&line), "{common_name}: {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_common_name_that_is_no_host_stays_out_of_the_names() {
+        for common_name in ["Example VPN", "vpn, DNS:other.example.com", "a:b"] {
+            let body = named(None, common_name);
+            assert!(!body.contains("subjectAltName"), "{common_name}: {body}");
+        }
+    }
+
+    #[test]
+    fn names_that_are_set_are_the_only_ones() {
+        let body = extfile_body(&cert(None, &["DNS:www.example.com"]));
+        assert!(
+            body.contains("\nsubjectAltName = DNS:www.example.com\n"),
+            "{body}"
+        );
     }
 
     #[test]

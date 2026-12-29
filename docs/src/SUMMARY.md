@@ -1,6 +1,8 @@
 # Summary
 
 [Sentinel operator guide](introduction.md)
+[Release notes 1.1.0](release-notes-1.1.0.md)
+[Release notes 1.0.9](release-notes-1.0.9.md)
 [Release notes 1.0.8](release-notes-1.0.8.md)
 [Release notes 1.0.7](release-notes-1.0.7.md)
 [Release notes 1.0.6](release-notes-1.0.6.md)

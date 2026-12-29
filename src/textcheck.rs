@@ -231,10 +231,11 @@ pub(crate) enum Screen {
 }
 
 /// Screen a received TOML document. `Ok(None)`: nothing to do, parse the text
-/// as it is. `Ok(Some(json))`: the document as JSON with every forbidden
-/// character replaced by a space (only with [`Screen::Neutralise`]). A text that
-/// is not TOML at all is left to the real parser, which says why far better.
-pub(crate) fn screen_toml(text: &str, mode: Screen) -> Result<Option<String>> {
+/// as it is. `Ok(Some(..))`: the document as JSON with every forbidden
+/// character replaced by a space, and a message for each value that changed
+/// (only with [`Screen::Neutralise`]). A text that is not TOML at all is left
+/// to the real parser, which says why far better.
+pub(crate) fn screen_toml(text: &str, mode: Screen) -> Result<Option<(String, Vec<String>)>> {
     let Ok(doc) = toml::from_str::<toml::Value>(text) else {
         return Ok(None);
     };
@@ -242,14 +243,14 @@ pub(crate) fn screen_toml(text: &str, mode: Screen) -> Result<Option<String>> {
 }
 
 /// [`screen_toml`] for a JSON document.
-pub(crate) fn screen_json(text: &str, mode: Screen) -> Result<Option<String>> {
+pub(crate) fn screen_json(text: &str, mode: Screen) -> Result<Option<(String, Vec<String>)>> {
     let Ok(doc) = serde_json::from_str::<Value>(text) else {
         return Ok(None);
     };
     screen_value(doc, mode)
 }
 
-fn screen_value(mut doc: Value, mode: Screen) -> Result<Option<String>> {
+fn screen_value(mut doc: Value, mode: Screen) -> Result<Option<(String, Vec<String>)>> {
     let findings = scan(&doc);
     let Some(first) = findings.first() else {
         return Ok(None);
@@ -259,15 +260,18 @@ fn screen_value(mut doc: Value, mode: Screen) -> Result<Option<String>> {
     }
     let mut changed = Vec::new();
     sanitize(&mut doc, &Path::default(), &mut changed);
-    for finding in &changed {
-        eprintln!(
-            "error: {finding}. The saved configuration predates this rule; each such \
-             character was replaced by a space so the appliance still comes up and can be \
-             configured. The next commit saves the replacement; `config check` refuses the \
-             saved file until then."
-        );
-    }
-    Ok(Some(serde_json::to_string(&doc)?))
+    let said = changed
+        .iter()
+        .map(|finding| {
+            format!(
+                "{finding}. The saved configuration predates this rule; each such character \
+                 was replaced by a space so the appliance still comes up and can be \
+                 configured. The next commit saves the replacement; `config check` refuses \
+                 the saved file until then."
+            )
+        })
+        .collect();
+    Ok(Some((serde_json::to_string(&doc)?, said)))
 }
 
 /// Render-time guard: refuse to write `value` into a generated file when it
@@ -385,7 +389,7 @@ mod tests {
     fn refuse_mode_refuses_and_neutralise_mode_replaces_with_spaces() {
         let text = "[services.ssh]\nloglevel = \"INFO\\nAuthorizedKeysCommand x\"\n";
         assert!(screen_toml(text, Screen::Refuse).is_err());
-        let fixed = screen_toml(text, Screen::Neutralise).unwrap().unwrap();
+        let (fixed, _) = screen_toml(text, Screen::Neutralise).unwrap().unwrap();
         let doc: Value = serde_json::from_str(&fixed).unwrap();
         assert_eq!(
             doc["services"]["ssh"]["loglevel"],

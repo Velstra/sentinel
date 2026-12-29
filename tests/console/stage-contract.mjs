@@ -35,12 +35,16 @@ const GROUPS = [
   ["routing", "bgp", "bgpglobal", "protocols bgp", [
     ["local-as", ["65002", "65010"]], ["router-id", ["192.0.2.1"]],
     ["hold-time", ["90"]], ["multipath", ["2", "4"]],
-    ["ebgp-require-policy", ["true", "false"]],
+    ["ebgp-require-policy", ["true", "false"]], ["fast-external-failover", ["false", "true"]],
   ]],
   ["routing", "ospf", "igp-ospf", "protocols ospf", [
     ["cost", ["30", "55"]], ["network-type", ["broadcast", "point-to-point"]],
     ["hello-interval", ["5"]], ["dead-interval", ["60"]],
     ["bfd", ["true", "false"]], ["graceful-restart", ["true", "false"]],
+  ]],
+  ["routing", "babel", "igp-babel", "protocols babel", [
+    ["max-neighbors", ["64"]], ["max-routes", ["5000", "20000"]],
+    ["max-routes-per-neighbor", ["1000"]],
   ]],
   ["routing", "ospf3", "igp-ospf3", "protocols ospf3", [
     ["cost", ["30"]], ["instance-id", ["7"]],
@@ -197,6 +201,8 @@ export async function stageContractTests(page) {
     await page.evaluate(`(async () => {
       staged = []; dirty.clear(); renderStaged();
       view = ${JSON.stringify(viewName)}; panel = null;
+      // A drawer that an earlier test left open covers a part of the form.
+      document.querySelectorAll(".card.addpanel:not(.hidden)").forEach((n) => n.classList.add("hidden"));
       ${tab ? `tabs[${JSON.stringify(viewName)}] = ${JSON.stringify(tab)};` : ""}
       await refresh();
     })()`);

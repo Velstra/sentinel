@@ -4,7 +4,9 @@
 #   PROV-02/HA-00  the seeded data filesystem grows without ext4 errors and the
 #                  first, counted boot is blessed (no trial boot burned);
 #   PROV-01        the seeded account, key and host key work over SSH;
-#   IMG-07         sentinel-boot-late does not sit out a wait-online timeout;
+#   IMG-07         sentinel-boot-late waits for the configured link only: it
+#                  ends soon after that link has its address, while a second
+#                  link that nobody configured stays offline;
 #   EDGE-03        no IKE socket without an IPsec configuration;
 #   IMG-11/IMG-03  the image names its release and ships no dev-key payloads.
 # Every check is evaluated and reported before the test fails, so one run
@@ -97,6 +99,8 @@ pkgs.testers.runNixOSTest {
     ];
     system.name = "machine";
     services.velstra.interface = lib.mkForce "eth0";
+    # The driver's second link stays unconfigured, so a wait for it never ends early.
+    systemd.network.networks."40-eth1".enable = false;
     virtualisation = {
       directBoot.enable = false;
       mountHostNixStore = false;
@@ -207,9 +211,19 @@ pkgs.testers.runNixOSTest {
       times = dict(line.split("=", 1) for line in machine.succeed(
           "systemctl show sentinel-boot-late.service -p InactiveExitTimestampMonotonic "
           "-p ActiveEnterTimestampMonotonic").split())
-      took = (int(times["ActiveEnterTimestampMonotonic"]) - int(times["InactiveExitTimestampMonotonic"])) / 1e6
+      started, ended = (int(times[key]) / 1e6 for key in ("InactiveExitTimestampMonotonic", "ActiveEnterTimestampMonotonic"))
+      # The unit starts before the agent has loaded, and the agent raises the
+      # link: how long that and DHCP take is the machine's speed. What the unit
+      # adds is the time from the address (or its own start, if later) to its end.
+      # Measured: 3 s, and 18 s when it also waits for the unconfigured link.
+      leases = [json.loads(line) for line in machine.succeed(
+          "journalctl -b -u systemd-networkd --no-pager -o json -g '^eth0: DHCPv4 address '").splitlines()]
+      addressed = int(leases[0]["__MONOTONIC_TIMESTAMP"]) / 1e6
+      after_address = ended - max(started, addressed)
+      print(f"IMG-07 boot-late started {started:.2f}, eth0 addressed {addressed:.2f}, ended {ended:.2f}", flush=True)
       wait = machine.succeed("journalctl -b --no-pager -o cat | grep -c 'Timeout occurred while waiting for network' || true").strip()
-      check("IMG-07 boot-late waits only for the configured link", took < 15 and wait == "0", (took, wait))
+      check("IMG-07 boot-late waits only for the configured link",
+            0 <= after_address < 10 and wait == "0", (after_address, wait))
       ike = machine.succeed("ss -Hlun '( sport = :500 or sport = :4500 )'").strip()
       check("EDGE-03 no IKE socket without an IPsec configuration", ike == "", ike)
       osrel = machine.succeed("cat /etc/os-release")
@@ -220,8 +234,8 @@ pkgs.testers.runNixOSTest {
       check("IMG-11 no ESP file dated after 2090", mtimes == "", mtimes)
       store = machine.succeed("ls /nix/store")
       check("IMG-04 the backported libcap and Suricata are the ones shipped",
-            "-libcap-2.78-lib" in store and "-suricata-8.0.7" in store and "-libcap-2.77" not in store
-            and "-suricata-8.0.3" not in store, [l for l in store.split() if "libcap" in l or "suricata" in l])
+            "-libcap-2.78-lib" in store and "-suricata-8.0.9" in store and "-libcap-2.77" not in store
+            and "-suricata-8.0.7" not in store, [l for l in store.split() if "libcap" in l or "suricata" in l])
       berkeley = [l for l in store.split() if re.fullmatch(r"[0-9a-z]{32}-db-[0-9].*", l)]
       tools = machine.execute("ip -V && ldapwhoami -VV 2>&1 | head -1 && sqlite3 -version 2>/dev/null; true")[1]
       check("IMG-04 no Berkeley DB ships and its former users still run",

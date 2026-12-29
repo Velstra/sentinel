@@ -438,7 +438,7 @@ fn snapshot(
 /// A fresh observation. Four child processes, each killed/reaped after two
 /// seconds; bounded output and an allow-list of properties prevent log leaks.
 pub fn collect(config_path: &Path) -> Value {
-    let appliance = crate::config::Appliance::load(config_path).ok();
+    let appliance = crate::config::Appliance::load_own(config_path).ok();
     let systemctl = crate::system::bin("systemctl");
     let failures = command(
         &systemctl,

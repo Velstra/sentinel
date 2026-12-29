@@ -18,11 +18,13 @@ const FACILITY_USER: u8 = 1 << 3;
 /// has stopped being one.
 const MAX_MESSAGE: usize = 4096;
 
-/// How loud the line is: an error, or an informational line that explains
-/// what an operation did along the way (a readiness retry on a starved box).
+/// How loud the line is: an error, something to look at that is no failure, or an
+/// informational line that explains what an operation did along the way (a
+/// readiness retry on a starved box).
 #[derive(Clone, Copy)]
 pub(crate) enum Severity {
     Error = 3,
+    Warning = 4,
     Info = 6,
 }
 
