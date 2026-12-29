@@ -307,11 +307,15 @@ in pkgs.testers.runNixOSTest {
       imports=[self.nixosModules.sentinel quietConsole];
       virtualisation.vlans=[3];virtualisation.memorySize=1536;
       # The witness writes each change of ownership to its disk before it
-      # answers, so a slow disk of the test host can delay a takeover by about two seconds.
-      # This check judges the takeover: the host does not flush this one drive.
-      # It therefore cannot show what a witness on a slow disk costs (see the
-      # known limitations in the release notes). ha-mixed-lease, which also
-      # restarts the witness, and ha-pair keep the real flush.
+      # answers, so a slow disk of the test host can delay a takeover by about
+      # two seconds. Every check of this file with a witness (witness,
+      # witness-synproxy, masquerade, wireguard, log-stall) judges the takeover,
+      # so the host does not flush this one drive.
+      # What that hides: with this setting no check bounds how long a takeover
+      # takes against a witness that really flushes. ha-mixed-lease and ha-pair
+      # keep the flush, but neither has such a bound. This is open: the witness
+      # syncs while it holds its lock, so every request waits for the disk. See
+      # the known limitations in the release notes.
       # The list is the default root drive with another cache mode.
       virtualisation.qemu.drives=lib.mkForce [{name="root";file="\"$NIX_DISK_IMAGE\"";driveExtraOpts={cache="unsafe";werror="report";};deviceExtraOpts={bootindex="1";serial="root";};}];
       environment.systemPackages=[pkgs.python3];
