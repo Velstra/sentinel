@@ -238,11 +238,20 @@ pkgs.testers.runNixOSTest {
           machine.succeed(f"timeout 60 sh -c 'while test -e {issue}; do sleep 1; done'")
           machine.succeed("systemctl start getty@tty2.service")
           machine.wait_until_tty_matches("2", "login:", timeout=60)
-          # The commit has a prompt that was already there drawn again.
-          machine.wait_until_succeeds("! grep -q refused /dev/vcs2", timeout=30)
+          # The commit has a prompt that was already there drawn again, below
+          # the old text: getty clears no screen. So the last prompt counts,
+          # with what stands between it and the one before.
+          for _ in range(30):
+              screen = machine.get_tty_text("2")
+              above = screen.split("login:")[-2:-1]
+              if above and "refused" not in above[0]:
+                  break
+              machine.sleep(1)
+          check(f"{label}: the last login prompt speaks of no refusal",
+                above != [] and "refused" not in above[0], screen)
           shown = machine.succeed("sentinel show system")
           check(f"{label}: show system speaks of no refusal", "refused" not in shown, shown)
-          check(f"{label}: neither does the login prompt", machine.execute(f"test -e {issue}")[0] != 0,
+          check(f"{label}: neither will the next login prompt", machine.execute(f"test -e {issue}")[0] != 0,
                 machine.execute(f"cat {issue}")[1])
 
       try:
