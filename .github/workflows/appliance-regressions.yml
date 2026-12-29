@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.sha }}
           path: tested
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Read the tested commit's check catalog
         working-directory: tested
         run: python3 -B scripts/community_release.py checks > "$RUNNER_TEMP/catalog.json"
@@ -107,7 +107,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.sha }}
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         continue-on-error: true
       - name: Name the entry by the derivation it holds and the signing key
         id: key
@@ -160,7 +160,7 @@ jobs:
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           enable_kvm: true
       - name: Restore the CI binary cache
