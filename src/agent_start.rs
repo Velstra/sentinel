@@ -10,8 +10,10 @@
 //!
 //! The limit counts from the start of the process and not of the wait. So an
 //! agent that hangs is waited for once, and every later wait for it is short.
+//!
+//! The boot verifier does not wait longer, see [`never_wait_longer`].
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const UNIT: &str = "velstra.service";
@@ -21,30 +23,26 @@ const PROPERTIES: &str = "--property=ActiveState,MainPID,NRestarts,ExecMainStart
 pub(crate) const WINDOW: Duration = Duration::from_secs(15);
 /// How long an agent may take to load, from the start of its process.
 pub(crate) const LIMIT: Duration = Duration::from_secs(90);
-/// A shorter limit for this process, see [`shorten_limit`].
-static SHORTER: OnceLock<Duration> = OnceLock::new();
 
-/// Give an agent only `limit` from now on, in this process. For the boot
-/// verifier, which has more configurations to try than time for each.
-pub(crate) fn shorten_limit(limit: Duration) {
-    let _ = SHORTER.set(limit.min(LIMIT));
+/// Whether this process gives an agent the window only.
+static WINDOW_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Give an agent no more than the window from now on, in this process. For the
+/// boot verifier: it has its own longer wait for the agent, and after that it
+/// tries one configuration after the other within the time limit of its unit.
+/// With a longer wait for each, the last one, which keeps the box reachable,
+/// would not have its turn.
+pub(crate) fn never_wait_longer() {
+    WINDOW_ONLY.store(true, Ordering::Relaxed);
 }
 
-fn limit() -> Duration {
-    SHORTER.get().copied().unwrap_or(LIMIT)
+pub(crate) fn may_wait_longer() -> bool {
+    !WINDOW_ONLY.load(Ordering::Relaxed)
 }
 
-/// End an agent that is past its limit and still not there, so that the next
-/// start of the unit does not wait for it. It looks at a signal only once it
-/// has loaded, and systemd's own limit for a stop is 90 seconds.
-pub(crate) fn end_if_hung() {
-    let Some(agent) = Process::now() else { return };
-    if !agent.left(limit()).is_zero() || crate::repl::dataplane_ready().is_ok() {
-        return;
-    }
-    if let Err(error) = crate::system::service_kill(UNIT) {
-        eprintln!("warning: ending the firewall agent that hangs: {error:#}");
-    }
+/// The agent that a longer wait is for, if there may be one.
+fn loading(may_wait_longer: bool, look: impl FnOnce() -> Option<Process>) -> Option<Process> {
+    if may_wait_longer { look() } else { None }
 }
 
 /// What an agent that hangs costs before another one starts: the window of a
@@ -130,7 +128,7 @@ pub(crate) enum Next {
     Again(Duration),
     /// The window has passed, and no agent is loading.
     Stop,
-    /// The agent is still loading, but both the window and its limit have passed.
+    /// The agent runs, but both the window and its limit have passed.
     TooLong,
 }
 
@@ -142,9 +140,9 @@ pub(crate) struct Wait<L> {
     look: L,
 }
 
-/// A wait for the firewall agent, which may take until its limit.
+/// A wait for the firewall agent, which may take until [`LIMIT`].
 pub(crate) fn for_agent() -> Wait<impl FnMut() -> Option<Process>> {
-    Wait::new(WINDOW, limit(), Process::now)
+    Wait::new(WINDOW, LIMIT, || loading(may_wait_longer(), Process::now))
 }
 
 /// A wait for any other service.
@@ -193,7 +191,7 @@ impl<L: FnMut() -> Option<Process>> Wait<L> {
     /// The reason to give up after [`Next::TooLong`].
     pub(crate) fn too_long(&self) -> String {
         format!(
-            "the firewall agent runs, but has not finished loading within {} seconds",
+            "the firewall agent has run for more than {} seconds, but is not ready",
             self.limit.as_secs()
         )
     }
@@ -211,7 +209,8 @@ pub(crate) struct Notice {
 
 impl Notice {
     pub(crate) fn watch() -> Self {
-        Self::watch_with(WINDOW, Process::now, |line| {
+        let look = || loading(may_wait_longer(), Process::now);
+        Self::watch_with(WINDOW, LIMIT, look, |line| {
             eprintln!("{line}");
             crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line);
         })
@@ -219,6 +218,7 @@ impl Notice {
 
     fn watch_with(
         window: Duration,
+        limit: Duration,
         mut look: impl FnMut() -> Option<Process> + Send + 'static,
         say: impl FnOnce(&str) + Send + 'static,
     ) -> Self {
@@ -227,7 +227,8 @@ impl Notice {
             let first = look();
             let ended = wait.recv_timeout(window);
             let is_waiting = ended == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
-            if is_waiting && first.is_some() && look() == first {
+            let is_loading = |agent: Process| !agent.left(limit).is_zero();
+            if is_waiting && first.is_some_and(is_loading) && look() == first {
                 say("the firewall agent is still loading, waiting for it");
             }
         };
@@ -325,13 +326,26 @@ mod tests {
         assert_eq!(wait.next(), Next::Stop);
     }
 
+    /// The boot verifier: the wait and the silence are those of a service that
+    /// is not the agent, however the agent does.
+    #[test]
+    fn the_boot_verifier_gives_an_agent_that_loads_the_window_only() {
+        let agent = Process::fresh(812, 0);
+        let mut wait = Wait::new(SHORT, LONG, || loading(false, || agent));
+        assert_eq!(wait.next(), Next::Again(PAUSE));
+        std::thread::sleep(SHORT);
+        assert_eq!(wait.next(), Next::Stop);
+        assert_eq!(loading(true, || agent), agent);
+    }
+
     #[test]
     fn the_operator_is_told_once_and_only_of_a_longer_wait() {
-        let told = |later: Option<Process>, lasts: Duration| {
+        let told = |first: Option<Process>, later: Option<Process>, lasts: Duration| {
             let (said, lines) = mpsc::channel();
-            let mut looks = [process(812, 0), later].into_iter();
+            let mut looks = [first, later].into_iter();
             let notice = Notice::watch_with(
                 SHORT,
+                LONG,
                 move || looks.next().flatten(),
                 move |line| said.send(line.to_string()).unwrap(),
             );
@@ -339,13 +353,17 @@ mod tests {
             drop(notice);
             lines.iter().collect::<Vec<_>>()
         };
-        let lines = told(process(812, 0), LONG);
+        let agent = Process::fresh(812, 0);
         assert_eq!(
-            lines,
+            told(agent, agent, LONG / 2),
             ["the firewall agent is still loading, waiting for it"]
         );
-        assert!(told(process(812, 0), Duration::ZERO).is_empty());
-        assert!(told(process(813, 1), LONG).is_empty());
-        assert!(told(None, LONG).is_empty());
+        let agent = Process::fresh(812, 0);
+        assert!(told(agent, agent, Duration::ZERO).is_empty());
+        assert!(told(agent, process(813, 1), LONG / 2).is_empty());
+        assert!(told(Process::fresh(812, 0), None, LONG / 2).is_empty());
+        // Loaded long ago, and only slow with its answer.
+        let loaded = Process::started_at(812, 0, uptime().saturating_sub(LONG));
+        assert!(told(loaded, loaded, LONG / 2).is_empty());
     }
 }

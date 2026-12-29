@@ -35,7 +35,8 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 /// `--query-socket`) — callers are expected to fall back rather than surface the
 /// error, since a missing diagnostics channel is not a broken firewall.
 pub fn query(command: &str) -> Result<String> {
-    let _notice = waits_for_start(command).then(agent_start::Notice::watch);
+    let _notice =
+        waits_for_start(command, agent_start::may_wait_longer()).then(agent_start::Notice::watch);
     query_at(Path::new(SOCKET), command)
 }
 
@@ -72,9 +73,15 @@ pub fn query_at(path: &Path, command: &str) -> Result<String> {
 }
 
 /// Whether `command` belongs to a commit, which waits for an agent that is
-/// still loading, and for one that is at work.
-fn waits_for_start(command: &str) -> bool {
-    matches!(command, "reload" | "reload-reset" | "reconcile-links")
+/// still loading, and for one that is at work. The boot verifier, which never
+/// waits longer than the window, does not wait to reset a policy either: the
+/// time it has for its configurations is planned without that.
+fn waits_for_start(command: &str, may_wait_longer: bool) -> bool {
+    match command {
+        "reload" | "reconcile-links" => true,
+        "reload-reset" => may_wait_longer,
+        _ => false,
+    }
 }
 
 fn is_not_listening(error: &std::io::Error) -> bool {
@@ -109,7 +116,7 @@ fn connect_when_loaded<L: FnMut() -> Option<agent_start::Process>>(
 
 /// The socket conversation itself, without escalation.
 fn query_direct(path: &Path, command: &str) -> Result<String> {
-    let control = waits_for_start(command);
+    let control = waits_for_start(command, agent_start::may_wait_longer());
     let mut stream = match UnixStream::connect(path) {
         Err(error) if control && is_not_listening(&error) => {
             connect_when_loaded(path, agent_start::for_agent())
@@ -203,11 +210,15 @@ mod tests {
     #[test]
     fn every_command_of_a_commit_waits_and_a_look_does_not() {
         for command in ["reload", "reload-reset", "reconcile-links"] {
-            assert!(waits_for_start(command), "{command}");
+            assert!(waits_for_start(command, true), "{command}");
         }
         for command in ["status", "hooks", "stats", "flows --limit 0"] {
-            assert!(!waits_for_start(command), "{command}");
+            assert!(!waits_for_start(command, true), "{command}");
         }
+        // The boot verifier.
+        assert!(waits_for_start("reload", false));
+        assert!(waits_for_start("reconcile-links", false));
+        assert!(!waits_for_start("reload-reset", false));
     }
 
     /// The window is over long before the agent listens.
@@ -255,7 +266,10 @@ mod tests {
         let (endless, elapsed) = connect("endless", same, None);
         let error = format!("{:#}", endless.unwrap_err());
         assert!(elapsed >= limit, "{elapsed:?}");
-        assert!(error.contains("has not finished loading within"), "{error}");
+        assert!(
+            error.contains("the firewall agent has run for more than"),
+            "{error}"
+        );
     }
 }
 

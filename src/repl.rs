@@ -8208,7 +8208,7 @@ address = "192.0.2.1/24"
         let error = format!("{:#}", endless.unwrap_err());
         assert!(elapsed >= limit, "{elapsed:?}");
         assert!(
-            error.starts_with("the firewall agent runs, but has not finished loading within"),
+            error.starts_with("the firewall agent has run for more than"),
             "{error}"
         );
     }

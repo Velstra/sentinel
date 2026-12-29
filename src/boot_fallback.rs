@@ -29,7 +29,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use crate::agent_start;
 use crate::config::{Action, Appliance};
 
 /// Where a boot that fell back says so. Boot-local (tmpfs), like RUNNING.
@@ -41,25 +40,6 @@ const READY_DEADLINE: Duration = Duration::from_secs(90);
 const RESTORE_ATTEMPTS: u32 = 3;
 /// The pause between those tries.
 const RESTORE_RETRY_DELAY: Duration = Duration::from_secs(5);
-/// No further try once this has passed since the first. A refusal that a retry
-/// can cure comes within seconds; an agent that hangs in its start does not
-/// recover, and the next fallback has to have its turn.
-const RESTORE_RETRY_WINDOW: Duration = Duration::from_secs(45);
-/// How long an agent may take to load with a fallback. The first wait is twice
-/// as long, and a healthy agent has used 25 seconds on a slow box.
-const FALLBACK_START: Duration = Duration::from_secs(45);
-/// `TimeoutStartSec=` of `sentinel-boot-verify`, which nix/velstra-service.nix
-/// reads from this line. multi-user.target, and with it the return to the other
-/// image, waits that long at most.
-///
-/// The last fallback keeps the box reachable, so it has to have its turn also if
-/// the agent hangs with everything before it: the first wait, the time for
-/// retries of the last-known-good, one last try of it, which starts the agent
-/// with it and then with what ran before, and the start with the last fallback:
-/// 90 + (45 + 5) + (45 + (15 + 90) + 45) + 45 = 380 s. The rest is for everything
-/// that is not a wait.
-#[cfg_attr(not(test), expect(dead_code, reason = "read by the systemd unit"))]
-const VERIFY_LIMIT_SECS: u64 = 420;
 /// Restarts after which a never-ready agent is judged without waiting longer.
 const RESTARTS_BEFORE_JUDGING: u32 = 3;
 
@@ -534,6 +514,7 @@ pub(crate) fn publish(appliance: Option<&Appliance>, status: &Status) -> Result<
 
 /// `sentinel boot-verify`: the second half, after the agent has had its chance.
 pub(crate) fn verify(config: &Path, act: &crate::repl::Apply) -> Result<()> {
+    crate::agent_start::never_wait_longer();
     if let Some(status) = read_status() {
         // The seed stage already fell back; repeat it on the console, which is
         // where somebody standing at a dark box looks first.
@@ -621,7 +602,6 @@ fn fall_back_live(config: &Path, act: &crate::repl::Apply, cause: &anyhow::Error
     let secrets: Vec<&Appliance> = active.iter().chain(last_good.iter()).collect();
     let why = reason(cause, &secrets);
     let refused = active.as_ref().and_then(|a| a.to_toml().ok());
-    agent_start::shorten_limit(FALLBACK_START);
     for (candidate, applied) in fallbacks(active.as_ref(), last_good.as_ref(), refused) {
         if let Err(error) = crate::compile::check_capacity(&candidate) {
             eprintln!("fallback {applied:?} does not fit the data plane: {error:#}");
@@ -631,16 +611,11 @@ fn fall_back_live(config: &Path, act: &crate::repl::Apply, cause: &anyhow::Error
             eprintln!("fallback {applied:?} refused by the data plane: {error:#}");
             continue;
         }
-        agent_start::end_if_hung();
         if restore_with_retries(&candidate, act, applied) {
             let base = active.as_ref().or(last_good.as_ref());
             let status = status_for("verify", applied, why, base);
             return publish(Some(&candidate), &status);
         }
-    }
-    // The agent may be stopped now. One that is only very slow still gets there.
-    if let Err(error) = crate::system::service_start_nowait(crate::repl::DEFAULT_UNIT) {
-        eprintln!("warning: starting the firewall agent again: {error:#}");
     }
     let status = status_for("verify", Applied::Nothing, why, None);
     publish(None, &status)?;
@@ -652,29 +627,16 @@ fn fall_back_live(config: &Path, act: &crate::repl::Apply, cause: &anyhow::Error
 /// refuses a reload whose host inventory changed underneath it; the VM check
 /// saw exactly that transient refuse a perfectly good last-known-good once.
 fn restore_with_retries(candidate: &Appliance, act: &crate::repl::Apply, applied: Applied) -> bool {
-    retry(RESTORE_RETRY_WINDOW, RESTORE_RETRY_DELAY, |attempt| {
-        crate::repl::restore_live(candidate, act)
-            .inspect_err(|error| {
-                eprintln!(
-                    "fallback {applied:?} attempt {attempt} of {RESTORE_ATTEMPTS} could not be applied: {error:#}"
-                );
-            })
-            .is_ok()
-    })
-}
-
-/// Whether one of up to [`RESTORE_ATTEMPTS`] tries succeeds. None begins once
-/// `window` has passed, apart from a last `pause`.
-fn retry(window: Duration, pause: Duration, mut attempt: impl FnMut(u32) -> bool) -> bool {
-    let start = Instant::now();
-    for number in 1..=RESTORE_ATTEMPTS {
-        if attempt(number) {
-            return true;
+    for attempt in 1..=RESTORE_ATTEMPTS {
+        match crate::repl::restore_live(candidate, act) {
+            Ok(()) => return true,
+            Err(error) => eprintln!(
+                "fallback {applied:?} attempt {attempt} of {RESTORE_ATTEMPTS} could not be applied: {error:#}"
+            ),
         }
-        if number == RESTORE_ATTEMPTS || start.elapsed() >= window {
-            return false;
+        if attempt < RESTORE_ATTEMPTS {
+            std::thread::sleep(RESTORE_RETRY_DELAY);
         }
-        std::thread::sleep(pause);
     }
     false
 }
@@ -683,35 +645,14 @@ fn retry(window: Duration, pause: Duration, mut attempt: impl FnMut(u32) -> bool
 mod tests {
     use super::*;
 
-    /// Ended by systemd before that, the management-only fallback, which keeps
-    /// the box reachable, would not have its turn.
+    /// A slow agent has the first wait here, not another long one with every
+    /// fallback.
     #[test]
-    fn the_verifier_outlives_an_agent_that_hangs_until_the_last_fallback() {
-        let last_try = FALLBACK_START + agent_start::HUNG + FALLBACK_START;
-        let last_good = RESTORE_RETRY_WINDOW + RESTORE_RETRY_DELAY + last_try;
-        let waits = READY_DEADLINE + last_good + FALLBACK_START;
-        assert_eq!(waits.as_secs(), 380);
-        assert!(Duration::from_secs(VERIFY_LIMIT_SECS) >= waits + Duration::from_secs(40));
-        // And the first wait is long enough for a healthy agent.
-        assert!(READY_DEADLINE >= agent_start::LIMIT);
-    }
-
-    #[test]
-    fn a_fallback_is_tried_again_only_while_a_retry_can_help() {
-        let tries = |window: Duration, succeeds_at: u32| {
-            let mut tried = 0;
-            let done = retry(window, Duration::from_millis(1), |number| {
-                tried = number;
-                number == succeeds_at
-            });
-            (done, tried)
-        };
-        let long = Duration::from_secs(60);
-        assert_eq!(tries(long, 1), (true, 1));
-        assert_eq!(tries(long, 3), (true, 3));
-        assert_eq!(tries(long, 9), (false, RESTORE_ATTEMPTS));
-        // The first try has used the time up: the next fallback has its turn.
-        assert_eq!(tries(Duration::ZERO, 2), (false, 1));
+    fn the_verifier_never_waits_longer_for_a_fallback() {
+        assert!(READY_DEADLINE >= crate::agent_start::LIMIT);
+        let missing = std::env::temp_dir().join("sentinel-no-such-dir/appliance.toml");
+        let _ = verify(&missing, &crate::repl::Apply::off());
+        assert!(!crate::agent_start::may_wait_longer());
     }
 
     const SAVED: &str = r#"

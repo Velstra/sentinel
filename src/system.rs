@@ -1746,13 +1746,6 @@ pub fn service_stop(unit: &str) -> Result<()> {
     run_priv("systemctl", &["stop", unit])
 }
 
-/// Stop a service that does not react to a stop. The stop is queued first: a
-/// service that is only killed would be started again.
-pub fn service_kill(unit: &str) -> Result<()> {
-    run_priv("systemctl", &["--no-block", "stop", unit])?;
-    run_priv("systemctl", &["kill", "--signal=SIGKILL", unit])
-}
-
 /// Ensure a service is running WITHOUT dropping existing connections — unlike
 /// `restart`, `start` is a no-op when the unit is already up. Used to (re)assert
 /// `sshd` after an `enable` toggle so a `commit` that only added a key doesn't cut
