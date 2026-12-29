@@ -12,6 +12,7 @@ use rustyline::{
     validate::Validator,
 };
 
+use crate::agent_start::{self, Next};
 use crate::{compile, session::Session, system, ui};
 
 /// Where the velstra agent reads its compiled config from (writable runtime
@@ -1088,14 +1089,22 @@ impl ServiceControl for SystemServiceControl {
 
     fn wait_ready(&self, unit: &str) -> Result<()> {
         // Read-only startup observation, never a retry of candidate mutation.
-        // A final probe can add at most 3s (root) / 4s (sudo monitor) to this
-        // 15s observation window, apart from OS scheduling/teardown delays.
-        wait_until_ready(
-            unit,
-            || self.ready(unit),
-            READINESS_WINDOW,
-            |line| crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line),
-        )
+        // A final probe can add at most 3s (root) / 4s (sudo monitor) to the
+        // wait, apart from OS scheduling/teardown delays.
+        let probe = || self.ready(unit);
+        let note = |line: &str| {
+            crate::journal::note(crate::journal::Severity::Info, "sentinel-commit", line)
+        };
+        match ReadinessService::from_unit(unit)? {
+            ReadinessService::Dataplane => {
+                let _notice = agent_start::Notice::watch();
+                wait_until_ready(unit, probe, agent_start::for_agent(), note)
+            }
+            ReadinessService::Routing => {
+                let wait = agent_start::for_service(agent_start::WINDOW);
+                wait_until_ready(unit, probe, wait, note)
+            }
+        }
     }
 
     fn is_running(&self, unit: &str) -> bool {
@@ -1103,40 +1112,38 @@ impl ServiceControl for SystemServiceControl {
     }
 }
 
-/// How long a commit waits for a restarted or reloaded service to be ready.
-const READINESS_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// Ask `probe` until it answers ready, fails for real, or `window` has passed.
-/// A pending answer (see `readiness_pending`) is asked again 50 ms later. Once
-/// the window has passed, the last answer stands, so a commit fails closed.
+/// Ask `probe` until it answers ready, fails for real, or `wait` is over.
+/// A pending answer (see `readiness_pending`) is asked again. Once the wait is
+/// over, the last answer stands, so a commit fails closed.
 /// `note` receives one line per retry after a probe timeout.
-fn wait_until_ready(
+fn wait_until_ready<L: FnMut() -> Option<agent_start::Process>>(
     unit: &str,
     mut probe: impl FnMut() -> Result<()>,
-    window: std::time::Duration,
+    mut wait: agent_start::Wait<L>,
     mut note: impl FnMut(&str),
 ) -> Result<()> {
-    let deadline = std::time::Instant::now() + window;
     let mut attempt = 1;
     loop {
-        match probe() {
+        let error = match probe() {
             Ok(()) => return Ok(()),
-            Err(error) if !readiness_pending(&error) || std::time::Instant::now() >= deadline => {
-                return Err(error);
-            }
-            Err(error) => {
+            Err(error) if !readiness_pending(&error) => return Err(error),
+            Err(error) => error,
+        };
+        match wait.next() {
+            Next::Stop => return Err(error),
+            Next::TooLong => return Err(error.context(wait.too_long())),
+            Next::Again(pause) => {
                 attempt += 1;
                 // A probe that ran out of time is the retry an operator needs
                 // to find afterwards: it means a starved box. A socket that is
                 // not listening yet is ordinary start-up and stays quiet.
                 if error.downcast_ref::<ReadinessTimedOut>().is_some() {
-                    let left = deadline.saturating_duration_since(std::time::Instant::now());
                     note(&format!(
                         "{unit} readiness probe timed out, retrying (attempt {attempt}, {:.1} s left)",
-                        left.as_secs_f64()
+                        wait.left().as_secs_f64()
                     ));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(pause);
             }
         }
     }
@@ -8083,7 +8090,7 @@ address = "192.0.2.1/24"
                 asked += 1;
                 answers.next().unwrap()
             },
-            std::time::Duration::from_secs(5),
+            agent_start::for_service(std::time::Duration::from_secs(5)),
             |line| notes.push(line.to_string()),
         )
         .unwrap();
@@ -8108,7 +8115,7 @@ address = "192.0.2.1/24"
                 asked += 1;
                 Err(anyhow!("dataplane configuration is not Ready"))
             },
-            std::time::Duration::from_secs(5),
+            agent_start::for_service(std::time::Duration::from_secs(5)),
             |line| notes.push(line.to_string()),
         )
         .unwrap_err();
@@ -8125,7 +8132,7 @@ address = "192.0.2.1/24"
                 asked += 1;
                 Err(anyhow::Error::from(ReadinessTimedOut))
             },
-            window,
+            agent_start::for_service(window),
             |line| notes.push(line.to_string()),
         )
         .unwrap_err();
@@ -8144,6 +8151,65 @@ address = "192.0.2.1/24"
         assert!(
             notes.iter().all(|line| line.starts_with("wren.service ")),
             "{notes:?}"
+        );
+    }
+
+    /// A restarted agent opens its socket only once its programs are loaded. As
+    /// long as it is the same process, a commit waits beyond the window.
+    #[test]
+    fn service_recovery_waits_for_an_agent_that_is_still_loading() {
+        let window = std::time::Duration::from_millis(100);
+        let limit = std::time::Duration::from_millis(1500);
+        let starting = || {
+            Err(readiness_connect_error(std::io::Error::from(
+                std::io::ErrorKind::ConnectionRefused,
+            )))
+        };
+        let run = |later: fn(Option<agent_start::Process>) -> Option<agent_start::Process>,
+                   answer: &dyn Fn(std::time::Duration) -> Result<()>| {
+            let agent = agent_start::Process::fresh(812, 0);
+            let mut looks = [agent].into_iter();
+            let look = || looks.next().unwrap_or_else(|| later(agent));
+            let start = std::time::Instant::now();
+            let wait = agent_start::Wait::new(window, limit, look);
+            let probe = || answer(start.elapsed());
+            let result = wait_until_ready("velstra.service", probe, wait, |_| {});
+            (result, start.elapsed())
+        };
+        type Agent = Option<agent_start::Process>;
+        let same = |agent: Agent| agent;
+        let dead = |_: Agent| None;
+        let again = |_: Agent| agent_start::Process::fresh(813, 1);
+
+        let loaded = window * 4;
+        let (slow, elapsed) = run(same, &|at| if at < loaded { starting() } else { Ok(()) });
+        slow.unwrap();
+        assert!(elapsed >= loaded && elapsed < limit, "{elapsed:?}");
+
+        // Dead, or a crash loop that systemd has started once more: the window.
+        for later in [dead, again] {
+            let (gone, elapsed) = run(later, &|_| starting());
+            let error = format!("{:#}", gone.unwrap_err());
+            assert!(error.contains("not listening yet"), "{error}");
+            assert!(elapsed >= window && elapsed < limit, "{elapsed:?}");
+        }
+        // Between two tries of a crash loop the unit is not active: at once,
+        // also when that happens during the longer wait.
+        let (failed, elapsed) = run(same, &|at| {
+            if at < window * 2 {
+                starting()
+            } else {
+                Err(anyhow!("readiness command failed"))
+            }
+        });
+        assert!(failed.is_err() && elapsed < limit, "{elapsed:?}");
+
+        let (endless, elapsed) = run(same, &|_| starting());
+        let error = format!("{:#}", endless.unwrap_err());
+        assert!(elapsed >= limit, "{elapsed:?}");
+        assert!(
+            error.starts_with("the firewall agent has run for more than"),
+            "{error}"
         );
     }
 

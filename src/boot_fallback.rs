@@ -514,6 +514,7 @@ pub(crate) fn publish(appliance: Option<&Appliance>, status: &Status) -> Result<
 
 /// `sentinel boot-verify`: the second half, after the agent has had its chance.
 pub(crate) fn verify(config: &Path, act: &crate::repl::Apply) -> Result<()> {
+    crate::agent_start::never_wait_longer();
     if let Some(status) = read_status() {
         // The seed stage already fell back; repeat it on the console, which is
         // where somebody standing at a dark box looks first.
@@ -643,6 +644,16 @@ fn restore_with_retries(candidate: &Appliance, act: &crate::repl::Apply, applied
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slow agent has the first wait here, not another long one with every
+    /// fallback.
+    #[test]
+    fn the_verifier_never_waits_longer_for_a_fallback() {
+        assert!(READY_DEADLINE >= crate::agent_start::LIMIT);
+        let missing = std::env::temp_dir().join("sentinel-no-such-dir/appliance.toml");
+        let _ = verify(&missing, &crate::repl::Apply::off());
+        assert!(!crate::agent_start::may_wait_longer());
+    }
 
     const SAVED: &str = r#"
 [system]
