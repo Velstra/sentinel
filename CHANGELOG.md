@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0] — 2026-12-29
+
+See the [1.1.0 release notes](docs/src/release-notes-1.1.0.md) for what to do before upgrading.
 
 ### Added
 
