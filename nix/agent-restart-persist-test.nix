@@ -168,7 +168,7 @@ let
         "held": held("restarted"),
         "adopted_state": "adopting the connection state of the previous agent" in journal,
         "adopted_xdp": "adopted the pinned XDP attachment on eth1" in journal,
-        "adopted_egress": "adopted the pinned egress firewall on eth1" in journal,
+        "adopted_egress": "adopted the pinned Egress hook on eth1" in journal,
         "capacity": json.loads(fw.succeed("${python} ${query} capacity")),
     }
     restarted["stream_gaps"] = json.loads(fw.succeed("cat /run/stream-worst"))
