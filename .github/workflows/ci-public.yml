@@ -47,7 +47,7 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
         continue-on-error: true
       - name: Name the entry by the derivation it holds and the signing key
         id: key
@@ -109,7 +109,7 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
         continue-on-error: true
       - name: Build what no cache has (a failure only leaves the jobs after it to build)
         id: build
@@ -163,7 +163,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
         with:
           enable_kvm: true
       # Before anything evaluates the flake: evaluation builds too.
@@ -226,7 +226,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       # What the release and the VM regressions do first, on this commit's own
       # checks: a matrix has at most 256 jobs, one per exported check.
       - name: The release and the VM regressions can plan this commit's checks

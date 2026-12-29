@@ -69,7 +69,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Require reviewed source, explicit storage allowance and full history
         id: plan
         env:
@@ -160,7 +160,7 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
         continue-on-error: true
       - name: Name the entry by the derivation it holds and the signing key
         id: key
@@ -234,7 +234,7 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
         continue-on-error: true
       - name: Build what no cache has (a failure only leaves the jobs after it to build)
         id: build
@@ -319,7 +319,7 @@ jobs:
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
         with:
           enable_kvm: true
       # Before anything evaluates the flake: evaluation builds too.
@@ -378,7 +378,7 @@ jobs:
         # derivations unshare a user namespace and fail with
         # "write failed /proc/self/uid_map: Operation not permitted".
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       # Before anything evaluates the flake: evaluation builds too.
       - name: Restore the CI binary cache
         id: ci-cache
@@ -487,7 +487,7 @@ jobs:
         # derivations unshare a user namespace and fail with
         # "write failed /proc/self/uid_map: Operation not permitted".
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Recheck protection and obtain the exact intermediate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -561,7 +561,7 @@ jobs:
         # derivations unshare a user namespace and fail with
         # "write failed /proc/self/uid_map: Operation not permitted".
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
         with:
           enable_kvm: true
       # Before anything evaluates the flake: evaluation builds too.
