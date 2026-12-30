@@ -144,7 +144,7 @@ pkgs.testers.runNixOSTest {
         "sentinel-configsync", "sentinel-fwsched", "sentinel-dnsproxy",
         "sentinel-ddclient", "sentinel-dhcp6", "sentinel-nat64", "sentinel-dns64",
         "sentinel-multiwan", "sentinel-pppoe-server", "sentinel-witness",
-        "velstra", "wren",
+        "sentinel-bond-release", "velstra", "wren",
     ]
 
     def process(unit):
@@ -227,6 +227,7 @@ pkgs.testers.runNixOSTest {
         "sentinel-dns64": ["cap_net_bind_service"],
         "sentinel-ddclient": [],
         "sentinel-fabric": [],
+        "sentinel-bond-release": ["cap_bpf", "cap_net_admin", "cap_perfmon", "cap_sys_admin"],
         "sentinel-dhcp6": [c.lower() for c in DNSMASQ],
     }
     wrong = []

@@ -4640,6 +4640,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     };
     let mut retry_network = false;
     if mode == ApplyMode::Live {
+        retire.extend(crate::bond_hold::emptied_at_boot(appliance));
         if let Some(pending) = system::read_owned_file(journal)? {
             retry_network = true;
             retire.extend(
@@ -4652,6 +4653,10 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
             // still retire the old kernel devices on an unchanged retry.
             system::install_file(journal, &serde_json::to_string(&retire)?)?;
         }
+    }
+    if mode == ApplyMode::Live {
+        // Before networkd hears of a new bond, or makes one anew.
+        crate::bond_hold::before_commit(appliance, &retire)?;
     }
     for name in previous.keys() {
         if !keep.contains(name) {

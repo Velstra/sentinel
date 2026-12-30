@@ -42,6 +42,8 @@ stateDiagram-v2
 
 Sentinel holds a zoned data interface down until the data plane attaches; `sentinel show interfaces` gives the reason. Restore the data plane from the serial console or an independent management path before treating a held port as a cabling problem.
 
+The members of a bond are up while the bond is held, so LACP can negotiate. The bond is closed by an nftables table named `sentinel_bond_hold`, which exists only while a bond waits. A bond that is up and still closed is named in `show interfaces`. If a boot cannot install it, the bond gets no members; `show interfaces` says so, and the next commit tries again.
+
 The same holds for Wi-Fi and cellular links. The access point, the station or the modem connection starts once the firewall is active on the link, and again when the card or modem was unplugged and returns. Keep a wired way in: without the data plane there is no Wi-Fi.
 
 ### Keep a way in that does not depend on the data plane

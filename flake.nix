@@ -1435,6 +1435,23 @@
           systemd.services.velstra.serviceConfig.ExecStartPre =
             "-+${sentinel}/bin/sentinel hold-links-down --config /var/lib/sentinel/appliance.toml";
 
+          # A bond with a zone is closed by a table until the firewall holds it
+          # (src/bond_hold.rs). This opens it then, and ends when no bond waits;
+          # a commit that closes one starts it again. It reads the hooks from
+          # the kernel and changes nothing but that table.
+          systemd.services.sentinel-bond-release = {
+            description = "Open bonds with a zone once the firewall holds them";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "sentinel-boot.service" ];
+            startLimitIntervalSec = 0;
+            serviceConfig = sandbox [ "CAP_BPF" "CAP_NET_ADMIN" "CAP_PERFMON" "CAP_SYS_ADMIN" ] // {
+              ExecStart = "${sentinel}/bin/sentinel release-bonds";
+              Restart = "on-failure";
+              RestartSec = 1;
+              ReadWritePaths = [ "/run/sentinel" ];
+            };
+          };
+
           systemd.services.sentinel-link-watch = {
             description = "Alert when zoned links stay held down for the data plane";
             wantedBy = [ "multi-user.target" ];
@@ -2384,6 +2401,9 @@
         commit-hooks = import ./nix/commit-hooks-test.nix { inherit pkgs self; };
         # A bond that does not configure carrier checks still loses a dead member.
         bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
+        bond-hold = import ./nix/bond-hold-test.nix { inherit pkgs self; };
+        bond-hold-active-backup = import ./nix/bond-hold-test.nix { inherit pkgs self; mode = "active-backup"; };
+        bond-hold-lacp = import ./nix/bond-hold-test.nix { inherit pkgs self; mode = "802.3ad"; };
         ospf-device-replaced = import ./nix/ospf-device-replaced-test.nix { inherit pkgs self; };
         late-links = import ./nix/late-links-test.nix { inherit pkgs self; };
         late-links-ha = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = true; };

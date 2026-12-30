@@ -42,6 +42,12 @@ pub fn link_down(name: &str) -> bool {
         .is_some_and(|flags| flags & libc::IFF_UP as u32 == 0)
 }
 
+/// Whether nothing gets in through `name`: it is down, or a bond that waits for the
+/// firewall ([`crate::bond_hold`]).
+pub fn shut(name: &str) -> bool {
+    link_down(name) || crate::bond_hold::waits(name)
+}
+
 /// The links `appliance` holds for the data plane to raise.
 pub fn held(appliance: &Appliance) -> BTreeSet<String> {
     appliance
@@ -158,7 +164,7 @@ impl DarkLinkWatch {
             "the data plane (velstra.service) is not running"
         };
         let detail = format!(
-            "{} {} been down for over {} s: {cause}. They stay down rather than forward \
+            "{} {} been held for over {} s: {cause}. They stay down rather than forward \
              unfiltered; anything reached through them, the web console included, is \
              unreachable until they come up.",
             names.join(", "),
@@ -192,7 +198,7 @@ pub fn watch(config: &Path) -> Result<()> {
             read = Some(texts);
         }
         if let Some(appliance) = &appliance {
-            let dark = dark(appliance, link_down, crate::hook_wait::waiting);
+            let dark = dark(appliance, shut, crate::hook_wait::waiting);
             let running = crate::system::unit_active("velstra.service");
             if let Some(alert) = watch.observe(&dark, running, Instant::now()) {
                 eprintln!("{}: {}", alert.subject, alert.detail);
@@ -363,18 +369,30 @@ pub fn hold_down(config: &Path) -> Result<()> {
     let appliance = load_applied(Path::new(crate::session::Session::RUNNING), config)
         .context("no link is held")?;
     let mut failed = Vec::new();
-    for link in to_hold_down(&appliance, link_up) {
-        // A persisting agent (`[state] persist`) leaves its pinned hooks
-        // attached and enforcing the last policy when it stops, and the next
-        // agent swaps its programs into them atomically. Downing such a link
-        // would only add an outage — and flush its addresses — across a
-        // restart that keeps every connection (DP-12/DP-27).
-        if still_enforced(pinned_hooks(&link)) {
+    let mut links = to_hold_down(&appliance, link_up);
+    // A persisting agent (`[state] persist`) leaves its pinned hooks
+    // attached and enforcing the last policy when it stops, and the next
+    // agent swaps its programs into them atomically. Downing such a link
+    // would only add an outage — and flush its addresses — across a
+    // restart that keeps every connection (DP-12/DP-27).
+    links.retain(|link| {
+        let enforced = still_enforced(pinned_hooks(link));
+        if enforced {
             eprintln!(
                 "hold-links-down: {link} kept up: its pinned datapath hooks are still attached"
             );
-            continue;
         }
+        !enforced
+    });
+    // A bond is closed by its table too.
+    let mut bonds = crate::bond_hold::zoned(&appliance);
+    bonds.retain(|bond, _| links.contains(bond));
+    let names: Vec<String> = bonds.keys().cloned().collect();
+    if let Err(error) = crate::bond_hold::hold_too(bonds) {
+        eprintln!("hold-links-down: {}: {error:#}", names.join(", "));
+        failed.extend(names);
+    }
+    for link in links {
         match crate::system::ip_link(&["set", "dev", &link, "down"]) {
             Ok(()) => eprintln!("hold-links-down: {link} held until the data plane hooks it again"),
             Err(error) => {

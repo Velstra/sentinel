@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A bond with a zone is closed until the firewall holds it. `sentinel show
+  interfaces` names a bond that waits.
+
 ## [1.1.0] — 2026-12-29
 
 See the [1.1.0 release notes](docs/src/release-notes-1.1.0.md) for what to do before upgrading.
