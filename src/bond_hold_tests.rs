@@ -93,7 +93,7 @@ fn broken(dir: &Dir) -> Store<'static> {
 
 /// Write the entries down as if the table had them.
 fn put(store: &Store, entries: &Entries) {
-    store.change(|_| entries.clone(), |_, _| None).unwrap();
+    store.change(|_| entries.clone(), |_, _, _| None).unwrap();
 }
 
 /// A directory of its own for each test, gone when the test ends.
@@ -238,7 +238,7 @@ fn only_the_name_of_an_interface_goes_into_the_ruleset() {
             ("bond0", entry(WAITS, 1, &[bad])),
         ] {
             let wrong = entries(&[wrong]);
-            store.change(|_| wrong, |_, _| None).unwrap_err();
+            store.change(|_| wrong, |_, _, _| None).unwrap_err();
         }
     }
 }
@@ -382,7 +382,7 @@ fn what_is_closed_is_written_down_while_the_table_has_it() {
     put(&store, &two);
     assert_eq!(store.entries().unwrap(), two);
     // Unchanged is loaded again: somebody may have flushed the ruleset.
-    store.change(Entries::clone, |_, _| None).unwrap();
+    store.change(Entries::clone, |_, _, _| None).unwrap();
     let mut open = two;
     open.get_mut("bond1").unwrap().state = State::Open;
     put(&store, &open);
@@ -470,6 +470,36 @@ fn going_back_without_the_table_empties_what_is_open_and_goes_on() {
     after.restore = true;
     run(&store, &after, &kernel).unwrap();
     assert_eq!(store.entries().unwrap()["off"].state, WAITS);
+}
+
+#[test]
+fn a_table_that_did_not_load_is_not_taken_for_one_in_force() {
+    let dir = dir();
+    put(
+        &works(&dir),
+        &entries(&[("bond0", entry(State::Open, 1, &["eth1"]))]),
+    );
+    let store = broken(&dir);
+    let bond0 = |cards: &[&str]| bonds(&[("bond0", a_bond(false, cards))]);
+    // Going back leaves the bond without members, and it waits.
+    let not_closed = run(&store, &close(bond0(&["eth1"]), &["bond0"], true), &IDLE).unwrap();
+    assert_eq!(not_closed.bonds, names(&["bond0"]));
+    run(&store, &close(bond0(&[]), &["bond0"], true), &IDLE).unwrap();
+    let state = store.entries().unwrap()["bond0"].state;
+    assert!(matches!(state, State::Waits { .. }));
+    // The next commit does not give it the members: the table names eth1 alone.
+    let not_closed = run(&store, &close(bond0(&["eth1"]), &["bond0"], false), &IDLE).unwrap();
+    assert_eq!(not_closed.bonds, names(&["bond0"]));
+    // Until the table loads again.
+    let closed = run(
+        &works(&dir),
+        &close(bond0(&["eth1"]), &["bond0"], false),
+        &IDLE,
+    )
+    .unwrap();
+    assert!(closed.bonds.is_empty());
+    let closed = run(&store, &close(bond0(&["eth1"]), &["bond0"], false), &IDLE).unwrap();
+    assert!(closed.bonds.is_empty());
 }
 
 #[test]
@@ -592,7 +622,7 @@ fn a_bond_that_is_closed_again_meanwhile_stays_closed() {
                 return Err("it is down".to_owned());
             }
             // The look finds it filtered; then somebody closes it.
-            store.change(again, |_, _| None).unwrap();
+            store.change(again, |_, _, _| None).unwrap();
             Ok(())
         };
         let sleep = |_| {

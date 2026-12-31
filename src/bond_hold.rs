@@ -265,12 +265,11 @@ fn settled(bonds: &Bonds, now: &Entries) -> Entries {
 
 /// The bonds with members of which the table that is in force lacks a name that
 /// the next one has. A disabled bond needs none: it has no members then.
-fn unprotected(bonds: &Bonds, now: &Entries, next: &Entries) -> Entries {
-    let in_force = dropped(now);
+fn unprotected(bonds: &Bonds, in_force: &BTreeSet<&str>, next: &Entries) -> Entries {
     let lacks = |bond: &str, entry: &Entry| {
         let alone = Entries::from([(bond.to_owned(), entry.clone())]);
         let has_members = bonds.get(bond).is_some_and(|bond| !bond.cards.is_empty());
-        has_members && entry.state != State::Off && !dropped(&alone).is_subset(&in_force)
+        has_members && entry.state != State::Off && !dropped(&alone).is_subset(in_force)
     };
     let lacking = next.iter().filter(|(bond, entry)| lacks(bond, entry));
     lacking
@@ -296,9 +295,10 @@ fn run(store: &Store, request: &Request, kernel: &Kernel) -> Result<NotClosed> {
             Step::Close => closing(bonds, names, now, kernel),
             Step::Settle => settled(bonds, now),
         },
-        |now, next| {
-            is_same = dropped(now) == dropped(next);
-            open = unprotected(bonds, now, next);
+        |now, next, in_force| {
+            let in_force = in_force.iter().map(String::as_str).collect();
+            is_same = in_force == dropped(next);
+            open = unprotected(bonds, &in_force, next);
             is_tolerable = *restore || is_same || (*step == Step::Close && open.is_empty());
             let mut told = either(now, next);
             told.retain(|bond, _| now.contains_key(bond));
@@ -443,7 +443,7 @@ pub(crate) fn hold_too(appliance: &Appliance, names: &BTreeSet<String>) -> Resul
         return Ok(());
     }
     let store = Store::system();
-    store.change(|now| left(&bonds, now), |_, _| None)?;
+    store.change(|now| left(&bonds, now), |_, _, _| None)?;
     wake_release(&store);
     Ok(())
 }
@@ -514,6 +514,13 @@ fn close_or_empty(store: &Store, appliance: Appliance, kernel: &Kernel) -> Resul
 fn zoned(bonds: &Bonds) -> BTreeSet<String> {
     let zoned = bonds.iter().filter(|(_, bond)| !bond.disabled);
     zoned.map(|(name, _)| name.clone()).collect()
+}
+
+/// Whether the bonds have no members already. A commit goes on without them then:
+/// what it changes may be what the box needs.
+pub(crate) fn are_empty(not_closed: &NotClosed) -> bool {
+    let failed = Store::system().failed();
+    failed.is_some_and(|(bonds, _)| not_closed.bonds.is_subset(&bonds))
 }
 
 /// `appliance` without the members of the bonds that could not be closed.
@@ -633,7 +640,7 @@ fn release_from(
         };
         // It may not be in force: whoever closed the bonds was interrupted, or the
         // ruleset was flushed.
-        if !is_loaded && let Err(error) = store.change(Entries::clone, |_, _| None) {
+        if !is_loaded && let Err(error) = store.change(Entries::clone, |_, _, _| None) {
             for bond in entries.keys() {
                 say(bond, format!("the table cannot be loaded: {error:#}"));
             }
@@ -676,7 +683,7 @@ fn open(store: &Store, seen: &Entries) -> Result<Vec<String>> {
                 }
                 next
             },
-            |_, _| None,
+            |_, _, _| None,
         )
         .context("opening a bond the firewall holds")?;
     Ok(opened)

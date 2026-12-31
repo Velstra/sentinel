@@ -97,7 +97,8 @@ pkgs.testers.runNixOSTest {
     def configure(*lines, save=False, commit="commit", works=True, run="sentinel configure"):
         script = "\n".join([*lines, commit, *(["save"] if save else []), "exit"]) + "\n"
         status, output = fw.execute("printf %s " + shlex.quote(script) + f" | {run} 2>&1")
-        assert (status == 0 and "commit ok" in output) == works, output
+        applied = "commit ok" in output or "applied live" in output
+        assert (status == 0 and applied) == works, output
         return output
 
     def expect(name, command, wanted=True, node=None):
@@ -111,7 +112,8 @@ pkgs.testers.runNixOSTest {
             f"set interface {name}", *(f"set interface {name} {line}" for line in more),
             f"set interface {name} zone wan",
             f"set interface {name} address 10.0.1.1/24", f"set interface {name} address6 fd00:1::1/64",
-            f"set system sysctl net.ipv4.conf.{name.replace('.', '/')}.rp_filter value 0",
+            # A name with a dot is no part of the name of a setting.
+            *([] if "." in name else [f"set system sysctl net.ipv4.conf.{name}.rp_filter value 0"]),
         ]
 
     ALLOW = [f"set firewall rule allowed {part}" for part in ("from wan", "proto udp", "port 7001", "action accept")]
@@ -299,12 +301,14 @@ pkgs.testers.runNixOSTest {
     with subtest("without nft: what needs the table is refused, the rest is not"):
         fw.succeed("mount --bind ${pkgs.coreutils}/bin/false ${pkgs.nftables}/bin/nft")
         since = fw_now()
+        index = fw.succeed("cat /sys/class/net/bond0/ifindex")
         output = configure("set interface bond0 bond mii-interval 200", works=False)
         print(output)
         assert "closing the bond bond0" in output and "INCOMPLETE" not in output, output
         configure("set interface eth4 description other")
         fw.sleep(3)
-        flows("refused", since, "bond")
+        expect("refused", f"test $(cat /sys/class/net/bond0/ifindex) = {index}")
+        flows("refused", fw_now() - 2, "bond")
         nothing("refused", since, "no-")
         fw.succeed("umount ${pkgs.nftables}/bin/nft")
 
@@ -324,6 +328,11 @@ pkgs.testers.runNixOSTest {
             expect("gone back", f"ip -br link show {card} | grep -w DOWN")
         expect("gone back", "ping -c 1 -W 2 10.0.4.1", node=outside)
         expect("gone back", "systemctl is-active velstra wren systemd-networkd")
+        since = fw_now()
+        configure("set interface eth4 description still-broken")
+        fw.sleep(5)
+        nothing("gone back, another commit", since)
+        expect("gone back, another commit", "sentinel show interfaces | grep 'bond0: .*no members'")
         fw.succeed("umount ${pkgs.nftables}/bin/nft")
         since = fw_now()
         configure("set interface eth4 description repaired")
@@ -332,7 +341,8 @@ pkgs.testers.runNixOSTest {
         expect("repaired", "sentinel show interfaces | grep 'no members'", wanted=False)
 
     with subtest("a bond that waits is deleted"):
-        fw.succeed("touch /run/test-closed; systemctl restart velstra.service")
+        fw.succeed("touch /run/test-closed")
+        configure("set interface bond0 bond mii-interval 300")
         fw.wait_until_succeeds("ip -br link show bond0 | grep -w UP", timeout=60)
         fw.sleep(5)
         since = fw_now()
@@ -362,7 +372,7 @@ pkgs.testers.runNixOSTest {
         fw.sleep(8)
         nothing("bond0 without a zone, disabled", done + 0.2)
         boot("bond0 without a zone, disabled")
-        configure("delete interface bond0")
+        configure("delete interface bond0", "set interface eth2 disabled true")
 
     with subtest("a bridge"):
         configure(*link("br0", "type bridge", f"mac {MAC}", "member eth1"), *ALLOW)
@@ -372,13 +382,18 @@ pkgs.testers.runNixOSTest {
         configure("delete interface br0", "delete firewall rule allowed")
 
     with subtest("a VLAN"):
+        # Its card has no zone, so what comes without a tag is not refused.
+        outside.succeed("systemctl stop tx-bond tx-eth1 tx-eth2")
         configure(*link("eth1.20", "parent eth1", "vlan 20"), *ALLOW)
+        fw.succeed("sysctl -w net/ipv4/conf/eth1.20/rp_filter=0")
         usable("eth1.20", "tag")
         off("eth1.20 disabled", "set interface eth1.20 disabled true")
         boot("eth1.20 disabled")
         configure("delete interface eth1.20", "delete firewall rule allowed")
 
     with subtest("a card"):
+        for sender in ("bond", "eth1", "eth2"):
+            send(sender)
         configure(*link("eth1"), *ALLOW)
         usable("eth1", "eth1")
         off("eth1 disabled", "set interface eth1 disabled true")

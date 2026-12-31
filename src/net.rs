@@ -4650,15 +4650,14 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode, verify: Verify) 
                     .context("reading pending network reconciliation")?,
             );
         }
+        // Before networkd hears of a new bond, or makes one anew. And before anything is
+        // recorded: a commit that is refused here leaves the bonds as they are.
+        crate::bond_hold::before_links(configured, &retire, verify)?;
         if previous != desired || !retire.is_empty() {
             // Persist before changing files, so an interrupted/failed apply can
             // still retire the old kernel devices on an unchanged retry.
             system::install_file(journal, &serde_json::to_string(&retire)?)?;
         }
-    }
-    if mode == ApplyMode::Live {
-        // Before networkd hears of a new bond, or makes one anew.
-        crate::bond_hold::before_links(configured, &retire, verify)?;
     }
     for name in previous.keys() {
         if !keep.contains(name) {
@@ -5057,8 +5056,11 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
     if let Err(error) = apply_persistent(appliance, ApplyMode::Live, verify) {
         // Going back does not stop half way: a bond that cannot be closed is made
         // without its members, and everything else is as it was.
+        let goes_on = |open: &crate::bond_hold::NotClosed| {
+            verify == Verify::Restore || crate::bond_hold::are_empty(open)
+        };
         match error.downcast_ref::<crate::bond_hold::NotClosed>() {
-            Some(open) if verify == Verify::Restore => apply_persistent(
+            Some(open) if goes_on(open) => apply_persistent(
                 &crate::bond_hold::emptied(appliance, open),
                 ApplyMode::Live,
                 verify,

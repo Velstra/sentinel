@@ -17,6 +17,9 @@ const DIR: &str = "/run/sentinel";
 /// The bonds of the table, one per line (see [`print`]), for everybody to read.
 pub(crate) const HELD: &str = "bond-hold";
 const RULES: &str = "bond-hold.nft";
+/// The names that the table is known to drop. [`HELD`] can name more: a bond that is
+/// to be closed and is not yet.
+const IN_FORCE: &str = "bond-hold.in-force";
 const LOCK: &str = "bond-hold.lock";
 /// Present while bonds have no members because the table could not be installed:
 /// their names in the first line, then why.
@@ -185,16 +188,16 @@ impl Store<'_> {
 
     /// Replace the entries by what `next` makes of them. The table is loaded also
     /// when nothing changes: somebody may have flushed the ruleset. If it does not
-    /// load, the old one is in force, and `without`, given the old entries and the
-    /// new ones, says what describes it from now on, or `None` if that is to
-    /// remain as it was.
+    /// load, the old one is in force, and `without`, given the old entries, the new
+    /// ones and the names that the old table drops, says what describes it from now
+    /// on, or `None` if that is to remain as it was.
     ///
     /// A commit and the release unit do this at the same time, so one waits for
     /// the other.
     pub(crate) fn change(
         &self,
         next: impl FnOnce(&Entries) -> Entries,
-        without: impl FnOnce(&Entries, &Entries) -> Option<Entries>,
+        without: impl FnOnce(&Entries, &Entries, &BTreeSet<String>) -> Option<Entries>,
     ) -> Result<()> {
         let lock = std::fs::File::create(self.dir.join(LOCK)).context("bonds: the lock")?;
         // SAFETY: the descriptor is open for the whole call; closing it unlocks.
@@ -216,11 +219,28 @@ impl Store<'_> {
         self.write(&either(&now, &next))?;
         let rules = self.dir.join(RULES);
         system::install_file(&rules, &render(&next))?;
+        let old = self.in_force();
+        let new: BTreeSet<String> = dropped(&next).into_iter().map(str::to_owned).collect();
+        // What both drop is dropped whichever of them is in force.
+        self.write_in_force(&old.intersection(&new).cloned().collect())?;
         if let Err(error) = (self.load)(&rules) {
-            self.write(&without(&now, &next).unwrap_or(now))?;
+            self.write_in_force(&old)?;
+            self.write(&without(&now, &next, &old).unwrap_or(now))?;
             return Err(error);
         }
+        self.write_in_force(&new)?;
         self.write(&next)
+    }
+
+    /// Without the file, nothing is known to be dropped.
+    fn in_force(&self) -> BTreeSet<String> {
+        let names = std::fs::read_to_string(self.dir.join(IN_FORCE)).unwrap_or_default();
+        names.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn write_in_force(&self, names: &BTreeSet<String>) -> Result<()> {
+        let names: String = names.iter().map(|name| format!("{name}\n")).collect();
+        system::install_file(&self.dir.join(IN_FORCE), &names)
     }
 
     fn write(&self, entries: &Entries) -> Result<()> {
