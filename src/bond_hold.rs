@@ -1,247 +1,168 @@
-//! A bond with a zone lets nothing in until the firewall holds it.
+//! A bond with a zone lets nothing in until the firewall holds it, and a disabled
+//! one lets nothing in at all.
 //!
 //! networkd leaves a zoned link down until the agent has hooked it
-//! ([`crate::net::held_until_attached`]). A bond is closed by an nftables table on
-//! top of that. The table names the bond and its members, and a name needs no
+//! ([`crate::net::held_until_attached`]), and a disabled one for good. A bond is
+//! closed by an nftables table on top of that ([`crate::bond_table`]). The table
+//! names the bond, the links on top of it and its members, and a name needs no
 //! device to exist, so it covers a card that is plugged in later and a bond that is
-//! made anew. It is in place before networkd builds the bond, at boot and in a
-//! commit, and `sentinel-bond-release.service` takes a bond out of it once the bond
-//! is up, carries the hooks its policy needs and the agent has its configuration in
-//! force ([`release`]). Until then the bond counts as held wherever a held link is
-//! shown.
+//! made anew.
 //!
-//! Without a bond that waits there is no table. An SPB port is never the member
-//! of a bond, so [`crate::spb_isolation`] has nothing to do with this.
+//! A commit closes before it changes a link ([`before_links`]), and takes out of the
+//! table what is not to be closed when the old devices are gone
+//! ([`links_released`]); the boot closes before networkd starts. `sentinel-bond-release.service` opens a bond once it is up, carries the
+//! hooks its policy needs and the agent has its configuration in force
+//! ([`release`]). Until then the bond counts as held wherever a held link is shown.
+//!
+//! Without a bond that is disabled or in a zone there is no table. An SPB port is
+//! never the member of a bond, so [`crate::spb_isolation`] has nothing to do with
+//! this.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    os::fd::AsRawFd as _,
-    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::Appliance,
+    bond_table::{Entries, Entry, State, Store, dropped, either},
+    config::{Appliance, Interface},
     held_links::{HELD_ALERT_AFTER, link_down, link_index},
+    net::Verify,
     system,
 };
 
-/// The table, in both families it is created in (`inet`, `arp`).
-const TABLE: &str = "sentinel_bond_hold";
-const DIR: &str = "/run/sentinel";
-/// The closed bonds, one per line: the name, the index of the device it is to
-/// replace or `-`, and the members. What the table holds, for everybody to read.
-const HELD: &str = "bond-hold";
-const RULES: &str = "bond-hold.nft";
-const LOCK: &str = "bond-hold.lock";
-/// Present while the table could not be installed at boot: the bonds without
-/// members in the first line, then why.
-const FAILED: &str = "bond-hold.failed";
-
 const RELEASE_UNIT: &str = "sentinel-bond-release.service";
-
-/// Ahead of anything else on the hooks: nothing should see these packets.
-const PRIORITY: i32 = -300;
 
 const PAUSE: Duration = Duration::from_millis(100);
 /// The pause for a bond that has waited longer than a normal start takes.
 const LONG_PAUSE: Duration = Duration::from_secs(1);
 
-/// The closed bonds by name.
-type Closed = BTreeMap<String, Wait>;
-
-/// What is known of a closed bond.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Wait {
-    /// The index of the device that a commit is about to replace: that one being
-    /// filtered says nothing about the next.
-    replaced: Option<u32>,
-    members: BTreeSet<String>,
+/// A bond that belongs into the table.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Bond {
+    disabled: bool,
+    cards: BTreeSet<String>,
+    /// The links on top of it, at any depth.
+    above: BTreeSet<String>,
 }
 
-/// Bonds and their members.
-pub(crate) type Bonds = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type Bonds = BTreeMap<String, Bond>;
 
-/// The bonds that wait for the firewall: enabled and in a zone.
-pub(crate) fn zoned(appliance: &Appliance) -> Bonds {
+/// The bonds that wait for the firewall and those that are disabled.
+pub(crate) fn wanted(appliance: &Appliance) -> Bonds {
     let bonds = appliance.interfaces.iter().filter(|i| i.is_bond());
     bonds
-        .filter(|i| crate::net::held_until_attached(i))
-        .map(|i| (i.name.clone(), i.members.iter().cloned().collect()))
-        .collect()
-}
-
-/// The ruleset that installs the table for `bonds`, replacing it if present, or
-/// removes it when there are none. One transaction either way: creating an empty
-/// table first makes the delete valid whether or not the table exists.
-fn render(bonds: &Closed) -> String {
-    let mut text: String = ["inet", "arp"]
-        .map(|family| format!("table {family} {TABLE} {{}}\ndelete table {family} {TABLE}\n"))
-        .concat();
-    if bonds.is_empty() {
-        return text;
-    }
-    let names: Vec<String> = names(bonds).iter().map(|n| format!("\"{n}\"")).collect();
-    let names = names.join(", ");
-    for (family, hook) in [("inet", "prerouting"), ("arp", "input")] {
-        text.push_str(&format!(
-            "table {family} {TABLE} {{\n \
-             comment \"Sentinel: closed until the firewall holds the bond\"\n \
-             chain {hook} {{\n  type filter hook {hook} priority {PRIORITY}; policy accept;\n  \
-             iifname {{ {names} }} counter drop\n }}\n}}\n"
-        ));
-    }
-    text
-}
-
-fn names(bonds: &Closed) -> BTreeSet<&String> {
-    let members = bonds.values().flat_map(|wait| &wait.members);
-    bonds.keys().chain(members).collect()
-}
-
-/// A name goes into the ruleset quoted, so only that of an interface may.
-fn check_name(link: &str) -> Result<()> {
-    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
-    ensure!(
-        !link.is_empty() && link.len() < 16 && link.bytes().all(allowed),
-        "{link:?} is not an interface name"
-    );
-    Ok(())
-}
-
-fn parse(text: &str) -> Closed {
-    text.lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let bond = words.next()?.to_owned();
-            let replaced = words.next().and_then(|index| index.parse().ok());
-            let members = words.map(str::to_owned).collect();
-            Some((bond, Wait { replaced, members }))
+        .filter(|i| i.disabled || crate::net::held_until_attached(i))
+        .map(|i| {
+            let bond = Bond {
+                disabled: i.disabled,
+                cards: i.members.iter().cloned().collect(),
+                above: above(appliance, &i.name),
+            };
+            (i.name.clone(), bond)
         })
         .collect()
 }
 
-fn print(bonds: &Closed) -> String {
-    let line = |(bond, wait): (&String, &Wait)| {
-        let replaced = wait
-            .replaced
-            .map_or("-".to_owned(), |index| index.to_string());
-        let members: String = wait.members.iter().map(|m| format!(" {m}")).collect();
-        format!("{bond} {replaced}{members}\n")
-    };
-    bonds.iter().map(line).collect()
-}
-
-/// The table and the files that describe it.
-struct Store<'a> {
-    dir: PathBuf,
-    load: &'a dyn Fn(&Path) -> Result<()>,
-}
-
-/// Load a ruleset into the kernel.
-fn nft(rules: &Path) -> Result<()> {
-    let rules = rules.to_str().context("the path of the ruleset")?;
-    let output = system::escalated_output("nft", &["--file", rules])?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
-}
-
-impl Store<'static> {
-    fn system() -> Self {
-        Self {
-            dir: DIR.into(),
-            load: &nft,
-        }
-    }
-}
-
-impl Store<'_> {
-    fn closed(&self) -> Result<Closed> {
-        match std::fs::read_to_string(self.dir.join(HELD)) {
-            Ok(text) => Ok(parse(&text)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Closed::new()),
-            Err(error) => Err(error).context("reading which bonds are closed"),
-        }
-    }
-
-    /// Replace the closed bonds by what `next` makes of them. A commit and the
-    /// release unit do this at the same time, so one waits for the other.
-    fn change(&self, next: impl FnOnce(&Closed) -> Closed) -> Result<()> {
-        let lock = std::fs::File::create(self.dir.join(LOCK)).context("bonds: the lock")?;
-        // SAFETY: the descriptor is open for the whole call; closing it unlocks.
-        let locked = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
-        ensure!(
-            locked == 0,
-            "bonds: the lock: {}",
-            std::io::Error::last_os_error()
+fn above(appliance: &Appliance, link: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut below = vec![link];
+    while let Some(link) = below.pop() {
+        let on_it = |i: &&Interface| i.parent.as_deref() == Some(link);
+        let on_it = appliance.interfaces.iter().filter(on_it);
+        below.extend(
+            on_it
+                .filter(|i| found.insert(i.name.clone()))
+                .map(|i| i.name.as_str()),
         );
-        let now = self.closed()?;
-        let next = next(&now);
-        if now.is_empty() && next.is_empty() {
-            return Ok(());
-        }
-        names(&next)
-            .into_iter()
-            .try_for_each(|name| check_name(name))?;
-        // A bond is named before it is closed and until it is open, whatever
-        // interrupts this: one that is closed and not named is never opened.
-        let mut both = now.clone();
-        both.extend(next.clone());
-        self.write(&both)?;
-        let rules = self.dir.join(RULES);
-        system::install_file(&rules, &render(&next))?;
-        if let Err(error) = (self.load)(&rules) {
-            self.write(&now)?;
-            return Err(error);
-        }
-        self.write(&next)
     }
+    found
+}
 
-    fn write(&self, bonds: &Closed) -> Result<()> {
-        let path = self.dir.join(HELD);
-        if bonds.is_empty() {
-            system::remove_file(&path)
-        } else {
-            system::install_file(&path, &print(bonds))
-        }
-    }
-
-    /// The bonds that lack their members since the table failed at boot, and why.
-    fn failed(&self) -> Option<(BTreeSet<String>, String)> {
-        let text = std::fs::read_to_string(self.dir.join(FAILED)).ok()?;
-        let (bonds, why) = text.split_once('\n')?;
-        let bonds = bonds.split_whitespace().map(str::to_owned).collect();
-        Some((bonds, why.trim().to_owned()))
+/// The configuration as the links are to be set up: the members of a disabled bond
+/// are off and in no bond. A bond that is down hands on what a member receives.
+pub(crate) fn without_idle_cards(appliance: &Appliance) -> Cow<'_, Appliance> {
+    let is_idle = |i: &Interface| i.is_bond() && i.disabled && !i.members.is_empty();
+    let idle: BTreeSet<String> = appliance
+        .interfaces
+        .iter()
+        .filter(|i| is_idle(i))
+        .map(|i| i.name.clone())
+        .collect();
+    match idle.is_empty() {
+        true => Cow::Borrowed(appliance),
+        false => Cow::Owned(without_members(appliance.clone(), &idle)),
     }
 }
 
-/// The bonds to close out of `bonds`, those of the configuration that is about to
-/// be applied. One in `replaced` is made anew. One that carries traffic through
-/// the firewall is left alone, and one that is closed stays so until the release
-/// unit opens it.
-fn to_close(bonds: &Bonds, replaced: &BTreeSet<String>, now: &Closed, kernel: &Kernel) -> Closed {
-    let close = |(bond, members): (&String, &BTreeSet<String>)| {
-        let mut wait = Wait {
-            replaced: None,
-            members: members.clone(),
-        };
-        if replaced.contains(bond) {
-            wait.replaced = (kernel.index)(bond);
-            // Those it has now are let go before the next one takes its own.
-            wait.members.extend((kernel.members)(bond));
-        } else if !now.contains_key(bond) && (kernel.filtered)(bond) {
-            return None;
-        }
-        Some((bond.clone(), wait))
-    };
-    bonds.iter().filter_map(close).collect()
+/// The members of disabled bonds.
+pub(crate) fn idle_cards(appliance: &Appliance) -> BTreeSet<&str> {
+    let bonds = appliance.interfaces.iter().filter(|i| i.is_bond());
+    let idle = bonds.filter(|i| i.disabled);
+    idle.flat_map(|i| &i.members).map(String::as_str).collect()
 }
+
+/// The members are off, so that neither networkd nor the HA guard of the agent
+/// raises them as links of their own.
+pub(crate) fn without_members(mut appliance: Appliance, bonds: &BTreeSet<String>) -> Appliance {
+    let left_out: BTreeSet<String> = appliance
+        .interfaces
+        .iter_mut()
+        .filter(|i| bonds.contains(&i.name))
+        .flat_map(|bond| {
+            bond.bond.primary = None;
+            std::mem::take(&mut bond.members)
+        })
+        .collect();
+    let members = appliance.interfaces.iter_mut();
+    members
+        .filter(|i| left_out.contains(&i.name))
+        .for_each(|member| member.disabled = true);
+    appliance
+}
+
+/// What a commit asks for, as root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Step {
+    /// The links are about to change.
+    Close,
+    /// What was to go is gone.
+    Settle,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Request {
+    step: Step,
+    bonds: Bonds,
+    /// The devices that are deleted, perhaps to be made again.
+    anew: BTreeSet<String>,
+    /// Whether an earlier configuration is put back.
+    restore: bool,
+}
+
+/// Bonds that had to be closed for the new configuration, and are not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NotClosed {
+    pub(crate) bonds: BTreeSet<String>,
+    why: String,
+}
+
+impl std::fmt::Display for NotClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bonds: Vec<&str> = self.bonds.iter().map(String::as_str).collect();
+        let (bonds, why) = (bonds.join(", "), &self.why);
+        write!(
+            f,
+            "closing the bond {bonds} until the firewall holds it failed: {why}"
+        )
+    }
+}
+
+impl std::error::Error for NotClosed {}
 
 /// What the kernel says about a bond.
 struct Kernel {
@@ -269,46 +190,238 @@ fn carries_filtered_traffic(bond: &str) -> bool {
     !link_down(bond) && hooks.is_some_and(|hooks| hooks.is_ok_and(|hooks| hooks.ingress))
 }
 
-/// `sentinel hold-bonds`: close `bonds`, each given as `bond=member,member`, and no
-/// other, before networkd builds them. Root only.
-pub fn hold(bonds: &[String], replaced: &[String]) -> Result<()> {
-    let bonds = bonds.iter().map(|bond| {
-        let (bond, members) = bond.split_once('=').unwrap_or((bond, ""));
-        let members = members.split(',').filter(|member| !member.is_empty());
-        (bond.to_owned(), members.map(str::to_owned).collect())
-    });
-    let bonds: Bonds = bonds.collect();
-    let replaced = replaced.iter().cloned().collect();
+fn next_turn(now: &Entries) -> u64 {
+    let turns = now.values().map(|entry| entry.turn);
+    turns.max().unwrap_or(0) + 1
+}
+
+/// Before the links change: nothing is taken out. A bond in `anew` is about to be
+/// made anew. One that carries traffic through the firewall is left alone, and one
+/// that is closed stays so until the release unit opens it.
+fn closing(bonds: &Bonds, anew: &BTreeSet<String>, now: &Entries, kernel: &Kernel) -> Entries {
+    let turn = next_turn(now);
+    let mut next = now.clone();
+    for (name, bond) in bonds {
+        let old = now.get(name);
+        let is_closed = old.is_some_and(|old| old.state != State::Open);
+        let state = if bond.disabled {
+            State::Off
+        } else if anew.contains(name) {
+            State::Waits {
+                replaced: (kernel.index)(name),
+            }
+        } else if !is_closed && (kernel.filtered)(name) {
+            State::Open
+        } else {
+            State::Waits { replaced: None }
+        };
+        // Those it has now are let go before the next one takes its own.
+        let cards = old.into_iter().flat_map(|old| old.cards.iter().cloned());
+        let above = old.into_iter().flat_map(|old| old.above.iter().cloned());
+        let entry = Entry {
+            state,
+            turn,
+            cards: (bond.cards.iter().cloned())
+                .chain(cards)
+                .chain((kernel.members)(name))
+                .collect(),
+            above: bond.above.iter().cloned().chain(above).collect(),
+        };
+        next.insert(name.clone(), entry);
+    }
+    next
+}
+
+/// The old devices are gone, and what has left a bond is down: only what the new
+/// configuration has remains.
+fn settled(bonds: &Bonds, now: &Entries) -> Entries {
+    let entry = |(name, bond): (&String, &Bond)| {
+        let old = now.get(name)?;
+        let entry = Entry {
+            state: old.state,
+            turn: old.turn,
+            cards: bond.cards.clone(),
+            above: bond.above.clone(),
+        };
+        Some((name.clone(), entry))
+    };
+    bonds.iter().filter_map(entry).collect()
+}
+
+/// The bonds with members of which the table that is in force lacks a name that
+/// the next one has. A disabled bond needs none: it has no members then.
+fn unprotected(bonds: &Bonds, now: &Entries, next: &Entries) -> Entries {
+    let in_force = dropped(now);
+    let lacks = |bond: &str, entry: &Entry| {
+        let alone = Entries::from([(bond.to_owned(), entry.clone())]);
+        let has_members = bonds.get(bond).is_some_and(|bond| !bond.cards.is_empty());
+        has_members && entry.state != State::Off && !dropped(&alone).is_subset(&in_force)
+    };
+    let lacking = next.iter().filter(|(bond, entry)| lacks(bond, entry));
+    lacking
+        .map(|(bond, entry)| (bond.clone(), entry.clone()))
+        .collect()
+}
+
+/// Root's part of a commit.
+fn run(store: &Store, request: &Request, kernel: &Kernel) -> Result<NotClosed> {
+    let Request {
+        step,
+        bonds,
+        anew,
+        restore,
+    } = request;
+    let mut open = Entries::new();
+    let mut is_same = false;
+    let mut is_tolerable = false;
+    let changed = store.change(
+        |now| match step {
+            Step::Close => closing(bonds, anew, now, kernel),
+            Step::Settle => settled(bonds, now),
+        },
+        |now, next| {
+            is_same = dropped(now) == dropped(next);
+            open = unprotected(bonds, now, next);
+            is_tolerable = *restore || is_same || (*step == Step::Close && open.is_empty());
+            let mut told = either(now, next);
+            told.retain(|bond, _| now.contains_key(bond));
+            is_tolerable.then_some(told)
+        },
+    );
+    let Err(error) = changed else {
+        if *step == Step::Close {
+            store.set_failed(&BTreeSet::new(), "")?;
+        }
+        return Ok(NotClosed::default());
+    };
+    if *restore {
+        // A bond that is in use keeps the firewall's filter.
+        open.retain(|_, entry| entry.state != State::Open);
+    }
+    let not_closed = NotClosed {
+        bonds: open.into_keys().collect(),
+        why: format!("{error:#}"),
+    };
+    // Nothing that has to be closed is open, and what the table still drops is
+    // opened by the release unit when it can.
+    if not_closed.bonds.is_empty() && is_tolerable {
+        eprintln!("warning: the table that closes bonds was not renewed: {error:#}");
+        return Ok(not_closed);
+    }
+    match step {
+        Step::Close => Ok(not_closed),
+        Step::Settle => Err(error).context("opening a bond"),
+    }
+}
+
+/// `sentinel hold-bonds`: a [`Request`] of a commit. Root only.
+pub fn hold(request: &str) -> Result<()> {
+    ensure!(system::is_root(), "hold-bonds requires root");
+    let request = serde_json::from_str(request).context("the request")?;
     let store = Store::system();
-    store
-        .change(|now| to_close(&bonds, &replaced, now, &KERNEL))
-        .context("closing the bonds until the firewall holds them")?;
+    let answer = run(&store, &request, &KERNEL);
     wake_release(&store);
+    let answer = answer?;
+    println!("{}", serde_json::to_string(&answer)?);
     Ok(())
 }
 
-/// Close `bonds` in addition to those that are: the agent has left them.
-pub(crate) fn hold_too(bonds: Bonds) -> Result<()> {
+fn ask(request: &Request) -> Result<NotClosed> {
+    if system::is_root() {
+        let store = Store::system();
+        let answer = run(&store, request, &KERNEL);
+        wake_release(&store);
+        return answer;
+    }
+    let request = serde_json::to_string(request)?;
+    let output = system::escalated_output("sentinel-self", &["hold-bonds", "--", &request])?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    ensure!(output.status.success(), "{}", said.trim());
+    eprint!("{said}");
+    serde_json::from_slice(&output.stdout).context("the answer about the bonds")
+}
+
+/// Before a commit changes any link. `anew` are the devices it deletes, perhaps to
+/// make them again. Nothing has been changed when this fails; with [`NotClosed`],
+/// the configuration can be applied without the members of those bonds.
+pub(crate) fn before_links(
+    appliance: &Appliance,
+    anew: &BTreeSet<String>,
+    verify: Verify,
+) -> Result<()> {
+    let bonds = wanted(appliance);
+    let store = Store::system();
+    if bonds.is_empty() && store.entries()?.is_empty() && store.failed().is_none() {
+        return Ok(());
+    }
+    let not_closed = ask(&Request {
+        step: Step::Close,
+        bonds,
+        anew: anew.clone(),
+        restore: verify == Verify::Restore,
+    })?;
+    if not_closed.bonds.is_empty() {
+        return Ok(());
+    }
+    Err(not_closed.into())
+}
+
+/// The devices to delete are deleted, and the links that leave a bond are down.
+pub(crate) fn links_released(appliance: &Appliance, verify: Verify) -> Result<()> {
+    if Store::system().entries()?.is_empty() {
+        return Ok(());
+    }
+    ask(&Request {
+        step: Step::Settle,
+        bonds: wanted(appliance),
+        anew: BTreeSet::new(),
+        restore: verify == Verify::Restore,
+    })
+    .map(drop)
+}
+
+/// The agent has left the zoned bonds in `names`.
+pub(crate) fn hold_too(appliance: &Appliance, names: &BTreeSet<String>) -> Result<()> {
+    let mut bonds = wanted(appliance);
+    bonds.retain(|bond, _| names.contains(bond));
     if bonds.is_empty() {
         return Ok(());
     }
     let store = Store::system();
-    store.change(|now| {
-        let wait = |members| Wait {
-            replaced: None,
-            members,
-        };
-        let more = bonds.into_iter().map(|(bond, m)| (bond, wait(m)));
-        now.clone().into_iter().chain(more).collect()
-    })?;
+    store.change(|now| left(&bonds, now), |_, _| None)?;
     wake_release(&store);
     Ok(())
+}
+
+fn left(bonds: &Bonds, now: &Entries) -> Entries {
+    let turn = next_turn(now);
+    let mut next = now.clone();
+    for (name, bond) in bonds {
+        let old = now.get(name);
+        let state = match old.map(|old| old.state) {
+            Some(state @ (State::Waits { .. } | State::Off)) => state,
+            Some(State::Open) | None => State::Waits { replaced: None },
+        };
+        let entry = Entry {
+            state,
+            turn,
+            cards: old.map_or_else(|| bond.cards.clone(), |old| old.cards.clone()),
+            above: old.map_or_else(|| bond.above.clone(), |old| old.above.clone()),
+        };
+        next.insert(name.clone(), entry);
+    }
+    next
 }
 
 /// A restart, since a unit that has just seen the last bond open is about to end
 /// and would not look again.
 fn wake_release(store: &Store) {
-    if store.closed().is_ok_and(|closed| closed.is_empty()) {
+    let waits = |entries: Entries| {
+        entries
+            .values()
+            .any(|e| matches!(e.state, State::Waits { .. }))
+    };
+    if store.entries().is_ok_and(|entries| !waits(entries)) {
         return;
     }
     if let Err(error) = system::service_restart_nowait(RELEASE_UNIT) {
@@ -316,102 +429,64 @@ fn wake_release(store: &Store) {
     }
 }
 
-/// Before a commit changes any link. `replaced` are the devices it makes anew.
-/// Nothing has been changed when this fails.
-pub(crate) fn before_commit(appliance: &Appliance, replaced: &BTreeSet<String>) -> Result<()> {
-    let bonds = zoned(appliance);
-    let store = Store::system();
-    if !bonds.is_empty() || !store.closed()?.is_empty() {
-        let replaced = replaced.iter().filter(|name| bonds.contains_key(*name));
-        let replaced: Vec<String> = replaced.cloned().collect();
-        let bonds = bonds.into_iter().map(|(bond, members)| {
-            let members: Vec<String> = members.into_iter().collect();
-            format!("{bond}={}", members.join(","))
-        });
-        let bonds: Vec<String> = bonds.collect();
-        if system::is_root() {
-            hold(&bonds, &replaced)?;
-        } else {
-            hold_escalated(&bonds, &replaced)?;
-        }
-    }
-    if store.failed().is_some() {
-        system::remove_file(&store.dir.join(FAILED))?;
-    }
-    Ok(())
-}
-
-fn hold_escalated(bonds: &[String], replaced: &[String]) -> Result<()> {
-    let mut args = vec!["hold-bonds"];
-    args.extend(replaced.iter().flat_map(|bond| ["--replaced", bond]));
-    args.push("--");
-    args.extend(bonds.iter().map(String::as_str));
-    let output = system::escalated_output("sentinel-self", &args)?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
-}
-
 /// Before networkd starts. Returns what the boot is to apply: the configuration as
 /// it is, or without the members of bonds that could not be closed. The boot goes
 /// on then, since the way in that is left may be a link without a zone.
 pub(crate) fn before_boot(appliance: Appliance) -> Result<Appliance> {
-    close_or_empty(&Store::system(), appliance)
+    close_or_empty(&Store::system(), appliance, &KERNEL)
 }
 
-fn close_or_empty(store: &Store, appliance: Appliance) -> Result<Appliance> {
-    let bonds = zoned(&appliance);
-    let none = BTreeSet::new();
-    let closed = store.change(|now| to_close(&bonds, &none, now, &KERNEL));
-    let failed = store.dir.join(FAILED);
-    let Err(error) = closed else {
-        if store.failed().is_some() {
-            system::remove_file(&failed)?;
-        }
-        return Ok(appliance);
+fn close_or_empty(store: &Store, appliance: Appliance, kernel: &Kernel) -> Result<Appliance> {
+    let request = Request {
+        step: Step::Close,
+        bonds: wanted(&appliance),
+        anew: BTreeSet::new(),
+        restore: true,
     };
-    let names = bonds.keys().cloned().collect::<Vec<_>>().join(" ");
-    let why = format!(
-        "closing the bond until the firewall holds it failed: {error:#}. It has no members. \
-         Commit again to retry"
-    );
-    eprintln!("error: {names}: {why}");
-    if let Err(error) = system::install_file(&failed, &format!("{names}\n{why}\n")) {
+    let not_closed = match run(store, &request, kernel) {
+        Ok(not_closed) => not_closed,
+        Err(error) => NotClosed {
+            bonds: zoned(&request.bonds),
+            why: format!("{error:#}"),
+        },
+    };
+    if not_closed.bonds.is_empty() {
+        return Ok(appliance);
+    }
+    Ok(empty(store, appliance, &not_closed))
+}
+
+fn zoned(bonds: &Bonds) -> BTreeSet<String> {
+    let zoned = bonds.iter().filter(|(_, bond)| !bond.disabled);
+    zoned.map(|(name, _)| name.clone()).collect()
+}
+
+/// `appliance` without the members of the bonds that could not be closed.
+pub(crate) fn emptied(appliance: &Appliance, not_closed: &NotClosed) -> Appliance {
+    empty(&Store::system(), appliance.clone(), not_closed)
+}
+
+fn empty(store: &Store, appliance: Appliance, not_closed: &NotClosed) -> Appliance {
+    let why = format!("{not_closed}. It has no members. Commit again to retry");
+    let names: Vec<&str> = not_closed.bonds.iter().map(String::as_str).collect();
+    eprintln!("error: {}: {why}", names.join(" "));
+    if let Err(error) = store.set_failed(&not_closed.bonds, &why) {
         eprintln!("warning: recording it: {error:#}");
     }
-    Ok(without_members(appliance, &bonds))
+    without_members(appliance, &not_closed.bonds)
 }
 
-/// The members are off, so that neither networkd nor the HA guard of the agent
-/// raises them as links of their own.
-fn without_members(mut appliance: Appliance, bonds: &Bonds) -> Appliance {
-    let left_out: BTreeSet<String> = appliance
-        .interfaces
-        .iter_mut()
-        .filter(|i| bonds.contains_key(&i.name))
-        .flat_map(|bond| std::mem::take(&mut bond.members))
-        .collect();
-    let members = appliance.interfaces.iter_mut();
-    members
-        .filter(|i| left_out.contains(&i.name))
-        .for_each(|member| member.disabled = true);
-    appliance
-}
-
-/// The bonds that the boot left without members. A commit makes them anew, closed
-/// like any other.
-pub(crate) fn emptied_at_boot(appliance: &Appliance) -> BTreeSet<String> {
+/// The bonds that were left without members. A commit makes them anew, closed like
+/// any other.
+pub(crate) fn left_empty(appliance: &Appliance) -> BTreeSet<String> {
     let failed = Store::system().failed();
-    emptied(
+    still_bonds(
         appliance,
         failed.map(|(bonds, _)| bonds).unwrap_or_default(),
     )
 }
 
-fn emptied(appliance: &Appliance, failed: BTreeSet<String>) -> BTreeSet<String> {
+fn still_bonds(appliance: &Appliance, failed: BTreeSet<String>) -> BTreeSet<String> {
     let bonds = appliance.interfaces.iter().filter(|i| i.is_bond());
     let bonds: BTreeSet<&str> = bonds.map(|i| i.name.as_str()).collect();
     failed
@@ -420,10 +495,11 @@ fn emptied(appliance: &Appliance, failed: BTreeSet<String>) -> BTreeSet<String> 
         .collect()
 }
 
-/// Whether `link` is a bond that waits for the firewall, up or not.
-pub(crate) fn waits(link: &str) -> bool {
+/// Whether `link` is a bond that lets nothing in, up or not.
+pub(crate) fn is_closed(link: &str) -> bool {
     let store = Store::system();
-    store.closed().is_ok_and(|closed| closed.contains_key(link))
+    let entries = store.entries().unwrap_or_default();
+    entries.get(link).is_some_and(|e| e.state != State::Open)
         || store
             .failed()
             .is_some_and(|(bonds, _)| bonds.contains(link))
@@ -434,15 +510,16 @@ pub(crate) fn waits(link: &str) -> bool {
 pub(crate) fn show_lines() -> String {
     let store = Store::system();
     let up = |bond: &str| link_index(bond).is_some() && !link_down(bond);
-    lines(&store.closed().unwrap_or_default(), up, store.failed())
+    lines(&store.entries().unwrap_or_default(), up, store.failed())
 }
 
 fn lines(
-    closed: &Closed,
+    entries: &Entries,
     up: impl Fn(&str) -> bool,
     failed: Option<(BTreeSet<String>, String)>,
 ) -> String {
-    let closed = closed.keys().filter(|bond| up(bond)).map(|bond| {
+    let closed = entries.iter().filter(|(_, e)| e.state != State::Open);
+    let closed = closed.filter(|(bond, _)| up(bond)).map(|(bond, _)| {
         format!(
             "{bond}: up, and lets nothing in until the firewall holds it. Check: \
              systemctl status velstra {RELEASE_UNIT}\n"
@@ -464,10 +541,14 @@ fn held_by_firewall(bond: &str, replaced: Option<u32>) -> Result<(), String> {
     if link_down(bond) {
         return Err("it is down".into());
     }
-    crate::hook_wait::filtered(bond)
+    crate::hook_wait::filtered_and_settled(bond)?;
+    if link_index(bond) != Some(index) {
+        return Err("it was made anew".into());
+    }
+    Ok(())
 }
 
-/// `sentinel release-bonds`, the release unit: open each closed bond once the
+/// `sentinel release-bonds`, the release unit: open each bond that waits once the
 /// firewall holds it, and end when none is left. What keeps a bond closed longer
 /// than a start takes goes to the journal, once for each reason.
 pub fn release() -> Result<()> {
@@ -481,40 +562,69 @@ fn release_from(
 ) -> Result<()> {
     let start = Instant::now();
     let mut said: BTreeMap<String, String> = BTreeMap::new();
+    let mut is_loaded = false;
     loop {
-        let closed = store.closed()?;
-        if closed.is_empty() {
+        let mut entries = store.entries()?;
+        entries.retain(|_, entry| matches!(entry.state, State::Waits { .. }));
+        if entries.is_empty() {
             return Ok(());
         }
         let late = start.elapsed() >= HELD_ALERT_AFTER;
-        let mut open = Closed::new();
-        for (bond, wait) in closed {
-            match firewall(&bond, wait.replaced) {
-                Ok(()) => drop(open.insert(bond, wait)),
-                Err(why) if late && said.get(&bond) != Some(&why) => {
-                    eprintln!("{bond}: still closed: {why}");
-                    said.insert(bond, why);
-                }
-                Err(_) => {}
+        let mut say = |bond: &str, why: String| {
+            if late && said.get(bond) != Some(&why) {
+                eprintln!("{bond}: still closed: {why}");
+                said.insert(bond.to_owned(), why);
             }
-        }
-        if !open.is_empty() {
-            // Closed again by a commit since the look: that entry stays.
-            store
-                .change(|now| {
-                    let mut left = now.clone();
-                    left.retain(|bond, wait| open.get(bond) != Some(wait));
-                    left
-                })
-                .context("opening a bond the firewall holds")?;
-            let still = store.closed()?;
-            for bond in open.keys().filter(|bond| !still.contains_key(*bond)) {
-                eprintln!("{bond}: open, the firewall holds it");
+        };
+        // It may not be in force: whoever closed the bonds was interrupted, or the
+        // ruleset was flushed.
+        if !is_loaded && let Err(error) = store.change(Entries::clone, |_, _| None) {
+            for bond in entries.keys() {
+                say(bond, format!("the table cannot be loaded: {error:#}"));
             }
+            sleep(LONG_PAUSE);
             continue;
         }
-        sleep(if late { LONG_PAUSE } else { PAUSE });
+        is_loaded = true;
+        entries.retain(|bond, entry| {
+            let State::Waits { replaced } = entry.state else {
+                return false;
+            };
+            firewall(bond, replaced)
+                .map_err(|why| say(bond, why))
+                .is_ok()
+        });
+        if entries.is_empty() {
+            sleep(if late { LONG_PAUSE } else { PAUSE });
+            continue;
+        }
+        let opened = open(store, &entries)?;
+        for bond in opened {
+            eprintln!("{bond}: open, the firewall holds it");
+        }
     }
+}
+
+/// Open the bonds in `seen`, except one that has been closed again since: that one
+/// has another turn.
+fn open(store: &Store, seen: &Entries) -> Result<Vec<String>> {
+    let mut opened = Vec::new();
+    store
+        .change(
+            |now| {
+                let mut next = now.clone();
+                for (bond, entry) in &mut next {
+                    if seen.get(bond) == Some(entry) {
+                        entry.state = State::Open;
+                        opened.push(bond.clone());
+                    }
+                }
+                next
+            },
+            |_, _| None,
+        )
+        .context("opening a bond the firewall holds")?;
+    Ok(opened)
 }
 
 #[cfg(test)]

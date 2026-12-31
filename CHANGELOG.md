@@ -6,6 +6,7 @@
 
 - A bond with a zone is closed until the firewall holds it. `sentinel show
   interfaces` names a bond that waits.
+- A disabled bond is closed, and its member cards stay down.
 
 ## [1.1.0] — 2026-12-29
 

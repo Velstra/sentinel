@@ -237,6 +237,8 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | `l2` | a bridge and a bond, synthesised on the same networkd render path as VLANs |
 | `bond-member-loss` | active-backup and LACP bonds without carrier-check settings notice a member that lost its cable |
 | `bond-hold`, `bond-hold-active-backup`, `bond-hold-lacp` | a bond with a zone lets nothing in until the firewall holds it: at boot, when a commit creates it or makes it anew, without the agent, and without nftables |
+| `bond-off` | a disabled bond, bridge, VLAN and card let nothing in, after the commit and after a boot; a bond that waits is closed until it is deleted; a card that leaves its bond works on its own; without nftables a commit that needs the table is refused, and going back leaves a bond without members |
+| `ha-bond` | an HA pair whose WAN is a bond with a zone: both agents start, the shared addresses move to the standby and back, and the bond of a member that boots lets nothing in until the firewall holds it |
 | `c14` | MACVLAN and QinQ, the two remaining networkd-rendered L2 types |
 | `macsec` | 802.1AE link encryption comes up from a pre-shared key |
 | `l2tp` | a static L2TPv3 Ethernet pseudowire over the underlay |

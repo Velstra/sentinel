@@ -24,6 +24,7 @@ mod attached_hooks;
 mod bfd;
 mod bgp_policy;
 mod bond_hold;
+mod bond_table;
 mod bond_zones;
 mod boot_entry;
 mod boot_fallback;
@@ -774,15 +775,9 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
     },
-    /// Close bonds with a zone until the data plane holds them. Run by a commit,
-    /// not by hand.
+    /// Close and open bonds around a commit, which runs this, not by hand.
     #[command(hide = true)]
-    HoldBonds {
-        /// One of the bonds that the commit makes anew.
-        #[arg(long)]
-        replaced: Vec<String>,
-        bonds: Vec<String>,
-    },
+    HoldBonds { request: String },
     /// Open each closed bond once the data plane holds it. Run by
     /// `sentinel-bond-release.service`, not by hand.
     #[command(hide = true)]
@@ -1256,7 +1251,7 @@ async fn main() -> Result<()> {
         }
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
-        Command::HoldBonds { replaced, bonds } => bond_hold::hold(&bonds, &replaced),
+        Command::HoldBonds { request } => bond_hold::hold(&request),
         Command::ReleaseBonds => bond_hold::release(),
         Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
         Command::AwaitSession { link, config } => hook_wait::await_session(&link, &config),
@@ -1941,7 +1936,7 @@ fn apply_boot(
     // boot). The link-dependent runtime state (tc qdiscs, Multi-WAN routes, IPsec
     // SAs) — which a file can't express — is deferred to `apply-boot-late`, run
     // after networkd has brought the links up.
-    net::apply_persistent(&appliance, net::ApplyMode::Boot)?;
+    net::apply_persistent(&appliance, net::ApplyMode::Boot, net::Verify::Restore)?;
     if let Some(status) = fallback {
         let running = (status.applied != boot_fallback::Applied::Nothing).then_some(&selected);
         boot_fallback::publish(running, &status)?;

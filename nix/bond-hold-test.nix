@@ -267,7 +267,9 @@ pkgs.testers.runNixOSTest {
         fw.wait_until_succeeds("ip -o -4 address show dev bond0 | grep -q 10.0.1.1/", timeout=120)
         fw.sleep(5)
         judge("boot", rows(fw, 0)[0]["t"], live, down=True)
-        expect("boot", fw, "nft list tables | grep sentinel_bond_hold", wanted=False)
+        expect("boot", fw, "nft list ruleset | grep '\"bond0\"'", wanted=False)
+        # The members stay in the table: nothing arrives under their own names.
+        expect("boot", fw, "nft list table inet sentinel_bond_hold | grep '\"eth1\", \"eth2\"'")
         expect("boot", fw, "sentinel show interfaces | grep -i held", wanted=False)
 
     with subtest("a commit creates the bond while the agent runs"):

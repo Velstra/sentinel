@@ -42,10 +42,10 @@ pub fn link_down(name: &str) -> bool {
         .is_some_and(|flags| flags & libc::IFF_UP as u32 == 0)
 }
 
-/// Whether nothing gets in through `name`: it is down, or a bond that waits for the
-/// firewall ([`crate::bond_hold`]).
+/// Whether nothing gets in through `name`: it is down, or a bond that is closed
+/// ([`crate::bond_hold`]).
 pub fn shut(name: &str) -> bool {
-    link_down(name) || crate::bond_hold::waits(name)
+    link_down(name) || crate::bond_hold::is_closed(name)
 }
 
 /// The links `appliance` holds for the data plane to raise.
@@ -385,12 +385,10 @@ pub fn hold_down(config: &Path) -> Result<()> {
         !enforced
     });
     // A bond is closed by its table too.
-    let mut bonds = crate::bond_hold::zoned(&appliance);
-    bonds.retain(|bond, _| links.contains(bond));
-    let names: Vec<String> = bonds.keys().cloned().collect();
-    if let Err(error) = crate::bond_hold::hold_too(bonds) {
-        eprintln!("hold-links-down: {}: {error:#}", names.join(", "));
-        failed.extend(names);
+    let names: BTreeSet<String> = links.iter().cloned().collect();
+    if let Err(error) = crate::bond_hold::hold_too(&appliance, &names) {
+        eprintln!("hold-links-down: closing the bonds: {error:#}");
+        failed.push("the bonds".into());
     }
     for link in links {
         match crate::system::ip_link(&["set", "dev", &link, "down"]) {

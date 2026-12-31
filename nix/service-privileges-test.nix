@@ -227,7 +227,7 @@ pkgs.testers.runNixOSTest {
         "sentinel-dns64": ["cap_net_bind_service"],
         "sentinel-ddclient": [],
         "sentinel-fabric": [],
-        "sentinel-bond-release": ["cap_bpf", "cap_net_admin", "cap_perfmon", "cap_sys_admin"],
+        "sentinel-bond-release": ["cap_net_admin", "cap_sys_admin"],
         "sentinel-dhcp6": [c.lower() for c in DNSMASQ],
     }
     wrong = []

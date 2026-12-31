@@ -4315,7 +4315,9 @@ fn agent_environment_for_iface(appliance: &Appliance, iface: &str) -> String {
     format!("VELSTRA_IFACE={iface}\n{flowspec}")
 }
 
-pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
+pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode, verify: Verify) -> Result<()> {
+    let configured = appliance;
+    let appliance = &*crate::bond_hold::without_idle_cards(configured);
     preflight_login_accounts(appliance)?;
     crate::ipsec_guards::prepare(appliance)?;
     // Before any link is configured: a new SPB port comes up closed. At boot a
@@ -4640,7 +4642,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     };
     let mut retry_network = false;
     if mode == ApplyMode::Live {
-        retire.extend(crate::bond_hold::emptied_at_boot(appliance));
+        retire.extend(crate::bond_hold::left_empty(appliance));
         if let Some(pending) = system::read_owned_file(journal)? {
             retry_network = true;
             retire.extend(
@@ -4656,7 +4658,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     }
     if mode == ApplyMode::Live {
         // Before networkd hears of a new bond, or makes one anew.
-        crate::bond_hold::before_commit(appliance, &retire)?;
+        crate::bond_hold::before_links(configured, &retire, verify)?;
     }
     for name in previous.keys() {
         if !keep.contains(name) {
@@ -4739,6 +4741,8 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                 system::delete_virtual_link(name)?;
             }
         }
+        // Before a card that was in a bond is raised with an address of its own.
+        crate::bond_hold::links_released(configured, verify)?;
         // Reconfigure parents before their child links (including QinQ).
         reloaded.sort_by_key(|name| {
             let mut depth = 0;
@@ -5050,7 +5054,18 @@ pub enum Verify {
 /// `verify` says whether this moves the box forward or puts a previous
 /// configuration back.
 pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
-    apply_persistent(appliance, ApplyMode::Live)?;
+    if let Err(error) = apply_persistent(appliance, ApplyMode::Live, verify) {
+        // Going back does not stop half way: a bond that cannot be closed is made
+        // without its members, and everything else is as it was.
+        match error.downcast_ref::<crate::bond_hold::NotClosed>() {
+            Some(open) if verify == Verify::Restore => apply_persistent(
+                &crate::bond_hold::emptied(appliance, open),
+                ApplyMode::Live,
+                verify,
+            )?,
+            _ => return Err(error),
+        }
+    }
     apply_link_runtime(appliance)?;
     let missing = missing_scripted_links(appliance, |name| {
         system::wait_for_link(name, LINK_CREATE_TIMEOUT)

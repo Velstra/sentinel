@@ -1444,8 +1444,9 @@
             wantedBy = [ "multi-user.target" ];
             after = [ "sentinel-boot.service" ];
             startLimitIntervalSec = 0;
-            serviceConfig = sandbox [ "CAP_BPF" "CAP_NET_ADMIN" "CAP_PERFMON" "CAP_SYS_ADMIN" ] // {
+            serviceConfig = sandboxStrict [ "CAP_NET_ADMIN" "CAP_SYS_ADMIN" ] // {
               ExecStart = "${sentinel}/bin/sentinel release-bonds";
+              SystemCallFilter = [ "@system-service" "bpf" ];
               Restart = "on-failure";
               RestartSec = 1;
               ReadWritePaths = [ "/run/sentinel" ];
@@ -2404,6 +2405,8 @@
         bond-hold = import ./nix/bond-hold-test.nix { inherit pkgs self; };
         bond-hold-active-backup = import ./nix/bond-hold-test.nix { inherit pkgs self; mode = "active-backup"; };
         bond-hold-lacp = import ./nix/bond-hold-test.nix { inherit pkgs self; mode = "802.3ad"; };
+        bond-off = import ./nix/bond-off-test.nix { inherit pkgs self; };
+        ha-bond = import ./nix/ha-bond-test.nix { inherit pkgs self; };
         ospf-device-replaced = import ./nix/ospf-device-replaced-test.nix { inherit pkgs self; };
         late-links = import ./nix/late-links-test.nix { inherit pkgs self; };
         late-links-ha = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = true; };
