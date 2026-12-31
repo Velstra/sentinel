@@ -1,8 +1,9 @@
 # What is switched off or taken out of the configuration lets nothing in: a bond
 # with and without a zone, its members one by one, a bridge, a VLAN and a card. A
-# bond that waits stays closed until it is deleted, a card that leaves its bond
-# works on its own, and going back to an earlier configuration without nft leaves
-# a bond without members and everything else as it was.
+# bond that waits stays closed until it is deleted, and a card that leaves its bond
+# works on its own. The members of a bond still get the frames of ARP monitoring
+# and LLDP. Going back to an earlier configuration without nft leaves a bond
+# without members and everything else as it was.
 #
 # A neighbour sends all the time, to the address of the bond and to those of the
 # cards, tagged and untagged, for the box itself and for a host behind it. The
@@ -60,8 +61,10 @@ pkgs.testers.runNixOSTest {
       networking = {
         useDHCP = false;
         firewall.enable = false;
+        interfaces.eth1.ipv4.addresses = [ { address = "10.0.1.2"; prefixLength = 24; } ];
         interfaces.eth2.ipv4.addresses = [ { address = "10.0.4.2"; prefixLength = 24; } ];
       };
+      services.lldpd.enable = true;
     };
     lan = {
       virtualisation = { vlans = [ 3 ]; memorySize = 512; };
@@ -179,7 +182,11 @@ pkgs.testers.runNixOSTest {
     print("cards", cards)
     outside.succeed("ip link add link eth1 name eth1.20 type vlan id 20 && ip link set eth1.20 up")
     senders = {"bond": ("eth1", MAC), "eth1": ("eth1", cards["eth1"]), "eth2": ("eth1", cards["eth2"]), "tag": ("eth1.20", cards["eth1"])}
-    for sender, (out, mac) in senders.items():
+    def send(sender):
+        out, mac = senders[sender]
+        outside.succeed(f"systemd-run --unit=tx-{sender} ${python} ${./bond-hold-tx.py} {out} {mac} /run/{sender}.json 50")
+
+    for sender in senders:
         streams = [
             {"name": f"{prefix}-{sender}-{name}{family}", "src": src, "dst": dst, "port": port}
             for name, both in TARGETS.items()
@@ -187,14 +194,14 @@ pkgs.testers.runNixOSTest {
             for prefix, port in (("no", 7000), ("ok", 7001))
         ]
         outside.succeed("printf %s " + shlex.quote(json.dumps(streams)) + f" > /run/{sender}.json")
-        outside.succeed(f"systemd-run --unit=tx-{sender} ${python} ${./bond-hold-tx.py} {out} {mac} /run/{sender}.json 50")
+        send(sender)
 
     with subtest("a bond with a zone"):
         usable("bond0", "bond")
         off("bond0 disabled", "set interface bond0 disabled true")
 
-    def boot(name):
-        """Save, boot, and nothing arrives."""
+    def boot(name, only=""):
+        """Save, boot, and nothing arrives, or nothing of what the firewall refuses."""
         since = fw_now()
         configure("set interface eth4 description saved", save=True)
         fw.shutdown()
@@ -202,7 +209,7 @@ pkgs.testers.runNixOSTest {
         fw.wait_for_unit("multi-user.target")
         fw.wait_until_succeeds("journalctl -b -u velstra | grep -q 'Velstra is live'", timeout=180)
         fw.sleep(10)
-        nothing(f"{name}: boot", since)
+        nothing(f"{name}: boot", since, only)
         print(fw.succeed("ip -br link; nft list ruleset"))
 
     with subtest("the same by an administrator who is not root"):
@@ -252,7 +259,38 @@ pkgs.testers.runNixOSTest {
         flows("bond0 without eth2", since, "bond")
         nothing("eth2 leaves", since, "no-")
         expect("eth2 leaves", "nft list ruleset | grep '\"eth2\"'", wanted=False)
-        configure("delete interface eth2 zone", "set interface bond0 member eth2")
+        # A card that had a zone joins a bond after a boot.
+        configure("delete interface eth2 zone")
+        boot("eth2 without a zone", "no-")
+        configure("set interface bond0 member eth2")
+        usable("bond0", "bond")
+
+    with subtest("the members still get what is not for the IP stack: ARP monitoring and LLDP"):
+        configure("set interface bond0 bond-mode active-backup", "set interface bond0 bond arp-interval 200",
+                  "set interface bond0 bond arp-target 10.0.1.2", "set services lldp enable true")
+        usable("bond0", "bond")
+        expect("members", "nft list table inet sentinel_bond_hold | grep '\"eth1\", \"eth2\"'")
+        # Any frame counts as a sign of life, so only the answers of the target are left.
+        outside.succeed("systemctl stop 'tx-*'")
+        fw.sleep(5)
+        seen = []
+        for _ in range(20):
+            seen.append(fw.succeed("grep -m1 'MII Status' /proc/net/bonding/bond0").strip())
+            fw.sleep(0.5)
+        print("ARP monitoring", seen)
+        if set(seen) != {"MII Status: up"}:
+            problems.append(("ARP monitoring", seen))
+        outside.succeed("ip address del 10.0.1.2/24 dev eth1")
+        fw.wait_until_succeeds("grep -m1 'MII Status' /proc/net/bonding/bond0 | grep -w down", timeout=30)
+        outside.succeed("ip address add 10.0.1.2/24 dev eth1")
+        fw.wait_until_succeeds("grep -m1 'MII Status' /proc/net/bonding/bond0 | grep -w up", timeout=30)
+        for card in ("eth1", "eth2"):
+            fw.wait_until_succeeds(f"lldpcli -f keyvalue show neighbors ports {card} | grep 'chassis.name=outside'", timeout=90)
+        print(fw.succeed("lldpcli show neighbors summary; nft list table inet sentinel_bond_hold"))
+        configure("delete services lldp", "delete interface bond0 bond arp-interval", "delete interface bond0 bond arp-target",
+                  "set interface bond0 bond-mode balance-xor")
+        for sender in senders:
+            send(sender)
         usable("bond0", "bond")
 
     with subtest("without nft: what needs the table is refused, the rest is not"):

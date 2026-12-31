@@ -5,7 +5,8 @@
 ### Fixed
 
 - A bond with a zone is closed until the firewall holds it. `sentinel show
-  interfaces` names a bond that waits.
+  interfaces` names a bond that waits. After a boot, IPv4 over the bond starts one
+  to two seconds after the bond is up.
 - A disabled bond is closed, and its member cards stay down.
 
 ## [1.1.0] — 2026-12-29

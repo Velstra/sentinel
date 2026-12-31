@@ -120,8 +120,8 @@ pkgs.testers.runNixOSTest {
         node.wait_until_succeeds("journalctl -b -u velstra -o cat | grep -q 'Velstra is live'", timeout=120)
         node.wait_until_succeeds("grep -q '\"eligible\": *true' /run/velstra/ha/agent.json", timeout=120)
 
-    def booted(label, node):
-        """What has arrived since the boot of `node`."""
+    def booted(label, node, owns):
+        """What has arrived since the boot of `node`. A standby lets nothing in."""
         node.sleep(8)
         seen: dict = {}
         rx = []
@@ -140,7 +140,7 @@ pkgs.testers.runNixOSTest {
             problems.append((label, refused))
         if received < 20:
             problems.append((label, "the bond received nothing while it was down, the test proves nothing"))
-        for want in ("ok-bond4", "ok-bond6"):
+        for want in ("ok-bond4", "ok-bond6") if owns else ():
             if want not in seen:
                 problems.append((label, "the allowed port did not arrive, the test proves nothing", want))
         if node.execute("nft list ruleset | grep '\"bond0\"'")[0] == 0:
@@ -186,7 +186,7 @@ pkgs.testers.runNixOSTest {
         backup.shutdown()
         backup.start()
         ready(backup)
-        booted("the standby boots", backup)
+        booted("the standby boots", backup, owns=False)
         assert owner() == [1], owner()
 
     with subtest("the first member fails and the standby takes over"):
@@ -201,7 +201,7 @@ pkgs.testers.runNixOSTest {
         master.start()
         ready(master)
         retry(lambda _: owner() == [1], timeout_seconds=120)
-        booted("the first member boots", master)
+        booted("the first member boots", master, owns=True)
         moved("return", since, master)
 
     Path(os.environ["out"], "ha-bond.json").write_text(json.dumps(receipt, indent=2))
