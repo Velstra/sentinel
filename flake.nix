@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/c9ebfaca37206444c52aadd7eab46429c663852f";
+      url = "github:Velstra/fabric/a9c03e38bb7503f10d299dbb148040511f15cf84";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -486,7 +486,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-9jqA6pXR5gSt4RRGbqkSm/rLFjnQUivptGsRC5UWX6M=";
+      ebpfHash = "sha256-77G35e6IPd/ftkXC5Wb8vGJRMptUCzj/vLR7HZEAVWw=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
