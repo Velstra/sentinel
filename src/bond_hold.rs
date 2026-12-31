@@ -8,9 +8,11 @@
 //! device to exist, so it covers a card that is plugged in later and a bond that is
 //! made anew.
 //!
-//! A commit closes before it changes a link ([`before_links`]), and takes out of the
-//! table what is not to be closed when the old devices are gone
-//! ([`links_released`]); the boot closes before networkd starts. `sentinel-bond-release.service` opens a bond once it is up, carries the
+//! A commit closes a bond that is disabled or deleted before the agent hears of it
+//! ([`before_firewall`]), and the others before it changes a link
+//! ([`before_links`]). It takes out of the table what is not to be closed when the
+//! old devices are gone ([`links_released`]). The boot closes before networkd
+//! starts. `sentinel-bond-release.service` opens a bond once it is up, carries the
 //! hooks its policy needs and the agent has its configuration in force
 //! ([`release`]). Until then the bond counts as held wherever a held link is shown.
 //!
@@ -128,6 +130,10 @@ pub(crate) fn without_members(mut appliance: Appliance, bonds: &BTreeSet<String>
 /// What a commit asks for, as root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Step {
+    /// The agent is about to let go of the bonds in `names`.
+    Leave,
+    /// It has the configuration with `names` again.
+    Return,
     /// The links are about to change.
     Close,
     /// What was to go is gone.
@@ -138,8 +144,8 @@ enum Step {
 struct Request {
     step: Step,
     bonds: Bonds,
-    /// The devices that are deleted, perhaps to be made again.
-    anew: BTreeSet<String>,
+    /// To close: the devices that are deleted, perhaps to be made again.
+    names: BTreeSet<String>,
     /// Whether an earlier configuration is put back.
     restore: bool,
 }
@@ -193,6 +199,15 @@ fn carries_filtered_traffic(bond: &str) -> bool {
 fn next_turn(now: &Entries) -> u64 {
     let turns = now.values().map(|entry| entry.turn);
     turns.max().unwrap_or(0) + 1
+}
+
+fn with_state(now: &Entries, names: &BTreeSet<String>, state: State) -> Entries {
+    let turn = next_turn(now);
+    let mut next = now.clone();
+    for (_, entry) in next.iter_mut().filter(|(bond, _)| names.contains(*bond)) {
+        (entry.state, entry.turn) = (state, turn);
+    }
+    next
 }
 
 /// Before the links change: nothing is taken out. A bond in `anew` is about to be
@@ -268,7 +283,7 @@ fn run(store: &Store, request: &Request, kernel: &Kernel) -> Result<NotClosed> {
     let Request {
         step,
         bonds,
-        anew,
+        names,
         restore,
     } = request;
     let mut open = Entries::new();
@@ -276,7 +291,9 @@ fn run(store: &Store, request: &Request, kernel: &Kernel) -> Result<NotClosed> {
     let mut is_tolerable = false;
     let changed = store.change(
         |now| match step {
-            Step::Close => closing(bonds, anew, now, kernel),
+            Step::Leave => with_state(now, names, State::Off),
+            Step::Return => with_state(now, names, State::Waits { replaced: None }),
+            Step::Close => closing(bonds, names, now, kernel),
             Step::Settle => settled(bonds, now),
         },
         |now, next| {
@@ -310,7 +327,8 @@ fn run(store: &Store, request: &Request, kernel: &Kernel) -> Result<NotClosed> {
     }
     match step {
         Step::Close => Ok(not_closed),
-        Step::Settle => Err(error).context("opening a bond"),
+        Step::Leave => Err(error).context("closing a bond that goes"),
+        Step::Return | Step::Settle => Err(error).context("opening a bond"),
     }
 }
 
@@ -341,6 +359,43 @@ fn ask(request: &Request) -> Result<NotClosed> {
     serde_json::from_slice(&output.stdout).context("the answer about the bonds")
 }
 
+/// Before the agent hears of `appliance`. One that starts lets go of a bond that is
+/// disabled or deleted while that is still up. Returns the bonds this has closed.
+pub(crate) fn before_firewall(appliance: &Appliance, verify: Verify) -> Result<BTreeSet<String>> {
+    let names = leaving(appliance, &Store::system().entries()?);
+    if !names.is_empty() {
+        ask(&Request {
+            step: Step::Leave,
+            bonds: Bonds::new(),
+            names: names.clone(),
+            restore: verify == Verify::Restore,
+        })?;
+    }
+    Ok(names)
+}
+
+fn leaving(appliance: &Appliance, now: &Entries) -> BTreeSet<String> {
+    let stays = |bond: &str| {
+        let mut links = appliance.interfaces.iter();
+        links.any(|i| i.is_bond() && i.name == bond && !i.disabled)
+    };
+    let in_use = now.iter().filter(|(_, entry)| entry.state != State::Off);
+    let leaving = in_use.filter(|(bond, _)| !stays(bond));
+    leaving.map(|(bond, _)| bond.clone()).collect()
+}
+
+/// The agent runs with the configuration from before [`before_firewall`] again,
+/// which had closed `names`. They open when it holds them.
+pub(crate) fn firewall_restored(names: BTreeSet<String>) -> Result<()> {
+    ask(&Request {
+        step: Step::Return,
+        bonds: Bonds::new(),
+        names,
+        restore: true,
+    })
+    .map(drop)
+}
+
 /// Before a commit changes any link. `anew` are the devices it deletes, perhaps to
 /// make them again. Nothing has been changed when this fails; with [`NotClosed`],
 /// the configuration can be applied without the members of those bonds.
@@ -357,7 +412,7 @@ pub(crate) fn before_links(
     let not_closed = ask(&Request {
         step: Step::Close,
         bonds,
-        anew: anew.clone(),
+        names: anew.clone(),
         restore: verify == Verify::Restore,
     })?;
     if not_closed.bonds.is_empty() {
@@ -374,7 +429,7 @@ pub(crate) fn links_released(appliance: &Appliance, verify: Verify) -> Result<()
     ask(&Request {
         step: Step::Settle,
         bonds: wanted(appliance),
-        anew: BTreeSet::new(),
+        names: BTreeSet::new(),
         restore: verify == Verify::Restore,
     })
     .map(drop)
@@ -440,7 +495,7 @@ fn close_or_empty(store: &Store, appliance: Appliance, kernel: &Kernel) -> Resul
     let request = Request {
         step: Step::Close,
         bonds: wanted(&appliance),
-        anew: BTreeSet::new(),
+        names: BTreeSet::new(),
         restore: true,
     };
     let not_closed = match run(store, &request, kernel) {

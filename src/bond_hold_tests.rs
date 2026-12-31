@@ -51,7 +51,7 @@ fn close(bonds: Bonds, anew: &[&str], restore: bool) -> Request {
     Request {
         step: Step::Close,
         bonds,
-        anew: names(anew),
+        names: names(anew),
         restore,
     }
 }
@@ -60,7 +60,7 @@ fn settle(bonds: Bonds) -> Request {
     Request {
         step: Step::Settle,
         bonds,
-        anew: BTreeSet::new(),
+        names: BTreeSet::new(),
         restore: false,
     }
 }
@@ -295,6 +295,50 @@ fn a_commit_closes_new_and_replaced_and_disabled_bonds_and_leaves_live_ones_open
     assert_eq!(after["live"].cards, names(&["eth1"]));
     assert_eq!(after["remade"].cards, names(&["eth1"]));
     assert_eq!(after["off"].state, State::Off);
+}
+
+#[test]
+fn a_bond_that_goes_is_closed_before_the_agent_hears_of_it() {
+    let text = [
+        BOX.to_owned(),
+        bond("off", "eth1", "zone = \"wan\"\ndisabled = true\n"),
+        bond("stays", "eth0", "zone = \"wan\"\n"),
+    ]
+    .concat();
+    let appliance = Appliance::from_toml(&text).unwrap();
+    let now = entries(&[
+        ("gone", entry(State::Open, 1, &["eth5"])),
+        ("off", entry(State::Open, 1, &["eth1"])),
+        ("stays", entry(State::Open, 1, &["eth0"])),
+        ("was-off", entry(State::Off, 1, &[])),
+    ]);
+    let gone = leaving(&appliance, &now);
+    assert_eq!(gone, names(&["gone", "off"]));
+
+    let dir = dir();
+    let store = works(&dir);
+    put(&store, &now);
+    let request = |step, restore| Request {
+        step,
+        bonds: Bonds::new(),
+        names: gone.clone(),
+        restore,
+    };
+    // Without the table the commit is refused, and nothing has changed.
+    run(&broken(&dir), &request(Step::Leave, false), &LIVE).unwrap_err();
+    assert_eq!(store.entries().unwrap(), now);
+    run(&store, &request(Step::Leave, false), &LIVE).unwrap();
+    let closed = store.entries().unwrap();
+    assert_eq!(
+        (closed["gone"].state, closed["off"].state),
+        (State::Off, State::Off)
+    );
+    assert_eq!(closed["stays"], now["stays"]);
+    // The commit fails there: they wait for the agent.
+    run(&store, &request(Step::Return, true), &LIVE).unwrap();
+    let back = store.entries().unwrap();
+    assert_eq!((back["gone"].state, back["off"].state), (WAITS, WAITS));
+    assert!(back["off"].turn > closed["off"].turn);
 }
 
 #[test]

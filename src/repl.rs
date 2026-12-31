@@ -2214,6 +2214,22 @@ fn apply_live_as(
     // restoring the old hooks can itself raise a previously held-down uplink.
     // Keep the HA guard earlier in the stack so it is still restored last.
     let routing_recovery_slot = rb.steps.len();
+    if act.enabled {
+        match crate::bond_hold::before_firewall(appliance, verify) {
+            Ok(bonds) if bonds.is_empty() => {}
+            Ok(bonds) => rb.push("closed bonds", || {
+                crate::bond_hold::firewall_restored(bonds)
+            }),
+            Err(error) => {
+                return Err(unwind_err(
+                    rb,
+                    error,
+                    "bonds",
+                    [Some(appliance), rollback_to].into_iter().flatten(),
+                ));
+            }
+        }
+    }
     // Before the data plane judges a new parent of VLANs, or a new VLAN on one.
     if act.enabled {
         crate::vlan_tags::keep(appliance);
