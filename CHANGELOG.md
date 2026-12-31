@@ -2,12 +2,17 @@
 
 ## [Unreleased]
 
+## [1.1.1] — 2027-01-01
+
+See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do before upgrading.
+
 ### Fixed
 
 - A bond with a zone is closed until the firewall holds it. `sentinel show
   interfaces` names a bond that waits. After a boot, IPv4 over the bond starts one
   to two seconds after the bond is up.
 - A disabled bond is closed, and its member cards stay down.
+- The firewall starts on a high-availability member that has a bond.
 
 ## [1.1.0] — 2026-12-29
 
