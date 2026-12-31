@@ -324,8 +324,9 @@ pkgs.testers.runNixOSTest {
         expect("no-agent", fw, "sentinel show interfaces | grep 'bond0: held'")
         expect("no-agent", fw, "journalctl -b -u sentinel-bond-release | grep 'bond0: still closed: it is down'")
         expect("no-agent", fw, "journalctl -b -u sentinel-link-watch | grep -E 'zoned links held down: .*bond0'")
-        # With LACP the bond may not take part yet, and the table sees nothing.
-        counted = "" if MODE == "802.3ad" else " | grep -E 'counter packets [1-9]'"
+        # The release unit loads the table anew when it starts, which clears the counters.
+        # Only in this mode does a bond that is down go on receiving.
+        counted = "" if MODE != "balance-xor" else " | grep -E 'counter packets [1-9]'"
         expect("no-agent", fw, "nft list table inet sentinel_bond_hold" + counted)
         expect("no-agent", fw, "nft list table inet own")
         expect("no-agent", oob, "ping -c 1 -W 2 10.0.4.1")

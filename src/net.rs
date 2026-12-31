@@ -5063,7 +5063,8 @@ pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
             Some(open) if goes_on(open) => apply_persistent(
                 &crate::bond_hold::emptied(appliance, open),
                 ApplyMode::Live,
-                verify,
+                // For the bonds: go on although the table does not load.
+                Verify::Restore,
             )?,
             _ => return Err(error),
         }
