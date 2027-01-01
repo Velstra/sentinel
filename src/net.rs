@@ -4755,10 +4755,12 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode, verify: Verify) 
                 system::delete_virtual_link(name)?;
             }
             let known = Path::new(crate::network_reconcile::NETWORKD_LINKS);
-            if !crate::network_reconcile::wait_until_forgotten(known, &indexes, LINK_CREATE_TIMEOUT)
-            {
-                eprintln!("warning: networkd has not handled the deletion of old links yet");
-            }
+            let late = !crate::network_reconcile::wait_until_forgotten(
+                known,
+                &indexes,
+                LINK_CREATE_TIMEOUT,
+            );
+            handled_in_time(late, verify)?;
         }
         for (name, body) in later {
             write(name, body)?;
@@ -5055,6 +5057,18 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     // DNS64 unbound binds the serving interface's address, so reconcile them here
     // (after networkd) too.
     apply_nat64(appliance)?;
+    Ok(())
+}
+
+/// Whether to go on when networkd is `late` with the deletion of links. A commit
+/// ends here: a link made anew could come without its members, and nothing after
+/// this would tell. Going back does not stop half way.
+fn handled_in_time(late: bool, verify: Verify) -> Result<()> {
+    const WHY: &str = "networkd did not handle the deletion of links in time";
+    anyhow::ensure!(!late || verify == Verify::Restore, WHY);
+    if late {
+        eprintln!("warning: {WHY}");
+    }
     Ok(())
 }
 
@@ -5840,6 +5854,13 @@ mod tests {
             &appliance,
             &appliance.system.logins[1]
         ));
+    }
+
+    #[test]
+    fn a_commit_ends_when_networkd_is_late_and_going_back_goes_on() {
+        assert!(handled_in_time(false, Verify::Forward).is_ok());
+        assert!(handled_in_time(true, Verify::Forward).is_err());
+        assert!(handled_in_time(true, Verify::Restore).is_ok());
     }
 
     /// A link that is up without its hooks is not the same as one that is down:
