@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Security
+
+- **OpenSSL 3.5.9 with the six CVE fixes that wait for 3.5.11.**
+  CVE-2026-120664, CVE-2026-95690, CVE-2026-133887, CVE-2026-72896,
+  CVE-2026-107495 and CVE-2026-136763 are applied to the pinned 3.5.9, one
+  patch per CVE from the OpenSSL 3.5 branch. 3.5.11 is not released yet.
+
+### Release pipeline
+
+- **The image CVE gate's kernel baseline names four more matches for 6.18.71**,
+  in amdgpu and SMB Direct, which the appliance kernel does not build. The
+  waiver for CVE-2021-26720 (avahi) is gone: no finding carries it any more.
+
 ## [1.1.1] — 2027-01-01
 
 See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do before upgrading.
