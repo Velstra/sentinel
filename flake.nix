@@ -824,6 +824,8 @@
           # separate three-kernel verifier matrix does not change the image ABI.
           # nix/kernel.nix: the pin's 6.18 recipe at a newer stable release.
           boot.kernelPackages = lib.mkDefault (sentinelKernel pkgs);
+          # Nothing here uses MPTCP, but Go programs listen with it by default.
+          boot.kernel.sysctl."net.mptcp.enabled" = 0;
           fileSystems."/sys/fs/bpf" = { device = "bpffs"; fsType = "bpf"; options = [ "nosuid" "nodev" "noexec" ]; };
           imports = [
             ./nix/appliance.nix
@@ -2680,10 +2682,13 @@
         iso-boot =
           let
             imageKernel = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages.kernel;
-            isoKernel = self.nixosConfigurations.sentinel-iso.config.boot.kernelPackages.kernel;
+            isoConfig = self.nixosConfigurations.sentinel-iso.config;
+            isoKernel = isoConfig.boot.kernelPackages.kernel;
           in
           assert lib.assertMsg (isoKernel.drvPath == imageKernel.drvPath)
             "the installer ISO boots ${isoKernel.name}, the image ships ${imageKernel.name}";
+          assert lib.assertMsg (isoConfig.boot.kernel.sysctl."net.mptcp.enabled" or 1 == 0)
+            "the installer ISO leaves MPTCP on";
           pkgs.runCommand "sentinel-iso-boot" {
             nativeBuildInputs = [ pkgs.python3 pkgs.xorriso pkgs.qemu_kvm ];
             requiredSystemFeatures = [ "kvm" ];
