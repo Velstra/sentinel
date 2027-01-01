@@ -350,7 +350,8 @@ pkgs.testers.runNixOSTest {
             expect("no-nft", fw, f"ip -br link show {member} | grep -w DOWN")
         expect("no-nft", fw, "sentinel show interfaces | grep 'bond0: .*no members'")
         expect("no-nft", oob, "ping -c 1 -W 2 10.0.4.1")
-        fw.succeed("rm /var/lib/test-no-nft; umount ${pkgs.nftables}/bin/nft")
+        fw.succeed("rm /var/lib/test-no-nft")
+        fw.wait_until_succeeds("umount ${pkgs.nftables}/bin/nft", timeout=10)  # busy while it runs
         since = fw_now()
         configure("set interface eth4 description repaired", save=False)
         fw.wait_until_succeeds("test -e /sys/class/net/eth1/master && test -e /sys/class/net/eth2/master", timeout=60)

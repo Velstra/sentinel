@@ -310,7 +310,7 @@ pkgs.testers.runNixOSTest {
         expect("refused", f"test $(cat /sys/class/net/bond0/ifindex) = {index}")
         flows("refused", fw_now() - 2, "bond")
         nothing("refused", since, "no-")
-        fw.succeed("umount ${pkgs.nftables}/bin/nft")
+        fw.wait_until_succeeds("umount ${pkgs.nftables}/bin/nft", timeout=10)  # busy while it runs
 
     with subtest("without nft: going back"):
         configure("set interface bond0 bond mii-interval 200", commit="commit-confirm 1")
@@ -333,7 +333,7 @@ pkgs.testers.runNixOSTest {
         fw.sleep(5)
         nothing("gone back, another commit", since)
         expect("gone back, another commit", "sentinel show interfaces | grep 'bond0: .*no members'")
-        fw.succeed("umount ${pkgs.nftables}/bin/nft")
+        fw.wait_until_succeeds("umount ${pkgs.nftables}/bin/nft", timeout=10)  # busy while it runs
         since = fw_now()
         configure("set interface eth4 description repaired")
         usable("bond0", "bond")
