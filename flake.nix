@@ -2296,8 +2296,9 @@
       # the data plane stays up.
       #   nix build .#checks.x86_64-linux.commit -L
       #
-      # A check that needs no VM belongs in the list below rather than in the
+      # A check that needs no VM belongs in a list below rather than in the
       # catalog: a release has one job per exported check and at most 256 jobs.
+      # The VM checks in `bonds` share a job for the same reason.
       checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } {
         host-checks = [
           "apps-evaluate" "boothealth-unit" "console-ha-mode" "console-harness-unit"
@@ -2307,6 +2308,10 @@
           "state-growth-unit" "test-registry" "uplink-ready-unit"
         ];
         security-floors = [ "image-security-floor" "initrd-security-floor" "iso-security-floor" ];
+        bonds = [
+          "bond-hold" "bond-hold-active-backup" "bond-hold-lacp" "bond-member-loss"
+          "bond-off" "ha-bond"
+        ];
       } {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
