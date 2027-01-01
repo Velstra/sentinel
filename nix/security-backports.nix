@@ -201,10 +201,12 @@ let
 
   # OpenSSL: the pin has 3.5.9. 3.5.10 fixes thirteen CVEs (all rated Low by
   # OpenSSL, nine High in NVD's scoring), but its store name is one character
-  # longer, which the rewrite cannot take. Each patch is the openssl-3.5 branch
-  # commit(s) of one fix, as `git format-patch` wrote them, with their tests;
-  # the CHANGES.md commits are left out. They are listed in branch order and
-  # the result is the same tree as `git am` of all of them onto 3.5.9.
+  # longer, which the rewrite cannot take. The last six patches are the CVE
+  # fixes on the branch for 3.5.11, which is not released. Each patch is the
+  # openssl-3.5 branch commit(s) of one fix, as `git format-patch` wrote them,
+  # with their tests; the changes to CHANGES.md are left out. They are listed
+  # in branch order and the result is the same tree as `git am` of all of them
+  # onto 3.5.9. CVE-2026-107495 needs CVE-2026-72896 before it.
   openssl = assert pkgs.openssl.version == "3.5.9";
     pkgs.openssl.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ map (name: ./security-patches + "/${name}") [
@@ -221,6 +223,12 @@ let
         "openssl-3.5.9-CVE-2026-84785.patch"
         "openssl-3.5.9-CVE-2026-84786.patch"
         "openssl-3.5.9-CVE-2026-120666.patch"
+        "openssl-3.5.9-CVE-2026-120664.patch"
+        "openssl-3.5.9-CVE-2026-95690.patch"
+        "openssl-3.5.9-CVE-2026-133887.patch"
+        "openssl-3.5.9-CVE-2026-72896.patch"
+        "openssl-3.5.9-CVE-2026-107495.patch"
+        "openssl-3.5.9-CVE-2026-136763.patch"
       ];
     });
   # Unbound (the DNS64 resolver; libunbound for GnuTLS' DANE): the pin has
