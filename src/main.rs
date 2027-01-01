@@ -23,6 +23,8 @@ mod archive;
 mod attached_hooks;
 mod bfd;
 mod bgp_policy;
+mod bond_hold;
+mod bond_table;
 mod bond_zones;
 mod boot_entry;
 mod boot_fallback;
@@ -773,6 +775,13 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CONFIG)]
         config: PathBuf,
     },
+    /// Close and open bonds around a commit, which runs this, not by hand.
+    #[command(hide = true)]
+    HoldBonds { request: String },
+    /// Open each closed bond once the data plane holds it. Run by
+    /// `sentinel-bond-release.service`, not by hand.
+    #[command(hide = true)]
+    ReleaseBonds,
     /// Wait until the data plane filters a link that is about to come up. Run
     /// by pppd through `/etc/sentinel/pppoe-pre-up`, not by hand.
     #[command(hide = true)]
@@ -1242,6 +1251,8 @@ async fn main() -> Result<()> {
         }
         Command::LinkWatch { config } => held_links::watch(&config),
         Command::HoldLinksDown { config } => held_links::hold_down(&config),
+        Command::HoldBonds { request } => bond_hold::hold(&request),
+        Command::ReleaseBonds => bond_hold::release(),
         Command::AwaitHooks { link } => hook_wait::await_hooks(&link),
         Command::AwaitSession { link, config } => hook_wait::await_session(&link, &config),
         Command::CheckHooks { members, links } => hook_wait::check_hooks(&links, &members),
@@ -1884,7 +1895,9 @@ fn apply_boot(
     // `hw-id` names first: everything below (the agent's uplink, presence
     // warnings, the rendered units networkd matches by name) reads them.
     link_names::apply_at_boot(&selected);
-    let appliance = resolve(&selected);
+    // Before networkd can build a bond, and before anything is rendered: a bond that
+    // cannot be closed is rendered without its members.
+    let appliance = bond_hold::before_boot(resolve(&selected))?;
     // Booted as it is — admission, not boot, refuses a stored marker — but
     // said where the operator will look first.
     if let Some(warning) = redact::stored_marker_warning(&selected) {
@@ -1923,7 +1936,7 @@ fn apply_boot(
     // boot). The link-dependent runtime state (tc qdiscs, Multi-WAN routes, IPsec
     // SAs) — which a file can't express — is deferred to `apply-boot-late`, run
     // after networkd has brought the links up.
-    net::apply_persistent(&appliance, net::ApplyMode::Boot)?;
+    net::apply_persistent(&appliance, net::ApplyMode::Boot, net::Verify::Restore)?;
     if let Some(status) = fallback {
         let running = (status.applied != boot_fallback::Applied::Nothing).then_some(&selected);
         boot_fallback::publish(running, &status)?;
@@ -3055,6 +3068,7 @@ fn show_held_links() {
         // A radio or a modem is named below, with its reason.
         let dark = held_links::dark(&appliance, held_links::link_down, |_| false);
         print!("{}", held_links::show_lines(&dark));
+        print!("{}", bond_hold::show_lines());
         print!("{}", hook_wait::show_lines(&appliance));
     }
 }

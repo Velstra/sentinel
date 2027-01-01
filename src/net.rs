@@ -4315,7 +4315,9 @@ fn agent_environment_for_iface(appliance: &Appliance, iface: &str) -> String {
     format!("VELSTRA_IFACE={iface}\n{flowspec}")
 }
 
-pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
+pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode, verify: Verify) -> Result<()> {
+    let configured = appliance;
+    let appliance = &*crate::bond_hold::without_idle_cards(configured);
     preflight_login_accounts(appliance)?;
     crate::ipsec_guards::prepare(appliance)?;
     // Before any link is configured: a new SPB port comes up closed. At boot a
@@ -4640,6 +4642,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     };
     let mut retry_network = false;
     if mode == ApplyMode::Live {
+        retire.extend(crate::bond_hold::left_empty(appliance));
         if let Some(pending) = system::read_owned_file(journal)? {
             retry_network = true;
             retire.extend(
@@ -4647,6 +4650,9 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
                     .context("reading pending network reconciliation")?,
             );
         }
+        // Before networkd hears of a new bond, or makes one anew. And before anything is
+        // recorded: a commit that is refused here leaves the bonds as they are.
+        crate::bond_hold::before_links(configured, &retire, verify)?;
         if previous != desired || !retire.is_empty() {
             // Persist before changing files, so an interrupted/failed apply can
             // still retire the old kernel devices on an unchanged retry.
@@ -4686,25 +4692,42 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
     // Write the wanted units. A WireGuard `.netdev` embeds the private key, so
     // it is installed 0640 root:systemd-network (readable by networkd, not by
     // ordinary users); everything else stays the default 0644.
-    for (name, body) in &writes {
-        // A CR is a line break to systemd's parser, and a NUL ends the read:
-        // neither may reach a unit, whatever produced it.
-        crate::textcheck::reject_unsafe_text(&format!("networkd unit {name}"), body)?;
+    let write = |name: &String, body: &String| -> Result<()> {
         if previous.get(name) == Some(body) {
-            continue;
+            return Ok(());
         }
         let path = Path::new(NETWORKD_RUNTIME_DIR).join(name);
         if !file_changed(&path, body) {
             if secrets.contains(name) {
                 system::set_mode(&path, "0640")?;
             }
-            continue;
+            return Ok(());
         }
         if secrets.contains(name) {
-            system::install_secret_file(&path, body)?;
+            system::install_secret_file(&path, body)
         } else {
-            system::install_file(&path, body)?;
+            system::install_file(&path, body)
         }
+    };
+    for (name, body) in &writes {
+        // A CR is a line break to systemd's parser, and a NUL ends the read:
+        // neither may reach a unit, whatever produced it.
+        crate::textcheck::reject_unsafe_text(&format!("networkd unit {name}"), body)?;
+    }
+    let master = |name: &str| {
+        let master = master_of.get(name);
+        master.map(|(master, _)| (*master).to_owned())
+    };
+    // At boot nothing is deleted, and `retire` has no meaning.
+    let later = if mode == ApplyMode::Live {
+        let units = writes.iter().map(|(name, _)| name.as_str());
+        crate::network_reconcile::join_afterwards(units, master, &retire)
+    } else {
+        Default::default()
+    };
+    let (later, now): (Vec<_>, Vec<_>) = writes.iter().partition(|(name, _)| later.contains(name));
+    for (name, body) in now {
+        write(name, body)?;
     }
 
     // Live only: ask networkd to re-read the units. At boot we DON'T — networkd
@@ -4718,11 +4741,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
             .context("ensuring network supervision is running")?;
         // networkd raises a member again that goes on by itself or into a bond;
         // with a zone, the data plane does.
-        for name in crate::network_reconcile::leaving_a_bond(
-            &observed,
-            |name| master_of.get(name).map(|(master, _)| (*master).to_owned()),
-            &retire,
-        ) {
+        for name in crate::network_reconcile::leaving_a_bond(&observed, master, &retire) {
             system::ip_link(&["set", "dev", &name, "down"])
                 .with_context(|| format!("setting {name} down before it leaves its bond"))?;
         }
@@ -4730,10 +4749,24 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode) -> Result<()> {
             // Forget removed definitions before deleting their devices, so
             // networkd cannot recreate a removed link using an old definition.
             system::networkctl_reload(&[])?;
+            let index = |name: &String| crate::held_links::link_index(name);
+            let indexes: Vec<u32> = retire.iter().filter_map(index).collect();
             for name in &retire {
                 system::delete_virtual_link(name)?;
             }
+            let known = Path::new(crate::network_reconcile::NETWORKD_LINKS);
+            let late = !crate::network_reconcile::wait_until_forgotten(
+                known,
+                &indexes,
+                LINK_CREATE_TIMEOUT,
+            );
+            handled_in_time(late, verify)?;
         }
+        for (name, body) in later {
+            write(name, body)?;
+        }
+        // Before a card that was in a bond is raised with an address of its own.
+        crate::bond_hold::links_released(configured, verify)?;
         // Reconfigure parents before their child links (including QinQ).
         reloaded.sort_by_key(|name| {
             let mut depth = 0;
@@ -5027,6 +5060,18 @@ pub fn apply_link_runtime(appliance: &Appliance) -> Result<()> {
     Ok(())
 }
 
+/// Whether to go on when networkd is `late` with the deletion of links. A commit
+/// ends here: a link made anew could come without its members, and nothing after
+/// this would tell. Going back does not stop half way.
+fn handled_in_time(late: bool, verify: Verify) -> Result<()> {
+    const WHY: &str = "networkd did not handle the deletion of links in time";
+    anyhow::ensure!(!late || verify == Verify::Restore, WHY);
+    if late {
+        eprintln!("warning: {WHY}");
+    }
+    Ok(())
+}
+
 /// What an apply is for, which decides how it takes a held link the data plane
 /// could not raise (see [`judge_links`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5045,7 +5090,22 @@ pub enum Verify {
 /// `verify` says whether this moves the box forward or puts a previous
 /// configuration back.
 pub fn apply(appliance: &Appliance, verify: Verify) -> Result<()> {
-    apply_persistent(appliance, ApplyMode::Live)?;
+    if let Err(error) = apply_persistent(appliance, ApplyMode::Live, verify) {
+        // Going back does not stop half way: a bond that cannot be closed is made
+        // without its members, and everything else is as it was.
+        let goes_on = |open: &crate::bond_hold::NotClosed| {
+            verify == Verify::Restore || crate::bond_hold::are_empty(open)
+        };
+        match error.downcast_ref::<crate::bond_hold::NotClosed>() {
+            Some(open) if goes_on(open) => apply_persistent(
+                &crate::bond_hold::emptied(appliance, open),
+                ApplyMode::Live,
+                // For the bonds: go on although the table does not load.
+                Verify::Restore,
+            )?,
+            _ => return Err(error),
+        }
+    }
     apply_link_runtime(appliance)?;
     let missing = missing_scripted_links(appliance, |name| {
         system::wait_for_link(name, LINK_CREATE_TIMEOUT)
@@ -5794,6 +5854,13 @@ mod tests {
             &appliance,
             &appliance.system.logins[1]
         ));
+    }
+
+    #[test]
+    fn a_commit_ends_when_networkd_is_late_and_going_back_goes_on() {
+        assert!(handled_in_time(false, Verify::Forward).is_ok());
+        assert!(handled_in_time(true, Verify::Forward).is_err());
+        assert!(handled_in_time(true, Verify::Restore).is_ok());
     }
 
     /// A link that is up without its hooks is not the same as one that is down:

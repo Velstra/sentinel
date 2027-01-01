@@ -340,6 +340,7 @@ pub fn dataplane(a: &Appliance) -> Option<DataplaneHa> {
     if interfaces.is_empty() {
         return None;
     }
+    let idle = crate::bond_hold::idle_cards(a);
     Some(DataplaneHa {
         enabled: ha.enabled,
         cluster: ha.cluster.clone(),
@@ -347,7 +348,8 @@ pub fn dataplane(a: &Appliance) -> Option<DataplaneHa> {
         disabled: a
             .interfaces
             .iter()
-            .filter(|i| i.disabled && interfaces.contains(&i.name))
+            .filter(|i| i.disabled || idle.contains(i.name.as_str()))
+            .filter(|i| interfaces.contains(&i.name))
             .map(|i| i.name.clone())
             .collect(),
         interfaces,
@@ -3158,6 +3160,31 @@ mod tests {
         let default = section(None, None);
         assert_eq!(default, section(Some(2000), None));
         assert_ne!(default, section(None, Some(300)));
+    }
+
+    /// The guard raises the links it opens, unless they are disabled.
+    #[test]
+    fn the_members_of_a_disabled_bond_are_disabled_for_the_guard() {
+        let mut a = paired_fixture();
+        a.interfaces.extend(
+            Appliance::from_toml(
+                "[system]\nhostname = \"x\"\n[[interface]]\nname = \"port1\"\n\
+                 [[interface]]\nname = \"bond7\"\ntype = \"bond\"\nzone = \"lan\"\n\
+                 member = [\"port1\"]\n",
+            )
+            .unwrap()
+            .interfaces,
+        );
+        let of = |a: &Appliance| {
+            let guard = dataplane(a).unwrap();
+            assert!(guard.interfaces.contains(&"port1".to_owned()));
+            let own = |name: &String| ["bond7", "port1"].contains(&name.as_str());
+            guard.disabled.into_iter().filter(own).count()
+        };
+        assert_eq!(of(&a), 0);
+        let bond = a.interfaces.iter_mut().find(|i| i.name == "bond7");
+        bond.unwrap().disabled = true;
+        assert_eq!(of(&a), 2);
     }
 
     #[test]

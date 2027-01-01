@@ -501,7 +501,7 @@ impl Collector {
         }
         let appliance = self.running.as_ref().and_then(|(_, a)| a.as_ref());
         appliance.map_or_else(Vec::new, |a| {
-            crate::held_links::dark(a, crate::held_links::link_down, crate::hook_wait::waiting)
+            crate::held_links::dark(a, crate::held_links::shut, crate::hook_wait::waiting)
         })
     }
     /// One row per link. `held` says whether the link is a held link that is

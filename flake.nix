@@ -28,7 +28,7 @@
     # Reviewed public integrations; update these URLs and the lock together.
     # The former appliance backports are now included upstream.
     fabric = {
-      url = "github:Velstra/fabric/c9ebfaca37206444c52aadd7eab46429c663852f";
+      url = "github:Velstra/fabric/a9c03e38bb7503f10d299dbb148040511f15cf84";
       flake = false;
     };
     # Test-only deployed allocator. Never advance this with the production pin:
@@ -486,7 +486,7 @@
       # so this derivation is allowed network (that's what a FOD grants) and is
       # pinned by its measured output hash. The source stamp below also prevents
       # reusing a cached object after advancing the userspace source pin.
-      ebpfHash = "sha256-9jqA6pXR5gSt4RRGbqkSm/rLFjnQUivptGsRC5UWX6M=";
+      ebpfHash = "sha256-77G35e6IPd/ftkXC5Wb8vGJRMptUCzj/vLR7HZEAVWw=";
       ebpfSourceIdentity = builtins.hashString "sha256" (toString fabric);
       ebpfSourceStamp = ''
         printf '%s' '${ebpfSourceIdentity}' > source-id
@@ -1435,6 +1435,24 @@
           systemd.services.velstra.serviceConfig.ExecStartPre =
             "-+${sentinel}/bin/sentinel hold-links-down --config /var/lib/sentinel/appliance.toml";
 
+          # A bond with a zone is closed by a table until the firewall holds it
+          # (src/bond_hold.rs). This opens it then, and ends when no bond waits;
+          # a commit that closes one starts it again. It reads the hooks from
+          # the kernel and changes nothing but that table.
+          systemd.services.sentinel-bond-release = {
+            description = "Open bonds with a zone once the firewall holds them";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "sentinel-boot.service" ];
+            startLimitIntervalSec = 0;
+            serviceConfig = sandboxStrict [ "CAP_NET_ADMIN" "CAP_SYS_ADMIN" ] // {
+              ExecStart = "${sentinel}/bin/sentinel release-bonds";
+              SystemCallFilter = [ "@system-service" "bpf" ];
+              Restart = "on-failure";
+              RestartSec = 1;
+              ReadWritePaths = [ "/run/sentinel" ];
+            };
+          };
+
           systemd.services.sentinel-link-watch = {
             description = "Alert when zoned links stay held down for the data plane";
             wantedBy = [ "multi-user.target" ];
@@ -2278,8 +2296,9 @@
       # the data plane stays up.
       #   nix build .#checks.x86_64-linux.commit -L
       #
-      # A check that needs no VM belongs in the list below rather than in the
+      # A check that needs no VM belongs in a list below rather than in the
       # catalog: a release has one job per exported check and at most 256 jobs.
+      # The VM checks in `bonds` share a job for the same reason.
       checks.${system} = pkgs.callPackage ./nix/host-checks.nix { } {
         host-checks = [
           "apps-evaluate" "boothealth-unit" "console-ha-mode" "console-harness-unit"
@@ -2289,6 +2308,10 @@
           "state-growth-unit" "test-registry" "uplink-ready-unit"
         ];
         security-floors = [ "image-security-floor" "initrd-security-floor" "iso-security-floor" ];
+        bonds = [
+          "bond-hold" "bond-hold-active-backup" "bond-hold-lacp" "bond-member-loss"
+          "bond-off" "ha-bond"
+        ];
       } {
         login-lifecycle = import ./nix/login-lifecycle-test.nix { inherit pkgs self; };
         # IEEE 802.1aq end to end (three bridges, two customers). Registered
@@ -2384,6 +2407,11 @@
         commit-hooks = import ./nix/commit-hooks-test.nix { inherit pkgs self; };
         # A bond that does not configure carrier checks still loses a dead member.
         bond-member-loss = import ./nix/bond-member-loss-test.nix { inherit pkgs self; };
+        bond-hold = import ./nix/bond-hold-test.nix { inherit pkgs self; };
+        bond-hold-active-backup = import ./nix/bond-hold-test.nix { inherit pkgs self; mode = "active-backup"; };
+        bond-hold-lacp = import ./nix/bond-hold-test.nix { inherit pkgs self; mode = "802.3ad"; };
+        bond-off = import ./nix/bond-off-test.nix { inherit pkgs self; };
+        ha-bond = import ./nix/ha-bond-test.nix { inherit pkgs self; };
         ospf-device-replaced = import ./nix/ospf-device-replaced-test.nix { inherit pkgs self; };
         late-links = import ./nix/late-links-test.nix { inherit pkgs self; };
         late-links-ha = import ./nix/late-links-ha-test.nix { inherit pkgs self; witness = true; };

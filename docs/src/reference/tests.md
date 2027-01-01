@@ -20,7 +20,7 @@ flowchart LR
 
 The flake, not a count copied here, defines the suite, including fixtures whose wiring and pins are still being integrated. A fixture file or standalone receipt does not mean the published package exposes it or uses the tested cohort; a configured check is not a passing test or release certificate.
 
-A release and a full regression run start one job per exported check, and GitHub allows 256 jobs in one matrix. `host-checks` therefore holds the small checks that need no VM, and `security-floors` those that read the package versions out of the image and the ISO (`nix/host-checks.nix`; the flake lists their members), and Public CI refuses a commit whose checks no longer fit. `nix eval --json .#checks.x86_64-linux.host-checks.members` prints the members.
+A release and a full regression run start one job per exported check, and GitHub allows 256 jobs in one matrix. `host-checks` therefore holds the small checks that need no VM, `security-floors` those that read the package versions out of the image and the ISO, and `bonds` the VM checks of bonded links, which run one after the other (`nix/host-checks.nix`; the flake lists their members), and Public CI refuses a commit whose checks no longer fit. `nix eval --json .#checks.x86_64-linux.host-checks.members` prints the members.
 
 ## Merge gates
 
@@ -235,7 +235,10 @@ A task lookup, not a passing-results ledger; the fixture source is authoritative
 | Check | Intended fixture scope |
 |---|---|
 | `l2` | a bridge and a bond, synthesised on the same networkd render path as VLANs |
-| `bond-member-loss` | active-backup and LACP bonds without carrier-check settings notice a member that lost its cable |
+| `bonds.bond-member-loss` | active-backup and LACP bonds without carrier-check settings notice a member that lost its cable |
+| `bonds.bond-hold`, `bonds.bond-hold-active-backup`, `bonds.bond-hold-lacp` | a bond with a zone lets nothing in until the firewall holds it: at boot, when a commit creates it or makes it anew, without the agent, and without nftables |
+| `bonds.bond-off` | a disabled bond, bridge, VLAN and card let nothing in, after the commit and after a boot; a bond that waits is closed until it is deleted; a card that leaves its bond works on its own; ARP monitoring and LLDP work on the members; without nftables a commit that needs the table is refused, and going back leaves a bond without members |
+| `bonds.ha-bond` | an HA pair whose WAN is a bond with a zone: both agents start, the shared addresses move to the standby and back, and the bond of a member that boots lets nothing in until the firewall holds it |
 | `c14` | MACVLAN and QinQ, the two remaining networkd-rendered L2 types |
 | `macsec` | 802.1AE link encryption comes up from a pre-shared key |
 | `l2tp` | a static L2TPv3 Ethernet pseudowire over the underlay |

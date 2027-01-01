@@ -1,9 +1,12 @@
-# Exports groups of checks that need no VM as one check each: `host-checks`,
-# and `security-floors` for the ones that read the built image and the ISO.
+# Exports groups of checks as one check each: `host-checks` for those that need
+# no VM, `security-floors` for the ones that read the built image and the ISO,
+# and `bonds` for the VM checks of bonded links.
 #
 # A release runs every exported check as one job of a workflow matrix, and
-# GitHub allows 256 jobs in a matrix. The VM checks need a job each, so that a
-# red one can be read and repeated by itself. These do not.
+# GitHub allows 256 jobs in a matrix. A VM check gets a job of its own, so that
+# a red one can be read and repeated by itself, unless the matrix is full: then
+# short ones about one subject share a job. Its VMs run one after the other
+# (`--max-jobs 1`, scripts/community_release.py).
 #
 # A bundle builds every member and fails if one of them fails; the log
 # names the member's derivation (`sentinel-boot-health-unit`). A single member:
@@ -22,7 +25,9 @@ let
       (members // {
         members = lib.attrNames members;
         overrideTestDerivation = change:
-          bundle name (lib.mapAttrs (_: member: member.overrideAttrs change) members);
+          bundle name (lib.mapAttrs (_: member:
+            # A VM check has its own way to change the run, not the driver.
+            (member.overrideTestDerivation or member.overrideAttrs) change) members);
       })
       (linkFarm "sentinel-${name}" members);
   member = name:

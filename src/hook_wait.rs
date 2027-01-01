@@ -138,6 +138,21 @@ fn enough(needs: Needs, hooks: AttachedHooks) -> Result<(), String> {
     Ok(())
 }
 
+/// Like [`filtered`], and the agent's last update went through: after one that
+/// failed it can be ready with the configuration from before.
+pub(crate) fn filtered_and_settled(link: &str) -> Result<(), String> {
+    filtered(link)?;
+    settled(&crate::velstra::query("status"))
+}
+
+fn settled(status: &Result<String>) -> Result<(), String> {
+    firewall_ready(status)?;
+    match status {
+        Ok(reply) if reply.trim() != "Ready" => Err(reply.trim().replace('\n', "; ")),
+        _ => Ok(()),
+    }
+}
+
 /// Whether the agent answered `status` with its configuration in force.
 fn firewall_ready(status: &Result<String>) -> Result<(), String> {
     match status {
@@ -852,6 +867,16 @@ zone = "lan"
                 "{config}"
             );
         }
+    }
+
+    #[test]
+    fn an_agent_whose_last_update_failed_has_not_settled() {
+        let settled = |reply: &str| settled(&Ok(reply.to_owned()));
+        settled("Ready\n").unwrap();
+        let why = settled("Ready\nLast update: no such port\n").unwrap_err();
+        assert_eq!(why, "Ready; Last update: no such port");
+        settled("Updating\n").unwrap_err();
+        settled("").unwrap_err();
     }
 
     #[test]
