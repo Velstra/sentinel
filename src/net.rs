@@ -4692,25 +4692,42 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode, verify: Verify) 
     // Write the wanted units. A WireGuard `.netdev` embeds the private key, so
     // it is installed 0640 root:systemd-network (readable by networkd, not by
     // ordinary users); everything else stays the default 0644.
-    for (name, body) in &writes {
-        // A CR is a line break to systemd's parser, and a NUL ends the read:
-        // neither may reach a unit, whatever produced it.
-        crate::textcheck::reject_unsafe_text(&format!("networkd unit {name}"), body)?;
+    let write = |name: &String, body: &String| -> Result<()> {
         if previous.get(name) == Some(body) {
-            continue;
+            return Ok(());
         }
         let path = Path::new(NETWORKD_RUNTIME_DIR).join(name);
         if !file_changed(&path, body) {
             if secrets.contains(name) {
                 system::set_mode(&path, "0640")?;
             }
-            continue;
+            return Ok(());
         }
         if secrets.contains(name) {
-            system::install_secret_file(&path, body)?;
+            system::install_secret_file(&path, body)
         } else {
-            system::install_file(&path, body)?;
+            system::install_file(&path, body)
         }
+    };
+    for (name, body) in &writes {
+        // A CR is a line break to systemd's parser, and a NUL ends the read:
+        // neither may reach a unit, whatever produced it.
+        crate::textcheck::reject_unsafe_text(&format!("networkd unit {name}"), body)?;
+    }
+    let master = |name: &str| {
+        let master = master_of.get(name);
+        master.map(|(master, _)| (*master).to_owned())
+    };
+    // At boot nothing is deleted, and `retire` has no meaning.
+    let later = if mode == ApplyMode::Live {
+        let units = writes.iter().map(|(name, _)| name.as_str());
+        crate::network_reconcile::join_afterwards(units, master, &retire)
+    } else {
+        Default::default()
+    };
+    let (later, now): (Vec<_>, Vec<_>) = writes.iter().partition(|(name, _)| later.contains(name));
+    for (name, body) in now {
+        write(name, body)?;
     }
 
     // Live only: ask networkd to re-read the units. At boot we DON'T — networkd
@@ -4724,11 +4741,7 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode, verify: Verify) 
             .context("ensuring network supervision is running")?;
         // networkd raises a member again that goes on by itself or into a bond;
         // with a zone, the data plane does.
-        for name in crate::network_reconcile::leaving_a_bond(
-            &observed,
-            |name| master_of.get(name).map(|(master, _)| (*master).to_owned()),
-            &retire,
-        ) {
+        for name in crate::network_reconcile::leaving_a_bond(&observed, master, &retire) {
             system::ip_link(&["set", "dev", &name, "down"])
                 .with_context(|| format!("setting {name} down before it leaves its bond"))?;
         }
@@ -4736,9 +4749,19 @@ pub fn apply_persistent(appliance: &Appliance, mode: ApplyMode, verify: Verify) 
             // Forget removed definitions before deleting their devices, so
             // networkd cannot recreate a removed link using an old definition.
             system::networkctl_reload(&[])?;
+            let index = |name: &String| crate::held_links::link_index(name);
+            let indexes: Vec<u32> = retire.iter().filter_map(index).collect();
             for name in &retire {
                 system::delete_virtual_link(name)?;
             }
+            let known = Path::new(crate::network_reconcile::NETWORKD_LINKS);
+            if !crate::network_reconcile::wait_until_forgotten(known, &indexes, LINK_CREATE_TIMEOUT)
+            {
+                eprintln!("warning: networkd has not handled the deletion of old links yet");
+            }
+        }
+        for (name, body) in later {
+            write(name, body)?;
         }
         // Before a card that was in a bond is raised with an address of its own.
         crate::bond_hold::links_released(configured, verify)?;

@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -231,6 +233,47 @@ pub(crate) fn leaving_a_bond(
         .filter(|(name, bond)| retire.contains(*bond) || master(name).as_deref() != Some(bond))
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// The units to write only when the devices in `retire` are gone: those of the
+/// links that are to join one of them, which is made anew.
+///
+/// networkd would put such a link into the device that is about to be deleted. If
+/// that goes meanwhile, the bond settings it still has to send for the link make it
+/// create a `bond0` with the kernel's defaults, which then takes the name.
+pub(crate) fn join_afterwards<'a>(
+    units: impl Iterator<Item = &'a str>,
+    master: impl Fn(&str) -> Option<String>,
+    retire: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    units
+        .filter(|file| {
+            let link = file
+                .strip_prefix("10-sentinel-")
+                .and_then(|name| name.strip_suffix(".network"));
+            link.and_then(&master)
+                .is_some_and(|master| retire.contains(&master))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Where networkd keeps one file for each link it knows, named by the ifindex. It
+/// removes the file when it handles the deletion of the link.
+pub(crate) const NETWORKD_LINKS: &str = "/run/systemd/netif/links";
+
+/// Wait until networkd has handled the deletion of the links with these indexes;
+/// whether it has. A reload before that finds the old device and makes no new one.
+pub(crate) fn wait_until_forgotten(known: &Path, indexes: &[u32], timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let is_known = || indexes.iter().any(|i| known.join(i.to_string()).exists());
+    while is_known() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
 }
 
 /// Physical links whose unit this configuration no longer renders.
@@ -504,6 +547,52 @@ fn include_descendants(previous: &BTreeMap<String, String>, retired: &mut BTreeS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_joins_a_device_that_is_made_anew_only_when_the_old_one_is_gone() {
+        let units = [
+            "10-sentinel-bond0.netdev",
+            "10-sentinel-bond0.network",
+            "10-sentinel-eth1.network",
+            "10-sentinel-eth1.link",
+            "10-sentinel-eth2.network",
+            "10-sentinel-eth3.network",
+        ];
+        let master = |link: &str| match link {
+            "eth1" => Some("bond0".to_owned()),
+            "eth2" => Some("br0".to_owned()),
+            _ => None,
+        };
+        let later = |retire: &[&str]| {
+            let retire = retire.iter().map(|name| (*name).to_owned()).collect();
+            join_afterwards(units.into_iter(), master, &retire)
+        };
+        assert_eq!(
+            later(&["bond0"]),
+            BTreeSet::from(["10-sentinel-eth1.network".to_owned()])
+        );
+        assert!(later(&[]).is_empty());
+        assert!(later(&["eth3"]).is_empty());
+    }
+
+    #[test]
+    fn a_reload_waits_until_networkd_has_let_go_of_the_deleted_links() {
+        let known = std::env::temp_dir().join(format!("sentinel-links-{}", std::process::id()));
+        std::fs::create_dir_all(&known).unwrap();
+        let old = known.join("12");
+        std::fs::write(&old, "").unwrap();
+        std::fs::write(known.join("13"), "").unwrap();
+        let wait =
+            |indexes: &[u32], ms| wait_until_forgotten(&known, indexes, Duration::from_millis(ms));
+        assert!(wait(&[], 0) && wait(&[7], 0));
+        assert!(!wait(&[7, 12], 50));
+        let networkd = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            std::fs::remove_file(old).unwrap();
+        });
+        assert!(wait(&[7, 12], 5_000));
+        networkd.join().unwrap();
+    }
 
     fn observed_link() -> serde_json::Value {
         serde_json::json!({

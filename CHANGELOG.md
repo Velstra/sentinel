@@ -13,6 +13,7 @@ See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do be
   to two seconds after the bond is up.
 - A disabled bond is closed, and its member cards stay down.
 - The firewall starts on a high-availability member that has a bond.
+- A commit that changes a bond and adds a card to it puts the card in the bond.
 
 ## [1.1.0] — 2026-12-29
 
