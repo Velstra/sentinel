@@ -37,7 +37,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 # rustls 0.23 + ring that are already in the tree (via tonic/hyper) rather than
 # pulling a second crypto provider; the ring default provider is installed at
 # startup in `api::serve`.
-axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 # Named directly only for the timer hyper needs before it enforces a request
 # header-read deadline (axum-server configures none). Already in the tree.
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server-auto"] }
