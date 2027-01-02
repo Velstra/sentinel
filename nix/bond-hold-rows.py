@@ -6,8 +6,9 @@ first row, the packets of each stream and the changes of the links.
 The console of a test machine loses output when nobody reads it in time, so the
 file itself does not go over it. Without a complete record there is no result: it
 is an error when the recorder has ended or was started again, when it does not get
-to the packets that have arrived, and when a line is broken. Only the last line
-may be unfinished, as the recorder is writing it.
+to the packets that have arrived, when the kernel has dropped some of them, and
+when a line is broken. Only the last line may be unfinished, as the recorder is
+writing it.
 """
 import hashlib
 import json
@@ -39,32 +40,53 @@ def parse(line):
         sys.exit(f"a broken line in {path}: {line[:300]!r}")
 
 
-rows, rest, drained = [], "", False
+first, links, streams = None, [], {}
+
+
+def take(row):
+    """Counts a row. None is kept but those of the links: a record can be larger than the memory."""
+    global first
+    if (row.get("event") == "listening") != (first is None):
+        sys.exit(f"the record does not begin with the one start of the recorder: {row}")
+    if first is None:
+        first = row["t"]
+    if any(row.get("dropped", ())):
+        sys.exit(f"the kernel has dropped packets the recorder did not read in time: {row}")
+    if row["t"] < since:
+        return
+    if "links" in row:
+        links.append(row)
+    if "stream" in row:
+        entry = streams.setdefault(row["stream"], {"rows": 0, "seqs": bytearray(), "first": row["t"]})
+        entry["rows"] += 1
+        entry["last"] = row["t"]
+        byte, bit = divmod(row["seq"], 8)
+        entry["seqs"].extend(bytes(max(0, byte + 1 - len(entry["seqs"]))))
+        entry["seqs"][byte] |= 1 << bit
+
+
+rest, drained = "", False
 with open(path) as record:
     while not drained:
         check_recorder()
-        *lines, rest = (rest + record.read()).split("\n")
-        new = [parse(line) for line in lines]
-        rows += new
-        drained = any(row.get("drained", 0) >= asked for row in new)
+        while not drained and (part := record.readline()):
+            rest += part
+            if rest.endswith("\n"):
+                row, rest = parse(rest), ""
+                take(row)
+                drained = row.get("drained", 0) >= asked
         if not drained:
             if time.monotonic() > asked + PATIENCE:
-                sys.exit(f"the recorder does not keep up: {len(rows)} rows, the last one {rows[-1:]}")
+                sys.exit(f"the recorder does not keep up: {sum(e['rows'] for e in streams.values())} packets so far")
             time.sleep(0.1)
 check_recorder()
-if rows[0].get("event") != "listening":
-    sys.exit(f"the record has no beginning: {rows[0]}")
 
-streams = {}
-for row in rows:
-    if row["t"] >= since and "stream" in row:
-        entry = streams.setdefault(row["stream"], {"rows": 0, "seqs": set(), "first": row["t"]})
-        entry["rows"] += 1
-        entry["seqs"].add(row["seq"])
-        entry["last"] = row["t"]
 result = json.dumps({
-    "first": rows[0]["t"],
-    "streams": {name: {**entry, "seqs": len(entry["seqs"])} for name, entry in sorted(streams.items())},
-    "links": [row for row in rows if row["t"] >= since and "links" in row],
+    "first": first,
+    "streams": {
+        name: {**entry, "seqs": int.from_bytes(entry["seqs"], "little").bit_count()}
+        for name, entry in sorted(streams.items())
+    },
+    "links": links,
 })
 print(hashlib.sha256(result.encode()).hexdigest(), result)
