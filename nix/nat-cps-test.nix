@@ -71,7 +71,7 @@ pkgs.testers.runNixOSTest {
         "net.core.somaxconn" = 8192;
         "net.ipv4.tcp_max_syn_backlog" = 16384;
       };
-      environment.systemPackages = [ pkgs.curl pkgs.tcpdump ];
+      environment.systemPackages = [ pkgs.curl ];
       systemd.services.cps-peer = {
         wantedBy = [ "multi-user.target" ];
         after = [ "network-online.target" ];
@@ -129,6 +129,7 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     ${import ./uplink-ready.nix { inherit pkgs; }}
+    import hashlib
     import json
     import os
     import re
@@ -222,14 +223,35 @@ pkgs.testers.runNixOSTest {
         return [(m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)) for m in
                 re.finditer(r"DROP (\S+) proto=(\d+) dport=(\d+) reason=(\w+)", text)]
 
-    def server_resets(capture):
-        # RSTs the server sent, per WAN port it sent them to.
-        text = backend.succeed("tcpdump -r " + capture + " -nn 2>/dev/null || true")
-        resets: dict[int, int] = {}
-        for m in re.finditer(r" > 198\.18\.10\.100\.(\d+): Flags \[R", text):
-            port = int(m.group(1))
-            resets[port] = resets.get(port, 0) + 1
-        return resets
+    def server_packets(capture):
+        # Every TCP packet the server sent, per WAN port it sent it to. The
+        # file comes over the shared directory, not over the console, and is
+        # judged only if it holds all that the recorder's socket has received.
+        expected = backend.succeed("sha256sum " + capture).split()[0]
+        backend.copy_from_machine(capture)
+        local = Path(os.environ["out"], Path(capture).name)
+        data = local.read_bytes()
+        local.unlink()
+        assert hashlib.sha256(data).hexdigest() == expected, "capture incomplete: the copy differs from the file"
+        first, *lines, end = data.decode().splitlines()
+        assert first == "from 9200" and end.startswith("end "), ("capture incomplete: the recorder did not finish", first, end)
+        received, dropped, written = map(int, end.split()[1:])
+        assert dropped == 0 and received == written == len(lines), (
+            "capture incomplete", {"received": received, "dropped": dropped, "written": written, "lines": len(lines)})
+        packets: dict[int, list[tuple[float, int, str]]] = {}
+        for line in lines:
+            when, port, flags, sequence, acknowledgement, payload = line.split()
+            packets.setdefault(int(port), []).append(
+                (float(when), int(flags, 16), f"seq {sequence} ack {acknowledgement} payload {payload}"))
+        return packets
+
+    def is_reset(packet):
+        return bool(packet[1] & 4)
+
+    def describe(packet):
+        when, flags, rest = packet
+        names = [name for bit, name in enumerate(["FIN", "SYN", "RST", "PSH", "ACK", "URG", "ECE", "CWR"]) if flags >> bit & 1]
+        return f"{when:.6f} {'+'.join(names)} {rest}"
 
     def napt_search_bound():
         out = fw.execute("bpftool -j map dump name NAPT_SEARCH")
@@ -293,8 +315,8 @@ pkgs.testers.runNixOSTest {
             # clean ones still held (120 s). Reused client tuples and
             # reissued public ports both happen here.
             fw.sleep(45)
-        capture = "/tmp/server-resets-" + phase + ".pcap"
-        backend.succeed("systemd-run --unit=server-resets-" + phase + " ${pkgs.tcpdump}/bin/tcpdump -p -U -i eth1 -w " + capture + " 'tcp src port 9200 and tcp[13] & 4 != 0'")
+        capture = "/tmp/server-packets-" + phase
+        backend.succeed("systemd-run --unit=server-packets-" + phase + " ${python} ${./tcp-from-port.py} " + capture + " eth1 9200")
         backend.wait_until_succeeds("test -s " + capture, timeout=10)
         cursor = journal_cursor()
         counters = stats()
@@ -311,8 +333,8 @@ pkgs.testers.runNixOSTest {
         # Late repeated server RSTs are still refused after the probe returns,
         # and the drop log trails the counters. Read both until the refusals
         # the counters hold match the ones logged, so the two describe the
-        # same packets; then stop the RST capture, which then holds every
-        # RST behind a counted refusal.
+        # same packets; then stop the capture, which then holds every
+        # server packet behind a counted refusal.
         for _ in range(40):
             refused = refusals(cursor)
             result["counters"] = delta(counters, stats())
@@ -322,8 +344,13 @@ pkgs.testers.runNixOSTest {
         result["refusals"] = refused
         result["dataplane_drops"] = {k: result["counters"][k] for k in DATAPLANE_DROPS if result["counters"].get(k)}
         result["nat_drops"] = {k: result["counters"][k] for k in NAT_DROPS if result["counters"].get(k)}
-        backend.succeed("systemctl stop server-resets-" + phase)
-        result["server_resets"] = server_resets(capture)
+        backend.succeed("systemctl stop server-packets-" + phase)
+        packets = server_packets(capture)
+        result["server_packets"] = sum(len(sent) for sent in packets.values())
+        result["server_resets"] = {port: sum(map(is_reset, sent)) for port, sent in packets.items() if any(map(is_reset, sent))}
+        # What the server sent to each port with a refusal.
+        result["refused_ports"] = {port: [describe(packet) for packet in packets.get(port, [])]
+                                   for port in sorted({refusal[2] for refusal in refused})}
         runs = after[1] - runtime[1]
         result["egress_runs"] = runs
         result["egress_mean_ns"] = (after[0] - runtime[0]) // runs if runs else None
@@ -379,7 +406,11 @@ pkgs.testers.runNixOSTest {
             assert (source, proto, reason) == ("198.18.10.254", 6, "dropped_default"), (name, source, proto, port, reason)
             per_port[port] = per_port.get(port, 0) + 1
         for port, count in per_port.items():
-            assert count < result["server_resets"].get(port, 0), (name, "not a repeated RST", port, count, result["server_resets"].get(port, 0))
+            if count >= result["server_resets"].get(port, 0):
+                print(name + ": not a repeated RST: WAN port", port, "had", count, "refusals; the server sent it:")
+                for packet in result["refused_ports"][port]:
+                    print("  " + packet)
+                raise AssertionError((name, "not a repeated RST", port, count, result["server_resets"].get(port, 0)))
         # The same closure seen from the LAN: the server's first RST ended the
         # binding, and when that RST is then lost on its way to the client,
         # the client retransmits its FIN into a binding that is gone. DP-08

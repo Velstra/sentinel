@@ -132,7 +132,8 @@ in pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
-    import json, shlex, time
+    import hashlib, json, os, shlex, subprocess, time
+    from pathlib import Path
     def py(script):
         return "${pkgs.python3}/bin/python3 -c " + shlex.quote(script)
     start_all()
@@ -154,11 +155,34 @@ in pkgs.testers.runNixOSTest {
     wan = {n.name: n.succeed("cat /sys/class/net/eth1/address").strip() for n in (master, backup)}
     lan = [n.succeed("cat /sys/class/net/eth2/address").strip() for n in (master, backup)]
 
+    def forwarded():
+        """What the server received, as (time, member). The capture comes over
+        the shared directory, not over the console, and every line of it has to
+        name one of the two members."""
+        server.succeed("journalctl --sync")
+        lost = server.succeed("journalctl -u probe-capture -o cat --no-pager | grep 'dropped by kernel' | tail -n 1").strip()
+        assert lost == "0 packets dropped by kernel", "the capture is not complete: " + lost
+        expected = server.succeed("sha256sum /tmp/forwarded.pcap").split()[0]
+        server.copy_from_machine("/tmp/forwarded.pcap")
+        local = Path(os.environ["out"], "forwarded.pcap")
+        assert hashlib.sha256(local.read_bytes()).hexdigest() == expected, "the copy of the capture differs from the file"
+        # Ends with an error when the file stops inside a packet.
+        text = subprocess.run(["${pkgs.tcpdump}/bin/tcpdump", "-tt", "-e", "-n", "-r", str(local)],
+                              check=True, stdout=subprocess.PIPE, text=True).stdout
+        local.unlink()
+        member_of = {mac: name for name, mac in wan.items()}
+        rows = []
+        for line in text.splitlines():
+            when, mac = line.split()[:2]
+            assert mac in member_of, "a forwarded probe from neither member: " + line
+            rows.append((float(when), member_of[mac]))
+        return rows
+
     def window(label, fault, heal=None, seconds=12):
         """Probe for `seconds`, inject `fault` after 2 s, and return each
         member's forwarding interval on the server's clock."""
         # A capture file per window: what the server received, on its clock.
-        server.succeed("rm -f /tmp/forwarded.pcap; systemd-run --unit=probe-capture --collect ${pkgs.tcpdump}/bin/tcpdump -p -U -i eth1 -w /tmp/forwarded.pcap 'tcp dst port 8443 and tcp[tcpflags] & tcp-syn != 0'")
+        server.succeed("rm -f /tmp/forwarded.pcap; systemd-run --unit=probe-capture --collect ${pkgs.tcpdump}/bin/tcpdump -p -U --immediate-mode -i eth1 -w /tmp/forwarded.pcap 'tcp dst port 8443 and tcp[tcpflags] & tcp-syn != 0'")
         server.wait_until_succeeds("journalctl -u probe-capture --no-pager | grep -q 'listening on'", timeout=10)
         client.succeed("rm -f /tmp/prober.stop /tmp/prober.ready")
         client.succeed("systemd-run --unit=prober --collect ${pkgs.python3}/bin/python3 ${prober} " + " ".join(lan) + f" {seconds}")
@@ -170,15 +194,8 @@ in pkgs.testers.runNixOSTest {
         if heal:
             heal()
         time.sleep(1)
-        rows = []
         server.succeed("systemctl stop probe-capture")
-        for line in server.succeed("${pkgs.tcpdump}/bin/tcpdump -tt -e -n -r /tmp/forwarded.pcap 2>/dev/null").splitlines():
-            parts = line.split()
-            if len(parts) < 2:
-                continue
-            for name, mac in wan.items():
-                if parts[1] == mac:
-                    rows.append((float(parts[0]), name))
+        rows = forwarded()
         intervals = {}
         for when, name in rows:
             first, last, count = intervals.get(name, (when, when, 0))
