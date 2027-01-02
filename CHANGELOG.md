@@ -21,6 +21,8 @@ See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do be
   CVE-2026-120664, CVE-2026-95690, CVE-2026-133887, CVE-2026-72896,
   CVE-2026-107495 and CVE-2026-136763 are applied to the pinned 3.5.9, one
   patch per CVE from the OpenSSL 3.5 branch. 3.5.11 is not released yet.
+- **SQLite 3.54.1 with the upstream fix for CVE-2026-159452**, a flaw in full-text
+  search (FTS5). Nothing in the image uses full-text search.
 - **Multipath TCP is off by default** (`net.mptcp.enabled = 0`) on the appliance
   and in the installer. Nothing in Sentinel uses it.
 
