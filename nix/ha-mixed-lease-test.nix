@@ -155,12 +155,12 @@ in pkgs.testers.runNixOSTest {
     wan = {n.name: n.succeed("cat /sys/class/net/eth1/address").strip() for n in (master, backup)}
     lan = [n.succeed("cat /sys/class/net/eth2/address").strip() for n in (master, backup)]
 
-    def forwarded():
-        """What the server received, as (time, member). The capture comes over
+    def forwarded(unit):
+        """What the server received in the window of `unit`, as (time, member). The capture comes over
         the shared directory, not over the console, and every line of it has to
         name one of the two members."""
         server.succeed("journalctl --sync")
-        lost = server.succeed("journalctl -u probe-capture -o cat --no-pager | grep 'dropped by kernel' | tail -n 1").strip()
+        lost = server.succeed(f"journalctl -u {unit} -o cat --no-pager | grep 'dropped by kernel' | tail -n 1").strip()
         assert lost == "0 packets dropped by kernel", "the capture is not complete: " + lost
         expected = server.succeed("sha256sum /tmp/forwarded.pcap").split()[0]
         server.copy_from_machine("/tmp/forwarded.pcap")
@@ -182,8 +182,10 @@ in pkgs.testers.runNixOSTest {
         """Probe for `seconds`, inject `fault` after 2 s, and return each
         member's forwarding interval on the server's clock."""
         # A capture file per window: what the server received, on its clock.
-        server.succeed("rm -f /tmp/forwarded.pcap; systemd-run --unit=probe-capture --collect ${pkgs.tcpdump}/bin/tcpdump -p -U --immediate-mode -i eth1 -w /tmp/forwarded.pcap 'tcp dst port 8443 and tcp[tcpflags] & tcp-syn != 0'")
-        server.wait_until_succeeds("journalctl -u probe-capture --no-pager | grep -q 'listening on'", timeout=10)
+        # And a unit per window, whose journal holds the lines of no other one.
+        unit = "probe-capture-" + label.replace(" ", "-")
+        server.succeed(f"rm -f /tmp/forwarded.pcap; systemd-run --unit={unit} --collect ${pkgs.tcpdump}/bin/tcpdump -p -U --immediate-mode -i eth1 -w /tmp/forwarded.pcap 'tcp dst port 8443 and tcp[tcpflags] & tcp-syn != 0'")
+        server.wait_until_succeeds(f"journalctl -u {unit} --no-pager | grep -q 'listening on'", timeout=10)
         client.succeed("rm -f /tmp/prober.stop /tmp/prober.ready")
         client.succeed("systemd-run --unit=prober --collect ${pkgs.python3}/bin/python3 ${prober} " + " ".join(lan) + f" {seconds}")
         client.wait_for_file("/tmp/prober.ready")
@@ -194,8 +196,8 @@ in pkgs.testers.runNixOSTest {
         if heal:
             heal()
         time.sleep(1)
-        server.succeed("systemctl stop probe-capture")
-        rows = forwarded()
+        server.succeed(f"systemctl stop {unit}")
+        rows = forwarded(unit)
         intervals = {}
         for when, name in rows:
             first, last, count = intervals.get(name, (when, when, 0))
