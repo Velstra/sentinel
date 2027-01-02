@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.1.1] — 2027-01-01
+## [1.1.1] — 2027-01-03
 
 See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do before upgrading.
 
@@ -14,6 +14,24 @@ See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do be
 - A disabled bond is closed, and its member cards stay down.
 - The firewall starts on a high-availability member that has a bond.
 - A commit that changes a bond and adds a card to it puts the card in the bond.
+
+### Security
+
+- **OpenSSL 3.5.9 with the six CVE fixes that wait for 3.5.11.**
+  CVE-2026-120664, CVE-2026-95690, CVE-2026-133887, CVE-2026-72896,
+  CVE-2026-107495 and CVE-2026-136763 are applied to the pinned 3.5.9, one
+  patch per CVE from the OpenSSL 3.5 branch. 3.5.11 is not released yet.
+- **SQLite 3.54.1 with the upstream fix for CVE-2026-159452**, a flaw in full-text
+  search (FTS5). Nothing in the image uses full-text search.
+- **Multipath TCP is off by default** (`net.mptcp.enabled = 0`) on the appliance
+  and in the installer. Nothing in Sentinel uses it.
+
+### Release pipeline
+
+- **The image CVE gate's kernel baseline names five more matches for 6.18.71**,
+  four in amdgpu and SMB Direct, which the appliance kernel does not build,
+  and one in MPTCP, which has no 6.18 fix yet and is off by default. The waiver
+  for CVE-2021-26720 (avahi) is gone: no finding carries it any more.
 
 ## [1.1.0] — 2026-12-29
 

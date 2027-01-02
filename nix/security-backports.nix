@@ -201,10 +201,12 @@ let
 
   # OpenSSL: the pin has 3.5.9. 3.5.10 fixes thirteen CVEs (all rated Low by
   # OpenSSL, nine High in NVD's scoring), but its store name is one character
-  # longer, which the rewrite cannot take. Each patch is the openssl-3.5 branch
-  # commit(s) of one fix, as `git format-patch` wrote them, with their tests;
-  # the CHANGES.md commits are left out. They are listed in branch order and
-  # the result is the same tree as `git am` of all of them onto 3.5.9.
+  # longer, which the rewrite cannot take. The last six patches are the CVE
+  # fixes on the branch for 3.5.11, which is not released. Each patch is the
+  # openssl-3.5 branch commit(s) of one fix, as `git format-patch` wrote them,
+  # with their tests; the changes to CHANGES.md are left out. They are listed
+  # in branch order and the result is the same tree as `git am` of all of them
+  # onto 3.5.9. CVE-2026-107495 needs CVE-2026-72896 before it.
   openssl = assert pkgs.openssl.version == "3.5.9";
     pkgs.openssl.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ map (name: ./security-patches + "/${name}") [
@@ -221,6 +223,12 @@ let
         "openssl-3.5.9-CVE-2026-84785.patch"
         "openssl-3.5.9-CVE-2026-84786.patch"
         "openssl-3.5.9-CVE-2026-120666.patch"
+        "openssl-3.5.9-CVE-2026-120664.patch"
+        "openssl-3.5.9-CVE-2026-95690.patch"
+        "openssl-3.5.9-CVE-2026-133887.patch"
+        "openssl-3.5.9-CVE-2026-72896.patch"
+        "openssl-3.5.9-CVE-2026-107495.patch"
+        "openssl-3.5.9-CVE-2026-136763.patch"
       ];
     });
   # Unbound (the DNS64 resolver; libunbound for GnuTLS' DANE): the pin has
@@ -258,27 +266,32 @@ let
       };
     });
 
-  # SQLite: two heap overflows in FTS5, one when prefix lists are merged
-  # (CVE-2026-154740, upstream 2e21a28e8d) and one in a NEAR query on a table
-  # with 64 KiB pages (CVE-2026-154739, upstream 2f98790dd2), in every release
-  # up to 3.55.0. Each patch is the upstream commit without its fossil
+  # SQLite: three heap overflows in FTS5, one when prefix lists are merged
+  # (CVE-2026-154740, upstream 2e21a28e8d), one in a NEAR query on a table
+  # with 64 KiB pages (CVE-2026-154739, upstream 2f98790dd2) and one in a query
+  # of one column (CVE-2026-159452, upstream fce5d43893), in every release
+  # before 3.55.0. Each patch is the upstream commit without its fossil
   # manifest; the second changes lines of the first, so the order matters.
   # Of the test hunks one is left out: 3.54.1 already expects that result. The
   # third patch only sets the results of three tests on a corrupt database to
-  # what upstream expects at that commit.
+  # what upstream expects at that commit. The fix for CVE-2026-159452 needs the
+  # one before it in the same function (upstream a5c32159d4); their test file is
+  # newer than 3.54.1, so it holds only the tests of these two.
   # Instead of SQLite's whole suite (about a million tests; it once hung a
-  # release run for hours) the build runs the four test files of the fixes.
+  # release run for hours) the build runs the six test files of the fixes.
   sqlite = assert pkgs.sqlite.version == "3.54.1";
     pkgs.sqlite.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [
         ./security-patches/sqlite-3.54.1-CVE-2026-154740.patch
         ./security-patches/sqlite-3.54.1-CVE-2026-154739.patch
         ./security-patches/sqlite-3.54.1-fts5corrupt3-results.patch
+        ./security-patches/sqlite-3.54.1-fts5-poslist-filter.patch
+        ./security-patches/sqlite-3.54.1-CVE-2026-159452.patch
       ];
       checkPhase = ''
         runHook preCheck
         make testfixture
-        for name in fts5corrupt3 fts5corruptD fts5secure fts5misc; do
+        for name in fts5corrupt3 fts5corrupt5 fts5corruptC fts5corruptD fts5secure fts5misc; do
           ./testfixture "ext/fts5/test/$name.test" | tee "$name.log"
           grep -Eq "^0 errors out of ([2-9]|[0-9]{2,}) tests" "$name.log"
         done

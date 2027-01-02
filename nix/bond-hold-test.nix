@@ -102,9 +102,10 @@ pkgs.testers.runNixOSTest {
     oob = inside 4;
   };
   testScript = ''
-    import json, os, shlex, time
+    import hashlib, json, os, shlex, time
     from pathlib import Path
 
+    ${import ./bond-hold-record.nix { inherit pkgs; }}
     MODE = "${mode}"
     REFUSED, ALLOWED = 7000, 7001
     TARGETS = {
@@ -136,19 +137,8 @@ pkgs.testers.runNixOSTest {
         "set system sysctl net.ipv4.conf.bond0.rp_filter value 0",
     ]
 
-    def rows(node, since):
-        found = []
-        for line in node.succeed("cat /run/hold-rx.jsonl").splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if row["t"] >= since:
-                found.append(row)
-        return found
-
     def agent_lines(since):
-        text = fw.succeed("journalctl -b -u velstra -o json --no-pager --output-fields=MESSAGE")
+        text = fw.succeed("journalctl -b -u velstra -o json --no-pager --output-fields=MESSAGE | { grep -E 'hooks attached|Velstra is live' || true; }")
         lines = []
         for line in text.splitlines():
             entry = json.loads(line)
@@ -168,19 +158,12 @@ pkgs.testers.runNixOSTest {
 
     def judge(name, since, live, control=True, down=False):
         """What arrived since `since`, on any machine; times relative to `live` (fw clock)."""
-        streams: dict = {}
-        for node in (fw, lan, oob):
-            for row in rows(node, since):
-                if "stream" not in row:
-                    continue
-                entry = streams.setdefault(row["stream"] + "@" + node.name, {"seqs": set(), "first": row["t"], "last": row["t"]})
-                entry["seqs"].add(row["seq"])
-                entry["last"] = row["t"]
+        records = {node.name: record(node, since) for node in (fw, lan, oob)}
         report = {
-            key: {"packets": len(e["seqs"]), "first_s": round(e["first"] - live, 3), "last_s": round(e["last"] - live, 3)}
-            for key, e in sorted(streams.items())
+            f"{stream}@{name}": {"packets": e["seqs"], "first_s": round(e["first"] - live, 3), "last_s": round(e["last"] - live, 3)}
+            for name, found in records.items() for stream, e in found["streams"].items()
         }
-        timeline = [{"at_s": round(r["t"] - live, 3), "links": r["links"], "rx": r["rx"]} for r in rows(fw, since) if "links" in r]
+        timeline = [{"at_s": round(r["t"] - live, 3), "links": r["links"], "rx": r["rx"]} for r in records["fw"]["links"]]
         receipt["scenarios"][name] = {
             "arrived": report, "clock_offsets": offsets(), "timeline": timeline,
             "agent": [(round(t - live, 3), m) for t, m in agent_lines(since)],
@@ -266,7 +249,7 @@ pkgs.testers.runNixOSTest {
         live = when_live(0, "Velstra is live")
         fw.wait_until_succeeds("ip -o -4 address show dev bond0 | grep -q 10.0.1.1/", timeout=120)
         fw.sleep(5)
-        judge("boot", rows(fw, 0)[0]["t"], live, down=True)
+        judge("boot", record(fw)["first"], live, down=True)
         expect("boot", fw, "nft list ruleset | grep '\"bond0\"'", wanted=False)
         # The members stay in the table: nothing arrives under their own names.
         expect("boot", fw, "nft list table inet sentinel_bond_hold | grep '\"eth1\", \"eth2\"'")
@@ -320,7 +303,7 @@ pkgs.testers.runNixOSTest {
         fw.sleep(35)
         changed = fw_now()
         print(fw.succeed("ip -br link; ip -br address; nft list ruleset; journalctl -b -u sentinel-bond-release --no-pager; sentinel show interfaces | tail -5; sysctl net.ipv4.conf.bond0.rp_filter"))
-        judge("no-agent", rows(fw, 0)[0]["t"], changed, control=False, down=True)
+        judge("no-agent", record(fw)["first"], changed, control=False, down=True)
         expect("no-agent", fw, "sentinel show interfaces | grep 'bond0: held'")
         expect("no-agent", fw, "journalctl -b -u sentinel-bond-release | grep 'bond0: still closed: it is down'")
         expect("no-agent", fw, "journalctl -b -u sentinel-link-watch | grep -E 'zoned links held down: .*bond0'")
@@ -344,7 +327,7 @@ pkgs.testers.runNixOSTest {
         live = when_live(0, "Velstra is live")
         fw.sleep(10)
         print(fw.succeed("ip -br link; sentinel show interfaces | tail -5; journalctl -b -u sentinel-boot --no-pager | grep -i bond || true"))
-        judge("no-nft", rows(fw, 0)[0]["t"], live, control=False)
+        judge("no-nft", record(fw)["first"], live, control=False)
         for member in ("eth1", "eth2"):
             expect("no-nft", fw, f"test -e /sys/class/net/{member}/master", wanted=False)
             expect("no-nft", fw, f"ip -br link show {member} | grep -w DOWN")

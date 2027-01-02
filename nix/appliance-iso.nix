@@ -231,6 +231,8 @@ in
       fi
     '';
 
+    # As on the appliance: nothing uses MPTCP.
+    boot.kernel.sysctl."net.mptcp.enabled" = 0;
     networking.hostName = cfg.hostname;
     # The live ISO doesn't persist; silence the stateVersion prompt.
     system.stateVersion = "25.05";

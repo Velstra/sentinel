@@ -105,9 +105,10 @@ pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
-    import json, os, shlex
+    import hashlib, json, os, shlex
     from pathlib import Path
 
+    ${import ./bond-hold-record.nix { inherit pkgs; }}
     MEMBERS = ((1, master), (2, backup))
     problems: list = []
     receipt: dict = {}
@@ -123,14 +124,9 @@ pkgs.testers.runNixOSTest {
     def booted(label, node, owns):
         """What has arrived since the boot of `node`. A standby lets nothing in."""
         node.sleep(8)
-        seen: dict = {}
-        rx = []
-        for line in node.succeed("cat /run/hold-rx.jsonl").splitlines():
-            row = json.loads(line)
-            if "stream" in row:
-                seen[row["stream"]] = seen.get(row["stream"], 0) + 1
-            elif "links" in row and row["links"]["bond0"]["up"] is False:
-                rx.append(int(row["rx"]["bond0"] or 0))
+        found = record(node)
+        seen = {stream: entry["rows"] for stream, entry in found["streams"].items()}
+        rx = [int(row["rx"]["bond0"] or 0) for row in found["links"] if row["links"]["bond0"]["up"] is False]
         received = max(rx, default=0) - min(rx, default=0)
         receipt[label] = {"arrived": seen, "received_while_down": received}
         print("===", label, receipt[label])
@@ -149,14 +145,13 @@ pkgs.testers.runNixOSTest {
     def moved(label, since, node):
         """The addresses are answered for by `node`; the longest time without an answer."""
         mac = node.succeed("cat /sys/class/net/bond0/address").strip().replace(":", "")
-        rows = [line.split() for line in outside.succeed("cat /run/ask-wan").splitlines()]
-        times = [float(t) for t, _ in rows]
-        first = max(0, sum(t < since for t in times) - 1)
-        gap = max((b - a for a, b in zip(times[first:], times[first + 1:])), default=None)
-        receipt[label] = {"longest_gap_s": gap, "answers": rows[-1][1]}
+        # Counted there: the console loses a part of a long output.
+        count = "NR > 1 && $1 >= since && $1 - last > gap { gap = $1 - last } { last = $1; by = $2 } END { print gap + 0, last, by }"
+        gap, last, answers = outside.succeed(f"awk -v since={since} '{count}' /run/ask-wan").split()
+        receipt[label] = {"longest_gap_s": float(gap), "answers": answers}
         print("===", label, receipt[label])
-        if rows[-1][1] != mac or times[-1] < now() - 2:
-            problems.append((label, "the new owner does not answer", rows[-1], mac))
+        if answers != mac or float(last) < now() - 2:
+            problems.append((label, "the new owner does not answer", last, answers, mac))
 
     def now():
         return float(outside.succeed("cut -d' ' -f1 /proc/uptime"))

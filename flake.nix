@@ -824,6 +824,8 @@
           # separate three-kernel verifier matrix does not change the image ABI.
           # nix/kernel.nix: the pin's 6.18 recipe at a newer stable release.
           boot.kernelPackages = lib.mkDefault (sentinelKernel pkgs);
+          # Nothing here uses MPTCP, but Go programs listen with it by default.
+          boot.kernel.sysctl."net.mptcp.enabled" = 0;
           fileSystems."/sys/fs/bpf" = { device = "bpffs"; fsType = "bpf"; options = [ "nosuid" "nodev" "noexec" ]; };
           imports = [
             ./nix/appliance.nix
@@ -2427,7 +2429,10 @@
         update-capacity = import ./nix/update-capacity-test.nix { inherit pkgs self; };
         napt-concurrency = import ./nix/napt-test.nix { inherit pkgs self; };
         # PERF-02: masqueraded new-connection rate after a non-allocator NAT write.
-        nat-cps = import ./nix/nat-cps-test.nix { inherit pkgs self; };
+        # `.full-rate` is the same at 2,000/s, for a machine with 16 cores.
+        nat-cps = import ./nix/nat-cps-test.nix { inherit pkgs self; } // {
+          full-rate = import ./nix/nat-cps-test.nix { inherit pkgs self; rate = 2000; vcpus = 4; };
+        };
         # `log` logs decisions, never the packets of admitted flows, and a flood
         # of logged drops does not stall the box.
         log-fastpath = import ./nix/log-fastpath-test.nix { inherit pkgs self; };
@@ -2680,10 +2685,13 @@
         iso-boot =
           let
             imageKernel = self.nixosConfigurations.sentinel-image.config.boot.kernelPackages.kernel;
-            isoKernel = self.nixosConfigurations.sentinel-iso.config.boot.kernelPackages.kernel;
+            isoConfig = self.nixosConfigurations.sentinel-iso.config;
+            isoKernel = isoConfig.boot.kernelPackages.kernel;
           in
           assert lib.assertMsg (isoKernel.drvPath == imageKernel.drvPath)
             "the installer ISO boots ${isoKernel.name}, the image ships ${imageKernel.name}";
+          assert lib.assertMsg (isoConfig.boot.kernel.sysctl."net.mptcp.enabled" or 1 == 0)
+            "the installer ISO leaves MPTCP on";
           pkgs.runCommand "sentinel-iso-boot" {
             nativeBuildInputs = [ pkgs.python3 pkgs.xorriso pkgs.qemu_kvm ];
             requiredSystemFeatures = [ "kvm" ];

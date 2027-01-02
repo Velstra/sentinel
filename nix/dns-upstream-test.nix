@@ -269,6 +269,22 @@ pkgs.testers.runNixOSTest {
             fw.fail("grep -q 'server=10.0.0.99' /run/sentinel/dnsmasq.d/sentinel.conf")
             expect("www.good A", lambda r, f, a: a == "10.9.9.9")
 
+        with subtest("the proxy listens with plain TCP, since MPTCP is off"):
+            def mptcp_listeners():
+                fw.wait_until_succeeds("ss -Htln 'sport = :5353' | grep -q 127.0.0.1", timeout=30)
+                return fw.succeed("ss -HMln 'sport = :5353'").strip()
+
+            assert fw.succeed("sysctl -n net.mptcp.enabled").strip() == "0"
+            # Set before any service starts.
+            fw.succeed("systemctl show -P Before systemd-sysctl.service | grep -qw sysinit.target")
+            assert mptcp_listeners() == ""
+            # The control: with the kernel's default the same proxy uses MPTCP.
+            fw.succeed("sysctl -qw net.mptcp.enabled=1 && systemctl restart sentinel-dnsproxy.service")
+            assert mptcp_listeners() != ""
+            fw.succeed("sysctl -qw net.mptcp.enabled=0 && systemctl restart sentinel-dnsproxy.service")
+            assert mptcp_listeners() == ""
+            expect("www.good A", lambda r, f, a: a == "10.9.9.9")
+
         with subtest("an incomplete reverse name does not end the proxy"):
             before = pid("sentinel-dnsproxy.service")
             assert before != "0"
