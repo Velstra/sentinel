@@ -2429,7 +2429,10 @@
         update-capacity = import ./nix/update-capacity-test.nix { inherit pkgs self; };
         napt-concurrency = import ./nix/napt-test.nix { inherit pkgs self; };
         # PERF-02: masqueraded new-connection rate after a non-allocator NAT write.
-        nat-cps = import ./nix/nat-cps-test.nix { inherit pkgs self; };
+        # `.full-rate` is the same at 2,000/s, for a machine with 16 cores.
+        nat-cps = import ./nix/nat-cps-test.nix { inherit pkgs self; } // {
+          full-rate = import ./nix/nat-cps-test.nix { inherit pkgs self; rate = 2000; vcpus = 4; };
+        };
         # `log` logs decisions, never the packets of admitted flows, and a flood
         # of logged drops does not stall the box.
         log-fastpath = import ./nix/log-fastpath-test.nix { inherit pkgs self; };
