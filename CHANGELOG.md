@@ -8,15 +8,15 @@
   CVE-2026-120664, CVE-2026-95690, CVE-2026-133887, CVE-2026-72896,
   CVE-2026-107495 and CVE-2026-136763 are applied to the pinned 3.5.9, one
   patch per CVE from the OpenSSL 3.5 branch. 3.5.11 is not released yet.
-- **Multipath TCP is off** (`net.mptcp.enabled = 0`) on the appliance and in
-  the installer. Nothing in Sentinel uses it.
+- **Multipath TCP is off by default** (`net.mptcp.enabled = 0`) on the appliance
+  and in the installer. Nothing in Sentinel uses it.
 
 ### Release pipeline
 
 - **The image CVE gate's kernel baseline names five more matches for 6.18.71**,
   four in amdgpu and SMB Direct, which the appliance kernel does not build,
-  and one in MPTCP, which has no 6.18 fix yet and is off. The waiver for
-  CVE-2021-26720 (avahi) is gone: no finding carries it any more.
+  and one in MPTCP, which has no 6.18 fix yet and is off by default. The waiver
+  for CVE-2021-26720 (avahi) is gone: no finding carries it any more.
 
 ## [1.1.1] — 2027-01-01
 
