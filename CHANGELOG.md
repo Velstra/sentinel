@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.1.1] — 2027-01-03
+
+See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do before upgrading.
+
+### Fixed
+
+- A bond with a zone is closed until the firewall holds it. `sentinel show
+  interfaces` names a bond that waits. After a boot, IPv4 over the bond starts one
+  to two seconds after the bond is up.
+- A disabled bond is closed, and its member cards stay down.
+- The firewall starts on a high-availability member that has a bond.
+- A commit that changes a bond and adds a card to it puts the card in the bond.
+
 ### Security
 
 - **OpenSSL 3.5.9 with the six CVE fixes that wait for 3.5.11.**
@@ -17,19 +30,6 @@
   four in amdgpu and SMB Direct, which the appliance kernel does not build,
   and one in MPTCP, which has no 6.18 fix yet and is off by default. The waiver
   for CVE-2021-26720 (avahi) is gone: no finding carries it any more.
-
-## [1.1.1] — 2027-01-01
-
-See the [1.1.1 release notes](docs/src/release-notes-1.1.1.md) for what to do before upgrading.
-
-### Fixed
-
-- A bond with a zone is closed until the firewall holds it. `sentinel show
-  interfaces` names a bond that waits. After a boot, IPv4 over the bond starts one
-  to two seconds after the bond is up.
-- A disabled bond is closed, and its member cards stay down.
-- The firewall starts on a high-availability member that has a bond.
-- A commit that changes a bond and adds a card to it puts the card in the bond.
 
 ## [1.1.0] — 2026-12-29
 
