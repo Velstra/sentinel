@@ -82,9 +82,10 @@ pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
-    import json, os, shlex
+    import hashlib, json, os, shlex
     from pathlib import Path
 
+    ${import ./bond-hold-record.nix { inherit pkgs; }}
     MAC = "02:00:00:00:01:01"
     TARGETS = {
         "own": ("10.0.1.1", "fd00:1::1"),  # the box, on the address of the link
@@ -126,15 +127,9 @@ pkgs.testers.runNixOSTest {
     def arrived(since):
         found: dict = {}
         for node in (fw, lan):
-            for line in node.succeed("cat /run/hold-rx.jsonl").splitlines():
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if row["t"] >= since and "stream" in row:
-                    entry = found.setdefault(row["stream"], [0, row["t"], row["t"]])
-                    entry[0] += 1
-                    entry[2] = row["t"]
+            for stream, seen in record(node, since)["streams"].items():
+                n, first, last = found.get(stream, (0, seen["first"], seen["last"]))
+                found[stream] = (n + seen["rows"], min(first, seen["first"]), max(last, seen["last"]))
         return {name: [n, round(first - since, 3), round(last - since, 3)] for name, (n, first, last) in sorted(found.items())}
 
     def nothing(name, since, only=""):
@@ -147,12 +142,16 @@ pkgs.testers.runNixOSTest {
         if report:
             problems.append((name, report))
 
+    def missing(name, since, sender):
+        """What of the allowed port has not arrived at the host behind the box."""
+        report = arrived(since)
+        print(f"=== {name}: allowed from {sender} since {since}:", {key: value for key, value in report.items() if key.startswith("ok-")})
+        return [want for want in (f"ok-{sender}-lan4", f"ok-{sender}-lan6") if want not in report]
+
     def flows(name, since, sender):
         """The allowed port arrives, so the frames do reach the box."""
-        report = arrived(since)
-        for want in (f"ok-{sender}-lan4", f"ok-{sender}-lan6"):
-            if want not in report:
-                problems.append((name, "the allowed port did not arrive, the test proves nothing", want))
+        for want in missing(name, since, sender):
+            problems.append((name, "the allowed port did not arrive, the test proves nothing", want))
 
     def usable(name, sender):
         fw.wait_until_succeeds(f"ip -o -4 address show dev {name} | grep -q 10.0.1.1/", timeout=60)
@@ -348,6 +347,9 @@ pkgs.testers.runNixOSTest {
         since = fw_now()
         fw.sleep(3)
         nothing("bond0 waits", since)
+        noticed = missing("bond0 waits", since, "bond")
+        if noticed != ["ok-bond-lan4", "ok-bond-lan6"]:
+            problems.append(("bond0 waits", "the control does not notice a closed bond", noticed))
         expect("bond0 waits", "sentinel show interfaces | grep 'bond0: up, and lets nothing in'")
         configure("delete interface bond0", "delete firewall rule allowed", "set interface eth1 disabled true", "set interface eth2 disabled true")
         fw.sleep(5)
