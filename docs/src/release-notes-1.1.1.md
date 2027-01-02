@@ -19,6 +19,7 @@ fixes. If you fetched it with git, run `git fetch --tags --force`.
   every start there.
 - **OpenSSL 3.5.9 has the fixes for six more CVEs**, which wait for OpenSSL 3.5.11. The
   [changelog](https://github.com/Velstra/sentinel/blob/main/CHANGELOG.md) names them.
+- **SQLite has the fix for one CVE** in its full-text search, which nothing in Sentinel uses.
 - **Multipath TCP is off by default.** Nothing in Sentinel uses it.
 
 `sentinel show interfaces` names a bond that is still closed. If the firewall hung during a boot,

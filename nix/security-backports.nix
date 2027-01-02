@@ -270,7 +270,7 @@ let
   # (CVE-2026-154740, upstream 2e21a28e8d), one in a NEAR query on a table
   # with 64 KiB pages (CVE-2026-154739, upstream 2f98790dd2) and one in a query
   # of one column (CVE-2026-159452, upstream fce5d43893), in every release
-  # up to 3.55.0. Each patch is the upstream commit without its fossil
+  # before 3.55.0. Each patch is the upstream commit without its fossil
   # manifest; the second changes lines of the first, so the order matters.
   # Of the test hunks one is left out: 3.54.1 already expects that result. The
   # third patch only sets the results of three tests on a corrupt database to
